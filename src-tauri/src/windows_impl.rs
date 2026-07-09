@@ -1,0 +1,555 @@
+use std::{
+    mem::{size_of, zeroed},
+    path::Path,
+    ptr::null_mut,
+    sync::{mpsc, OnceLock},
+    thread,
+    time::{Duration, Instant},
+};
+
+use parking_lot::Mutex;
+use tauri::{AppHandle, Emitter};
+use windows_sys::Win32::{
+    Foundation::{CloseHandle, BOOL, HWND, LPARAM, LRESULT, TRUE, WPARAM},
+    System::Threading::{
+        GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    },
+    UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+};
+
+use crate::model::{new_step_id, InputStep, MouseButton, TargetSpec, TargetWindow};
+
+const XBUTTON1_VALUE: u32 = 0x0001;
+const XBUTTON2_VALUE: u32 = 0x0002;
+
+static RECORDING_CONTEXT: OnceLock<Mutex<Option<RecordingContext>>> = OnceLock::new();
+
+fn recording_context() -> &'static Mutex<Option<RecordingContext>> {
+    RECORDING_CONTEXT.get_or_init(|| Mutex::new(None))
+}
+
+#[derive(Default)]
+pub struct Recorder {
+    handle: Mutex<Option<HookThread>>,
+}
+
+struct HookThread {
+    thread_id: u32,
+    join: Option<thread::JoinHandle<()>>,
+}
+
+struct RecordingContext {
+    app: AppHandle,
+    last_event: Instant,
+    last_mouse: Option<(i32, i32)>,
+    steps: Vec<InputStep>,
+}
+
+impl Recorder {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn start(&self, app: AppHandle) -> Result<(), String> {
+        let mut active = self.handle.lock();
+        if active.is_some() {
+            return Err("recording is already active".into());
+        }
+
+        *recording_context().lock() = Some(RecordingContext {
+            app,
+            last_event: Instant::now(),
+            last_mouse: None,
+            steps: Vec::new(),
+        });
+
+        let (tx, rx) = mpsc::channel();
+        let join = thread::spawn(move || run_hook_thread(tx));
+        let thread_id = match rx.recv_timeout(Duration::from_secs(2)) {
+            Ok(Ok(thread_id)) => thread_id,
+            Ok(Err(error)) => {
+                *recording_context().lock() = None;
+                let _ = join.join();
+                return Err(error);
+            }
+            Err(_) => {
+                *recording_context().lock() = None;
+                return Err("timed out while installing Windows input hooks".into());
+            }
+        };
+
+        *active = Some(HookThread {
+            thread_id,
+            join: Some(join),
+        });
+        Ok(())
+    }
+
+    pub fn stop(&self) -> Result<Vec<InputStep>, String> {
+        let mut active = self.handle.lock();
+        let Some(mut hook_thread) = active.take() else {
+            return Err("recording is not active".into());
+        };
+
+        unsafe {
+            PostThreadMessageW(hook_thread.thread_id, WM_QUIT, 0, 0);
+        }
+
+        if let Some(join) = hook_thread.join.take() {
+            let _ = join.join();
+        }
+
+        let steps = recording_context()
+            .lock()
+            .take()
+            .map(|context| context.steps)
+            .unwrap_or_default();
+
+        Ok(steps)
+    }
+
+    pub fn discard(&self) -> Result<(), String> {
+        let mut active = self.handle.lock();
+        if let Some(mut hook_thread) = active.take() {
+            unsafe {
+                PostThreadMessageW(hook_thread.thread_id, WM_QUIT, 0, 0);
+            }
+            if let Some(join) = hook_thread.join.take() {
+                let _ = join.join();
+            }
+        }
+
+        *recording_context().lock() = None;
+        Ok(())
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.handle.lock().is_some()
+    }
+}
+
+fn run_hook_thread(started_tx: mpsc::Sender<Result<u32, String>>) {
+    unsafe {
+        let thread_id = GetCurrentThreadId();
+        let mut queue_msg = zeroed::<MSG>();
+        PeekMessageW(&mut queue_msg, null_mut(), WM_USER, WM_USER, PM_NOREMOVE);
+
+        let keyboard_hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), null_mut(), 0);
+        if keyboard_hook.is_null() {
+            let _ = started_tx.send(Err(last_os_error("SetWindowsHookExW keyboard")));
+            return;
+        }
+
+        let mouse_hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), null_mut(), 0);
+        if mouse_hook.is_null() {
+            UnhookWindowsHookEx(keyboard_hook);
+            let _ = started_tx.send(Err(last_os_error("SetWindowsHookExW mouse")));
+            return;
+        }
+
+        let _ = started_tx.send(Ok(thread_id));
+
+        let mut msg = zeroed::<MSG>();
+        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+
+        UnhookWindowsHookEx(keyboard_hook);
+        UnhookWindowsHookEx(mouse_hook);
+    }
+}
+
+unsafe extern "system" fn keyboard_proc(code: i32, w_param: WPARAM, l_param: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 {
+        let keyboard = *(l_param as *const KBDLLHOOKSTRUCT);
+        if keyboard.flags & LLKHF_INJECTED == 0 {
+            let step = match w_param as u32 {
+                WM_KEYDOWN | WM_SYSKEYDOWN => Some(InputStep::KeyDown {
+                    id: new_step_id(),
+                    enabled: true,
+                    delay_ms: 0,
+                    vk: keyboard.vkCode as u16,
+                    scan_code: keyboard.scanCode,
+                    label: key_label(keyboard.vkCode as u16),
+                }),
+                WM_KEYUP | WM_SYSKEYUP => Some(InputStep::KeyUp {
+                    id: new_step_id(),
+                    enabled: true,
+                    delay_ms: 0,
+                    vk: keyboard.vkCode as u16,
+                    scan_code: keyboard.scanCode,
+                    label: key_label(keyboard.vkCode as u16),
+                }),
+                _ => None,
+            };
+
+            if let Some(step) = step {
+                push_recorded_step(step);
+            }
+        }
+    }
+
+    CallNextHookEx(null_mut(), code, w_param, l_param)
+}
+
+unsafe extern "system" fn mouse_proc(code: i32, w_param: WPARAM, l_param: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 {
+        let mouse = *(l_param as *const MSLLHOOKSTRUCT);
+        if mouse.flags & LLMHF_INJECTED == 0 {
+            let x = mouse.pt.x;
+            let y = mouse.pt.y;
+            let step = match w_param as u32 {
+                WM_MOUSEMOVE => {
+                    if should_record_mouse_move(x, y) {
+                        Some(InputStep::MouseMove {
+                            id: new_step_id(),
+                            enabled: true,
+                            delay_ms: 0,
+                            x,
+                            y,
+                        })
+                    } else {
+                        None
+                    }
+                }
+                WM_LBUTTONDOWN => Some(mouse_button_step(true, MouseButton::Left, x, y)),
+                WM_LBUTTONUP => Some(mouse_button_step(false, MouseButton::Left, x, y)),
+                WM_RBUTTONDOWN => Some(mouse_button_step(true, MouseButton::Right, x, y)),
+                WM_RBUTTONUP => Some(mouse_button_step(false, MouseButton::Right, x, y)),
+                WM_MBUTTONDOWN => Some(mouse_button_step(true, MouseButton::Middle, x, y)),
+                WM_MBUTTONUP => Some(mouse_button_step(false, MouseButton::Middle, x, y)),
+                WM_XBUTTONDOWN => Some(mouse_button_step(true, x_button(mouse.mouseData), x, y)),
+                WM_XBUTTONUP => Some(mouse_button_step(false, x_button(mouse.mouseData), x, y)),
+                WM_MOUSEWHEEL => Some(InputStep::Wheel {
+                    id: new_step_id(),
+                    enabled: true,
+                    delay_ms: 0,
+                    delta: high_word_signed(mouse.mouseData),
+                    x,
+                    y,
+                }),
+                _ => None,
+            };
+
+            if let Some(step) = step {
+                push_recorded_step(step);
+            }
+        }
+    }
+
+    CallNextHookEx(null_mut(), code, w_param, l_param)
+}
+
+fn should_record_mouse_move(x: i32, y: i32) -> bool {
+    let mut context = recording_context().lock();
+    let Some(context) = context.as_mut() else {
+        return false;
+    };
+
+    let record = match context.last_mouse {
+        Some((last_x, last_y)) => {
+            let dx = (x - last_x).abs();
+            let dy = (y - last_y).abs();
+            dx + dy >= 8 && context.last_event.elapsed() >= Duration::from_millis(10)
+        }
+        None => true,
+    };
+
+    if record {
+        context.last_mouse = Some((x, y));
+    }
+
+    record
+}
+
+fn mouse_button_step(down: bool, button: MouseButton, x: i32, y: i32) -> InputStep {
+    if down {
+        InputStep::MouseDown {
+            id: new_step_id(),
+            enabled: true,
+            delay_ms: 0,
+            button,
+            x,
+            y,
+        }
+    } else {
+        InputStep::MouseUp {
+            id: new_step_id(),
+            enabled: true,
+            delay_ms: 0,
+            button,
+            x,
+            y,
+        }
+    }
+}
+
+fn x_button(mouse_data: u32) -> MouseButton {
+    match (mouse_data >> 16) & 0xffff {
+        XBUTTON1_VALUE => MouseButton::X1,
+        XBUTTON2_VALUE => MouseButton::X2,
+        _ => MouseButton::X1,
+    }
+}
+
+fn high_word_signed(value: u32) -> i32 {
+    ((value >> 16) as i16) as i32
+}
+
+fn push_recorded_step(step: InputStep) {
+    let maybe_event = {
+        let mut context = recording_context().lock();
+        let Some(context) = context.as_mut() else {
+            return;
+        };
+
+        let now = Instant::now();
+        let delay_ms = now
+            .saturating_duration_since(context.last_event)
+            .as_millis()
+            .min(u64::MAX as u128) as u64;
+        context.last_event = now;
+
+        let step = step.with_delay(delay_ms);
+        context.steps.push(step.clone());
+        Some((context.app.clone(), step))
+    };
+
+    if let Some((app, step)) = maybe_event {
+        let _ = app.emit("recording:event", step);
+    }
+}
+
+pub fn list_targets() -> Result<Vec<TargetWindow>, String> {
+    let mut targets = Vec::<TargetWindow>::new();
+    unsafe {
+        let ptr = &mut targets as *mut Vec<TargetWindow>;
+        if EnumWindows(Some(enum_windows_proc), ptr as LPARAM) == 0 {
+            return Err(last_os_error("EnumWindows"));
+        }
+    }
+    targets.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+    Ok(targets)
+}
+
+unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    if IsWindowVisible(hwnd) == 0 || GetWindowTextLengthW(hwnd) == 0 {
+        return TRUE;
+    }
+
+    let length = GetWindowTextLengthW(hwnd);
+    let mut title_buffer = vec![0u16; length as usize + 1];
+    let copied = GetWindowTextW(hwnd, title_buffer.as_mut_ptr(), title_buffer.len() as i32);
+    if copied == 0 {
+        return TRUE;
+    }
+
+    let title = String::from_utf16_lossy(&title_buffer[..copied as usize])
+        .trim()
+        .to_string();
+    if title.is_empty() {
+        return TRUE;
+    }
+
+    let mut process_id = 0u32;
+    GetWindowThreadProcessId(hwnd, &mut process_id);
+    let exe_name = process_exe_name(process_id).unwrap_or_else(|| format!("pid:{}", process_id));
+
+    let targets = &mut *(lparam as *mut Vec<TargetWindow>);
+    targets.push(TargetWindow {
+        hwnd: hwnd as isize,
+        process_id,
+        exe_name,
+        title,
+    });
+
+    TRUE
+}
+
+fn process_exe_name(process_id: u32) -> Option<String> {
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process_id);
+        if handle.is_null() {
+            return None;
+        }
+
+        let mut buffer = vec![0u16; 32768];
+        let mut size = buffer.len() as u32;
+        let ok = QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut size);
+        CloseHandle(handle);
+
+        if ok == 0 || size == 0 {
+            return None;
+        }
+
+        let path = String::from_utf16_lossy(&buffer[..size as usize]);
+        Some(
+            Path::new(&path)
+                .file_name()
+                .and_then(|item| item.to_str())
+                .unwrap_or(&path)
+                .to_string(),
+        )
+    }
+}
+
+pub fn focus_target(target: &TargetSpec) -> Result<(), String> {
+    let TargetSpec::Window { hwnd, .. } = target else {
+        return Ok(());
+    };
+
+    unsafe {
+        let hwnd = *hwnd as HWND;
+        if hwnd.is_null() {
+            return Err("selected target window is no longer available".into());
+        }
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        }
+        if SetForegroundWindow(hwnd) == 0 {
+            return Err(last_os_error("SetForegroundWindow"));
+        }
+    }
+
+    Ok(())
+}
+
+pub fn play_step(step: &InputStep) -> Result<(), String> {
+    match step {
+        InputStep::KeyDown { vk, scan_code, .. } => send_key(*vk, *scan_code, false),
+        InputStep::KeyUp { vk, scan_code, .. } => send_key(*vk, *scan_code, true),
+        InputStep::MouseMove { x, y, .. } => set_cursor(*x, *y),
+        InputStep::MouseDown { button, x, y, .. } => {
+            set_cursor(*x, *y)?;
+            send_mouse_button(*button, true)
+        }
+        InputStep::MouseUp { button, x, y, .. } => {
+            set_cursor(*x, *y)?;
+            send_mouse_button(*button, false)
+        }
+        InputStep::Wheel { delta, x, y, .. } => {
+            set_cursor(*x, *y)?;
+            send_mouse_wheel(*delta)
+        }
+        InputStep::Wait { .. } => Ok(()),
+    }
+}
+
+fn set_cursor(x: i32, y: i32) -> Result<(), String> {
+    unsafe {
+        if SetCursorPos(x, y) == 0 {
+            return Err(last_os_error("SetCursorPos"));
+        }
+    }
+    Ok(())
+}
+
+fn send_key(vk: u16, scan_code: u32, key_up: bool) -> Result<(), String> {
+    let flags = if key_up { KEYEVENTF_KEYUP } else { 0 };
+    let input = INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                wScan: scan_code as u16,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    send_input(input)
+}
+
+fn send_mouse_button(button: MouseButton, down: bool) -> Result<(), String> {
+    let (flags, data) = match (button, down) {
+        (MouseButton::Left, true) => (MOUSEEVENTF_LEFTDOWN, 0),
+        (MouseButton::Left, false) => (MOUSEEVENTF_LEFTUP, 0),
+        (MouseButton::Right, true) => (MOUSEEVENTF_RIGHTDOWN, 0),
+        (MouseButton::Right, false) => (MOUSEEVENTF_RIGHTUP, 0),
+        (MouseButton::Middle, true) => (MOUSEEVENTF_MIDDLEDOWN, 0),
+        (MouseButton::Middle, false) => (MOUSEEVENTF_MIDDLEUP, 0),
+        (MouseButton::X1, true) => (MOUSEEVENTF_XDOWN, XBUTTON1_VALUE),
+        (MouseButton::X1, false) => (MOUSEEVENTF_XUP, XBUTTON1_VALUE),
+        (MouseButton::X2, true) => (MOUSEEVENTF_XDOWN, XBUTTON2_VALUE),
+        (MouseButton::X2, false) => (MOUSEEVENTF_XUP, XBUTTON2_VALUE),
+    };
+
+    let input = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx: 0,
+                dy: 0,
+                mouseData: data,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    send_input(input)
+}
+
+fn send_mouse_wheel(delta: i32) -> Result<(), String> {
+    let input = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx: 0,
+                dy: 0,
+                mouseData: delta as u32,
+                dwFlags: MOUSEEVENTF_WHEEL,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    send_input(input)
+}
+
+fn send_input(input: INPUT) -> Result<(), String> {
+    unsafe {
+        let sent = SendInput(1, &input, size_of::<INPUT>() as i32);
+        if sent != 1 {
+            return Err(last_os_error("SendInput"));
+        }
+    }
+    Ok(())
+}
+
+fn key_label(vk: u16) -> String {
+    match vk {
+        0x08 => "Backspace".into(),
+        0x09 => "Tab".into(),
+        0x0D => "Enter".into(),
+        0x10 => "Shift".into(),
+        0x11 => "Ctrl".into(),
+        0x12 => "Alt".into(),
+        0x13 => "Pause".into(),
+        0x14 => "CapsLock".into(),
+        0x1B => "Esc".into(),
+        0x20 => "Space".into(),
+        0x21 => "PageUp".into(),
+        0x22 => "PageDown".into(),
+        0x23 => "End".into(),
+        0x24 => "Home".into(),
+        0x25 => "Left".into(),
+        0x26 => "Up".into(),
+        0x27 => "Right".into(),
+        0x28 => "Down".into(),
+        0x2D => "Insert".into(),
+        0x2E => "Delete".into(),
+        0x30..=0x39 | 0x41..=0x5A => char::from_u32(vk as u32)
+            .map(|item| item.to_string())
+            .unwrap_or_else(|| format!("VK {}", vk)),
+        0x70..=0x87 => format!("F{}", vk - 0x6F),
+        _ => format!("VK {}", vk),
+    }
+}
+
+fn last_os_error(context: &str) -> String {
+    format!("{} failed: {}", context, std::io::Error::last_os_error())
+}

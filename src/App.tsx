@@ -1,0 +1,820 @@
+import {
+  Ban,
+  Circle,
+  Clock3,
+  Crosshair,
+  Download,
+  Gamepad2,
+  Import,
+  Keyboard,
+  ListRestart,
+  MousePointer2,
+  MousePointerClick,
+  Pause,
+  Play,
+  Plus,
+  RefreshCw,
+  Save,
+  Search,
+  Square,
+  Trash2,
+  Upload,
+} from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { invoke, listen } from "./ipc";
+import {
+  createEmptyMacro,
+  stepDetail,
+  stepTitle,
+  targetLabel,
+  triggerLabel,
+} from "./macro-utils";
+import type {
+  GamepadInfo,
+  InputStep,
+  MacroProfile,
+  PlaybackConfig,
+  PlaybackStatus,
+  TargetSpec,
+  TargetWindow,
+  TriggerFired,
+  TriggerSpec,
+} from "./types";
+
+const numberOrNull = (value: string): number | null => {
+  if (value.trim() === "") return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+};
+
+const clampMs = (value: string): number => {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed) : 0;
+};
+
+export default function App() {
+  const [macros, setMacros] = useState<MacroProfile[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [targets, setTargets] = useState<TargetWindow[]>([]);
+  const [gamepads, setGamepads] = useState<GamepadInfo[]>([]);
+  const [query, setQuery] = useState("");
+  const [recording, setRecording] = useState(false);
+  const [recordedPreview, setRecordedPreview] = useState<InputStep[]>([]);
+  const [playback, setPlayback] = useState<PlaybackStatus>({
+    state: "idle",
+    macroId: null,
+  });
+  const [status, setStatus] = useState("Ready");
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const selected = useMemo(
+    () => macros.find((item) => item.id === selectedId) ?? macros[0] ?? null,
+    [macros, selectedId],
+  );
+
+  const filteredMacros = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    if (!needle) return macros;
+    return macros.filter((macro) => {
+      const haystack = `${macro.name} ${triggerLabel(macro.trigger)} ${targetLabel(
+        macro.target,
+      )}`.toLowerCase();
+      return haystack.includes(needle);
+    });
+  }, [macros, query]);
+
+  const setSelectedMacro = useCallback((next: MacroProfile) => {
+    setMacros((items) => {
+      const exists = items.some((item) => item.id === next.id);
+      if (!exists) return [next, ...items];
+      return items.map((item) => (item.id === next.id ? next : item));
+    });
+    setSelectedId(next.id);
+  }, []);
+
+  const patchSelected = useCallback(
+    (updater: (macro: MacroProfile) => MacroProfile) => {
+      if (!selected) return;
+      setMacros((items) =>
+        items.map((item) =>
+          item.id === selected.id
+            ? { ...updater(item), updatedAt: new Date().toISOString() }
+            : item,
+        ),
+      );
+    },
+    [selected],
+  );
+
+  const refreshTargets = useCallback(async () => {
+    const next = await invoke<TargetWindow[]>("refresh_targets");
+    setTargets(next);
+  }, []);
+
+  const refreshGamepads = useCallback(async () => {
+    const next = await invoke<GamepadInfo[]>("list_gamepads");
+    setGamepads(next);
+  }, []);
+
+  const load = useCallback(async () => {
+    const [loadedMacros, loadedTargets, loadedGamepads, loadedPlayback] =
+      await Promise.all([
+        invoke<MacroProfile[]>("list_macros"),
+        invoke<TargetWindow[]>("list_targets"),
+        invoke<GamepadInfo[]>("list_gamepads"),
+        invoke<PlaybackStatus>("playback_status"),
+      ]);
+    setMacros(loadedMacros);
+    setSelectedId((current) => current ?? loadedMacros[0]?.id ?? null);
+    setTargets(loadedTargets);
+    setGamepads(loadedGamepads);
+    setPlayback(loadedPlayback);
+  }, []);
+
+  useEffect(() => {
+    load().catch((error) => setStatus(String(error)));
+  }, [load]);
+
+  useEffect(() => {
+    const unlisteners: Array<() => void> = [];
+    listen<InputStep>("recording:event", (event) => {
+      setRecordedPreview((items) => [...items, event.payload]);
+    }).then((unlisten) => unlisteners.push(unlisten));
+    listen<PlaybackStatus>("playback:state", (event) => {
+      setPlayback(event.payload);
+      setStatus(`Playback ${event.payload.state}`);
+    }).then((unlisten) => unlisteners.push(unlisten));
+    listen<TriggerFired>("trigger:fired", async (event) => {
+      setStatus(`Trigger fired from ${event.payload.source}`);
+      try {
+        const next = await invoke<PlaybackStatus>("play_macro", {
+          id: event.payload.macroId,
+        });
+        setPlayback(next);
+      } catch (error) {
+        setStatus(String(error));
+      }
+    }).then((unlisten) => unlisteners.push(unlisten));
+    listen<string>("error", (event) => setStatus(event.payload)).then((unlisten) =>
+      unlisteners.push(unlisten),
+    );
+    return () => {
+      for (const unlisten of unlisteners) unlisten();
+    };
+  }, []);
+
+  const persistMacro = useCallback(
+    async (macro: MacroProfile) => {
+      const saved = await invoke<MacroProfile>("save_macro", { macroProfile: macro });
+      setSelectedMacro(saved);
+      setStatus("Saved");
+      return saved;
+    },
+    [setSelectedMacro],
+  );
+
+  const createMacro = async () => {
+    const saved = await persistMacro(createEmptyMacro(`Macro ${macros.length + 1}`));
+    setSelectedId(saved.id);
+  };
+
+  const deleteSelected = async () => {
+    if (!selected) return;
+    await invoke<boolean>("delete_macro", { id: selected.id });
+    setMacros((items) => items.filter((item) => item.id !== selected.id));
+    setSelectedId(null);
+    setStatus("Deleted");
+  };
+
+  const toggleRecording = async () => {
+    if (!selected) {
+      await createMacro();
+      return;
+    }
+
+    if (!recording) {
+      setRecordedPreview([]);
+      await invoke("start_recording");
+      setRecording(true);
+      setStatus("Recording");
+      return;
+    }
+
+    const steps = await invoke<InputStep[]>("stop_recording");
+    setRecording(false);
+    setRecordedPreview([]);
+    const next = { ...selected, steps, updatedAt: new Date().toISOString() };
+    await persistMacro(next);
+    setStatus(`Recorded ${steps.length} events`);
+  };
+
+  const discardRecording = async () => {
+    await invoke("discard_recording");
+    setRecording(false);
+    setRecordedPreview([]);
+    setStatus("Recording discarded");
+  };
+
+  const playSelected = async () => {
+    if (!selected) return;
+    const saved = await persistMacro(selected);
+    const next = await invoke<PlaybackStatus>("play_macro", { id: saved.id });
+    setPlayback(next);
+    setStatus("Playback running");
+  };
+
+  const pausePlayback = async () => {
+    const next = await invoke<PlaybackStatus>("pause_macro");
+    setPlayback(next);
+  };
+
+  const stopPlayback = async () => {
+    const next = await invoke<PlaybackStatus>("stop_macro");
+    setPlayback(next);
+  };
+
+  const updatePlayback = (patch: Partial<PlaybackConfig>) => {
+    patchSelected((macro) => ({
+      ...macro,
+      playback: { ...macro.playback, ...patch },
+    }));
+  };
+
+  const updateTrigger = (trigger: TriggerSpec) => {
+    patchSelected((macro) => ({ ...macro, trigger }));
+  };
+
+  const bindTrigger = async () => {
+    if (!selected) return;
+    const saved = await invoke<MacroProfile>("bind_trigger", {
+      id: selected.id,
+      trigger: selected.trigger,
+    });
+    setSelectedMacro(saved);
+    setStatus("Trigger bound");
+  };
+
+  const unbindTrigger = async () => {
+    if (!selected) return;
+    const saved = await invoke<MacroProfile>("unbind_trigger", { id: selected.id });
+    setSelectedMacro(saved);
+    setStatus("Trigger cleared");
+  };
+
+  const updateTarget = (value: string) => {
+    let target: TargetSpec = { kind: "global" };
+    if (value !== "global") {
+      const hwnd = Number(value);
+      const targetWindow = targets.find((item) => item.hwnd === hwnd);
+      if (targetWindow) {
+        target = { kind: "window", ...targetWindow };
+      }
+    }
+    patchSelected((macro) => ({ ...macro, target }));
+  };
+
+  const updateStep = (stepId: string, patch: Partial<InputStep>) => {
+    patchSelected((macro) => ({
+      ...macro,
+      steps: macro.steps.map((step) =>
+        step.id === stepId ? ({ ...step, ...patch } as InputStep) : step,
+      ),
+    }));
+  };
+
+  const deleteStep = (stepId: string) => {
+    patchSelected((macro) => ({
+      ...macro,
+      steps: macro.steps.filter((step) => step.id !== stepId),
+    }));
+  };
+
+  const addWaitStep = () => {
+    patchSelected((macro) => ({
+      ...macro,
+      steps: [
+        ...macro.steps,
+        {
+          type: "wait",
+          id: crypto.randomUUID(),
+          enabled: true,
+          delayMs: 0,
+          durationMs: 500,
+        },
+      ],
+    }));
+  };
+
+  const exportSelected = () => {
+    if (!selected) return;
+    const blob = new Blob([JSON.stringify(selected, null, 2)], {
+      type: "application/json",
+    });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `${selected.name.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}.macro.json`;
+    anchor.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const importMacro = async (file: File) => {
+    const raw = await file.text();
+    const imported = JSON.parse(raw) as MacroProfile;
+    const now = new Date().toISOString();
+    const saved = await persistMacro({
+      ...imported,
+      id: crypto.randomUUID(),
+      name: `${imported.name || "Imported macro"}`,
+      createdAt: now,
+      updatedAt: now,
+    });
+    setSelectedId(saved.id);
+  };
+
+  const visibleSteps = recording ? recordedPreview : selected?.steps ?? [];
+  const targetValue =
+    selected?.target.kind === "window" ? String(selected.target.hwnd) : "global";
+  const triggerKind = selected?.trigger.kind ?? "manual";
+
+  return (
+    <div className="app-shell">
+      <aside className="sidebar">
+        <div className="brand-row">
+          <div>
+            <h1>Auto Macro Clicker</h1>
+            <p>Windows macro recorder</p>
+          </div>
+          <button className="icon-button" onClick={createMacro} title="Create macro">
+            <Plus size={18} />
+          </button>
+        </div>
+
+        <label className="search-box">
+          <Search size={16} />
+          <input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Search macros"
+          />
+        </label>
+
+        <div className="macro-list">
+          {filteredMacros.map((macro) => (
+            <button
+              key={macro.id}
+              className={`macro-item ${macro.id === selected?.id ? "selected" : ""}`}
+              onClick={() => setSelectedId(macro.id)}
+            >
+              <span className="macro-name">{macro.name}</span>
+              <span className="macro-meta">
+                {macro.steps.length} steps · {triggerLabel(macro.trigger)}
+              </span>
+            </button>
+          ))}
+          {filteredMacros.length === 0 && (
+            <div className="empty-state">No macros match the current search.</div>
+          )}
+        </div>
+
+        <div className="sidebar-actions">
+          <button className="secondary-button" onClick={() => fileInputRef.current?.click()}>
+            <Upload size={16} />
+            Import
+          </button>
+          <button className="secondary-button" onClick={exportSelected} disabled={!selected}>
+            <Download size={16} />
+            Export
+          </button>
+          <input
+            ref={fileInputRef}
+            className="hidden-input"
+            type="file"
+            accept="application/json,.json"
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              if (file) importMacro(file).catch((error) => setStatus(String(error)));
+              event.currentTarget.value = "";
+            }}
+          />
+        </div>
+      </aside>
+
+      <main className="workspace">
+        <section className="main-panel">
+          <div className="toolbar">
+            <div className="target-control">
+              <Crosshair size={17} />
+              <select value={targetValue} onChange={(event) => updateTarget(event.target.value)}>
+                <option value="global">Global target</option>
+                {targets.map((target) => (
+                  <option key={target.hwnd} value={target.hwnd}>
+                    {target.title} · {target.exeName}
+                  </option>
+                ))}
+              </select>
+              <button className="icon-button" onClick={refreshTargets} title="Refresh targets">
+                <RefreshCw size={16} />
+              </button>
+            </div>
+
+            <div className="transport">
+              <button
+                className={`record-button ${recording ? "active" : ""}`}
+                onClick={() => toggleRecording().catch((error) => setStatus(String(error)))}
+                disabled={!selected && recording}
+              >
+                {recording ? <Square size={16} /> : <Circle size={16} />}
+                {recording ? "Stop Rec" : "Record"}
+              </button>
+              {recording && (
+                <button className="secondary-button" onClick={discardRecording}>
+                  <Ban size={16} />
+                  Discard
+                </button>
+              )}
+              <button
+                className="primary-button"
+                onClick={() => playSelected().catch((error) => setStatus(String(error)))}
+                disabled={!selected || visibleSteps.length === 0 || playback.state !== "idle"}
+              >
+                <Play size={16} />
+                Run
+              </button>
+              <button
+                className="icon-button"
+                onClick={pausePlayback}
+                disabled={!["running", "paused"].includes(playback.state)}
+                title="Pause or resume"
+              >
+                <Pause size={16} />
+              </button>
+              <button
+                className="icon-button danger"
+                onClick={stopPlayback}
+                disabled={!["running", "paused"].includes(playback.state)}
+                title="Stop playback"
+              >
+                <Square size={16} />
+              </button>
+            </div>
+          </div>
+
+          <div className="timeline-header">
+            <div>
+              <h2>{selected?.name ?? "No macro selected"}</h2>
+              <p>{selected ? targetLabel(selected.target) : "Create or import a macro."}</p>
+            </div>
+            <div className="timeline-actions">
+              <button className="secondary-button" onClick={addWaitStep} disabled={!selected}>
+                <Clock3 size={16} />
+                Wait
+              </button>
+              <button
+                className="secondary-button"
+                onClick={() => selected && persistMacro(selected)}
+                disabled={!selected}
+              >
+                <Save size={16} />
+                Save
+              </button>
+              <button className="icon-button danger" onClick={deleteSelected} disabled={!selected}>
+                <Trash2 size={16} />
+              </button>
+            </div>
+          </div>
+
+          <div className="timeline">
+            {visibleSteps.map((step, index) => (
+              <TimelineRow
+                key={step.id}
+                step={step}
+                index={index}
+                readonly={recording}
+                onChange={(patch) => updateStep(step.id, patch)}
+                onDelete={() => deleteStep(step.id)}
+              />
+            ))}
+            {visibleSteps.length === 0 && (
+              <div className="timeline-empty">
+                <MousePointerClick size={28} />
+                <span>Record input or add a wait step to start the timeline.</span>
+              </div>
+            )}
+          </div>
+        </section>
+
+        <Inspector
+          macro={selected}
+          triggerKind={triggerKind}
+          gamepads={gamepads}
+          onPatch={patchSelected}
+          onPlaybackPatch={updatePlayback}
+          onTriggerChange={updateTrigger}
+          onBindTrigger={bindTrigger}
+          onUnbindTrigger={unbindTrigger}
+          onRefreshGamepads={refreshGamepads}
+        />
+      </main>
+
+      <footer className="status-bar">
+        <span>Playback: {playback.state}</span>
+        <span>Recording: {recording ? "active" : "idle"}</span>
+        <span>Gamepads: {gamepads.length}</span>
+        <span className="status-message">{status}</span>
+      </footer>
+    </div>
+  );
+}
+
+function TimelineRow({
+  step,
+  index,
+  readonly,
+  onChange,
+  onDelete,
+}: {
+  step: InputStep;
+  index: number;
+  readonly: boolean;
+  onChange: (patch: Partial<InputStep>) => void;
+  onDelete: () => void;
+}) {
+  const icon = step.type.startsWith("key") ? (
+    <Keyboard size={18} />
+  ) : step.type === "wait" ? (
+    <Clock3 size={18} />
+  ) : (
+    <MousePointer2 size={18} />
+  );
+
+  return (
+    <div className={`timeline-row ${!step.enabled ? "disabled" : ""}`}>
+      <span className="step-index">{index + 1}</span>
+      <span className="step-icon">{icon}</span>
+      <div className="step-copy">
+        <strong>{stepTitle(step)}</strong>
+        <span>{stepDetail(step)}</span>
+      </div>
+      <label className="compact-field">
+        <span>Delay</span>
+        <input
+          type="number"
+          min="0"
+          value={step.delayMs}
+          disabled={readonly}
+          onChange={(event) => onChange({ delayMs: clampMs(event.target.value) })}
+        />
+      </label>
+      {"durationMs" in step && (
+        <label className="compact-field">
+          <span>Hold</span>
+          <input
+            type="number"
+            min="0"
+            value={step.durationMs}
+            disabled={readonly}
+            onChange={(event) => onChange({ durationMs: clampMs(event.target.value) } as Partial<InputStep>)}
+          />
+        </label>
+      )}
+      <label className="toggle-field">
+        <input
+          type="checkbox"
+          checked={step.enabled}
+          disabled={readonly}
+          onChange={(event) => onChange({ enabled: event.target.checked })}
+        />
+        <span>On</span>
+      </label>
+      <button className="icon-button danger" onClick={onDelete} disabled={readonly}>
+        <Trash2 size={16} />
+      </button>
+    </div>
+  );
+}
+
+function Inspector({
+  macro,
+  triggerKind,
+  gamepads,
+  onPatch,
+  onPlaybackPatch,
+  onTriggerChange,
+  onBindTrigger,
+  onUnbindTrigger,
+  onRefreshGamepads,
+}: {
+  macro: MacroProfile | null;
+  triggerKind: TriggerSpec["kind"];
+  gamepads: GamepadInfo[];
+  onPatch: (updater: (macro: MacroProfile) => MacroProfile) => void;
+  onPlaybackPatch: (patch: Partial<PlaybackConfig>) => void;
+  onTriggerChange: (trigger: TriggerSpec) => void;
+  onBindTrigger: () => void;
+  onUnbindTrigger: () => void;
+  onRefreshGamepads: () => void;
+}) {
+  if (!macro) {
+    return (
+      <aside className="inspector">
+        <h2>Inspector</h2>
+        <div className="empty-state">Select a macro to edit playback and triggers.</div>
+      </aside>
+    );
+  }
+
+  const hotkeyCombo = macro.trigger.kind === "hotkey" ? macro.trigger.combo : "";
+  const gamepadDevice = macro.trigger.kind === "gamepadButton" ? macro.trigger.device ?? "" : "";
+  const gamepadButton = macro.trigger.kind === "gamepadButton" ? macro.trigger.button : "";
+
+  return (
+    <aside className="inspector">
+      <div className="inspector-heading">
+        <h2>Inspector</h2>
+        <span>{macro.steps.length} steps</span>
+      </div>
+
+      <label className="field">
+        <span>Name</span>
+        <input
+          value={macro.name}
+          onChange={(event) =>
+            onPatch((item) => ({
+              ...item,
+              name: event.target.value,
+            }))
+          }
+        />
+      </label>
+
+      <div className="section-title">
+        <Keyboard size={16} />
+        Trigger
+      </div>
+      <div className="segmented">
+        {(["manual", "hotkey", "gamepadButton"] as const).map((kind) => (
+          <button
+            key={kind}
+            className={triggerKind === kind ? "active" : ""}
+            onClick={() => {
+              if (kind === "manual") onTriggerChange({ kind: "manual" });
+              if (kind === "hotkey") onTriggerChange({ kind: "hotkey", combo: "Ctrl+Alt+P" });
+              if (kind === "gamepadButton") {
+                onTriggerChange({ kind: "gamepadButton", device: null, button: "South" });
+              }
+            }}
+          >
+            {kind === "gamepadButton" ? "Gamepad" : kind}
+          </button>
+        ))}
+      </div>
+
+      {triggerKind === "hotkey" && (
+        <label className="field">
+          <span>Hotkey</span>
+          <input
+            value={hotkeyCombo}
+            onChange={(event) => onTriggerChange({ kind: "hotkey", combo: event.target.value })}
+            placeholder="Ctrl+Alt+P"
+          />
+        </label>
+      )}
+
+      {triggerKind === "gamepadButton" && (
+        <div className="stack">
+          <label className="field">
+            <span>Device</span>
+            <select
+              value={gamepadDevice}
+              onChange={(event) =>
+                onTriggerChange({
+                  kind: "gamepadButton",
+                  device: event.target.value || null,
+                  button: gamepadButton || "South",
+                })
+              }
+            >
+              <option value="">Any connected gamepad</option>
+              {gamepads.map((gamepad) => (
+                <option key={gamepad.id} value={gamepad.id}>
+                  {gamepad.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>Button</span>
+            <input
+              value={gamepadButton}
+              onChange={(event) =>
+                onTriggerChange({
+                  kind: "gamepadButton",
+                  device: gamepadDevice || null,
+                  button: event.target.value,
+                })
+              }
+              placeholder="South"
+            />
+          </label>
+          <button className="secondary-button" onClick={onRefreshGamepads}>
+            <Gamepad2 size={16} />
+            Refresh
+          </button>
+        </div>
+      )}
+
+      <div className="button-row">
+        <button className="secondary-button" onClick={onBindTrigger}>
+          <Save size={16} />
+          Bind
+        </button>
+        <button className="secondary-button" onClick={onUnbindTrigger}>
+          <Ban size={16} />
+          Clear
+        </button>
+      </div>
+
+      <div className="section-title">
+        <ListRestart size={16} />
+        Playback
+      </div>
+      <div className="two-column">
+        <label className="field">
+          <span>Repeat</span>
+          <input
+            type="number"
+            min="0"
+            value={macro.playback.repeatCount ?? ""}
+            onChange={(event) => onPlaybackPatch({ repeatCount: numberOrNull(event.target.value) })}
+          />
+        </label>
+        <label className="field">
+          <span>Duration</span>
+          <input
+            type="number"
+            min="0"
+            value={macro.playback.durationMs ?? ""}
+            onChange={(event) => onPlaybackPatch({ durationMs: numberOrNull(event.target.value) })}
+          />
+        </label>
+        <label className="field">
+          <span>Initial delay</span>
+          <input
+            type="number"
+            min="0"
+            value={macro.playback.initialDelayMs}
+            onChange={(event) => onPlaybackPatch({ initialDelayMs: clampMs(event.target.value) })}
+          />
+        </label>
+        <label className="field">
+          <span>Repeat delay</span>
+          <input
+            type="number"
+            min="0"
+            value={macro.playback.repeatDelayMs}
+            onChange={(event) => onPlaybackPatch({ repeatDelayMs: clampMs(event.target.value) })}
+          />
+        </label>
+      </div>
+
+      <label className="field">
+        <span>Timing</span>
+        <select
+          value={macro.playback.timingMode}
+          onChange={(event) =>
+            onPlaybackPatch({ timingMode: event.target.value as PlaybackConfig["timingMode"] })
+          }
+        >
+          <option value="recorded">Recorded timing</option>
+          <option value="fixed">Fixed per step</option>
+        </select>
+      </label>
+
+      {macro.playback.timingMode === "fixed" && (
+        <label className="field">
+          <span>Fixed delay</span>
+          <input
+            type="number"
+            min="0"
+            value={macro.playback.fixedStepDelayMs}
+            onChange={(event) => onPlaybackPatch({ fixedStepDelayMs: clampMs(event.target.value) })}
+          />
+        </label>
+      )}
+
+      <label className="field fill">
+        <span>Notes</span>
+        <textarea
+          value={macro.notes}
+          onChange={(event) =>
+            onPatch((item) => ({
+              ...item,
+              notes: event.target.value,
+            }))
+          }
+        />
+      </label>
+    </aside>
+  );
+}

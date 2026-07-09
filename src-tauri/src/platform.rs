@@ -1,0 +1,61 @@
+#[cfg(windows)]
+#[path = "windows_impl.rs"]
+mod windows_impl;
+
+#[cfg(windows)]
+pub use windows_impl::*;
+
+#[cfg(not(windows))]
+mod fallback {
+    use std::sync::Arc;
+
+    use parking_lot::Mutex;
+    use tauri::AppHandle;
+
+    use crate::model::{InputStep, TargetSpec, TargetWindow};
+
+    #[derive(Default)]
+    pub struct Recorder {
+        active: Arc<Mutex<bool>>,
+    }
+
+    impl Recorder {
+        pub fn new() -> Self {
+            Self::default()
+        }
+
+        pub fn start(&self, _app: AppHandle) -> Result<(), String> {
+            *self.active.lock() = true;
+            Err("recording is only implemented on Windows in v1".into())
+        }
+
+        pub fn stop(&self) -> Result<Vec<InputStep>, String> {
+            *self.active.lock() = false;
+            Err("recording is only implemented on Windows in v1".into())
+        }
+
+        pub fn discard(&self) -> Result<(), String> {
+            *self.active.lock() = false;
+            Ok(())
+        }
+
+        pub fn is_active(&self) -> bool {
+            *self.active.lock()
+        }
+    }
+
+    pub fn list_targets() -> Result<Vec<TargetWindow>, String> {
+        Ok(Vec::new())
+    }
+
+    pub fn focus_target(_target: &TargetSpec) -> Result<(), String> {
+        Ok(())
+    }
+
+    pub fn play_step(_step: &InputStep) -> Result<(), String> {
+        Err("input replay is only implemented on Windows in v1".into())
+    }
+}
+
+#[cfg(not(windows))]
+pub use fallback::*;

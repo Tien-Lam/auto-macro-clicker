@@ -1,0 +1,335 @@
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MacroProfile {
+    pub id: String,
+    pub name: String,
+    pub target: TargetSpec,
+    pub trigger: TriggerSpec,
+    pub playback: PlaybackConfig,
+    pub steps: Vec<InputStep>,
+    pub notes: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl MacroProfile {
+    #[cfg(test)]
+    pub fn empty(name: impl Into<String>) -> Self {
+        let now = Utc::now();
+        Self {
+            id: Uuid::new_v4().to_string(),
+            name: name.into(),
+            target: TargetSpec::Global,
+            trigger: TriggerSpec::Manual,
+            playback: PlaybackConfig::default(),
+            steps: Vec::new(),
+            notes: String::new(),
+            created_at: now,
+            updated_at: now,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum TargetSpec {
+    Global,
+    Window {
+        hwnd: isize,
+        process_id: u32,
+        exe_name: String,
+        title: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum TriggerSpec {
+    Manual,
+    Hotkey {
+        combo: String,
+    },
+    GamepadButton {
+        device: Option<String>,
+        button: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybackConfig {
+    pub repeat_count: Option<u32>,
+    pub duration_ms: Option<u64>,
+    pub initial_delay_ms: u64,
+    pub repeat_delay_ms: u64,
+    pub timing_mode: TimingMode,
+    pub fixed_step_delay_ms: u64,
+}
+
+impl Default for PlaybackConfig {
+    fn default() -> Self {
+        Self {
+            repeat_count: Some(1),
+            duration_ms: None,
+            initial_delay_ms: 0,
+            repeat_delay_ms: 250,
+            timing_mode: TimingMode::Recorded,
+            fixed_step_delay_ms: 40,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum TimingMode {
+    Recorded,
+    Fixed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum InputStep {
+    KeyDown {
+        id: String,
+        enabled: bool,
+        delay_ms: u64,
+        vk: u16,
+        scan_code: u32,
+        label: String,
+    },
+    KeyUp {
+        id: String,
+        enabled: bool,
+        delay_ms: u64,
+        vk: u16,
+        scan_code: u32,
+        label: String,
+    },
+    MouseMove {
+        id: String,
+        enabled: bool,
+        delay_ms: u64,
+        x: i32,
+        y: i32,
+    },
+    MouseDown {
+        id: String,
+        enabled: bool,
+        delay_ms: u64,
+        button: MouseButton,
+        x: i32,
+        y: i32,
+    },
+    MouseUp {
+        id: String,
+        enabled: bool,
+        delay_ms: u64,
+        button: MouseButton,
+        x: i32,
+        y: i32,
+    },
+    Wheel {
+        id: String,
+        enabled: bool,
+        delay_ms: u64,
+        delta: i32,
+        x: i32,
+        y: i32,
+    },
+    Wait {
+        id: String,
+        enabled: bool,
+        delay_ms: u64,
+        duration_ms: u64,
+    },
+}
+
+impl InputStep {
+    pub fn delay_ms(&self) -> u64 {
+        match self {
+            Self::KeyDown { delay_ms, .. }
+            | Self::KeyUp { delay_ms, .. }
+            | Self::MouseMove { delay_ms, .. }
+            | Self::MouseDown { delay_ms, .. }
+            | Self::MouseUp { delay_ms, .. }
+            | Self::Wheel { delay_ms, .. }
+            | Self::Wait { delay_ms, .. } => *delay_ms,
+        }
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        match self {
+            Self::KeyDown { enabled, .. }
+            | Self::KeyUp { enabled, .. }
+            | Self::MouseMove { enabled, .. }
+            | Self::MouseDown { enabled, .. }
+            | Self::MouseUp { enabled, .. }
+            | Self::Wheel { enabled, .. }
+            | Self::Wait { enabled, .. } => *enabled,
+        }
+    }
+
+    pub fn with_delay(self, delay_ms: u64) -> Self {
+        match self {
+            Self::KeyDown {
+                id,
+                enabled,
+                vk,
+                scan_code,
+                label,
+                ..
+            } => Self::KeyDown {
+                id,
+                enabled,
+                delay_ms,
+                vk,
+                scan_code,
+                label,
+            },
+            Self::KeyUp {
+                id,
+                enabled,
+                vk,
+                scan_code,
+                label,
+                ..
+            } => Self::KeyUp {
+                id,
+                enabled,
+                delay_ms,
+                vk,
+                scan_code,
+                label,
+            },
+            Self::MouseMove {
+                id, enabled, x, y, ..
+            } => Self::MouseMove {
+                id,
+                enabled,
+                delay_ms,
+                x,
+                y,
+            },
+            Self::MouseDown {
+                id,
+                enabled,
+                button,
+                x,
+                y,
+                ..
+            } => Self::MouseDown {
+                id,
+                enabled,
+                delay_ms,
+                button,
+                x,
+                y,
+            },
+            Self::MouseUp {
+                id,
+                enabled,
+                button,
+                x,
+                y,
+                ..
+            } => Self::MouseUp {
+                id,
+                enabled,
+                delay_ms,
+                button,
+                x,
+                y,
+            },
+            Self::Wheel {
+                id,
+                enabled,
+                delta,
+                x,
+                y,
+                ..
+            } => Self::Wheel {
+                id,
+                enabled,
+                delay_ms,
+                delta,
+                x,
+                y,
+            },
+            Self::Wait {
+                id,
+                enabled,
+                duration_ms,
+                ..
+            } => Self::Wait {
+                id,
+                enabled,
+                delay_ms,
+                duration_ms,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum MouseButton {
+    Left,
+    Right,
+    Middle,
+    X1,
+    X2,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetWindow {
+    pub hwnd: isize,
+    pub process_id: u32,
+    pub exe_name: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GamepadInfo {
+    pub id: String,
+    pub name: String,
+    pub power: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordingStatus {
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybackStatus {
+    pub state: PlaybackState,
+    pub macro_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum PlaybackState {
+    Idle,
+    Running,
+    Paused,
+    Stopping,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TriggerFired {
+    pub macro_id: String,
+    pub source: String,
+}
+
+pub fn new_step_id() -> String {
+    Uuid::new_v4().to_string()
+}

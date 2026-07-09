@@ -1,0 +1,112 @@
+export type TargetSpec =
+  | { kind: "global" }
+  | {
+      kind: "window";
+      hwnd: number;
+      processId: number;
+      exeName: string;
+      title: string;
+    };
+
+export type TriggerSpec =
+  | { kind: "manual" }
+  | { kind: "hotkey"; combo: string }
+  | { kind: "gamepadButton"; device?: string | null; button: string };
+
+export type TimingMode = "recorded" | "fixed";
+
+export interface PlaybackConfig {
+  repeatCount?: number | null;
+  durationMs?: number | null;
+  initialDelayMs: number;
+  repeatDelayMs: number;
+  timingMode: TimingMode;
+  fixedStepDelayMs: number;
+}
+
+export type MouseButton = "left" | "right" | "middle" | "x1" | "x2";
+
+export type InputStep =
+  | {
+      type: "keyDown" | "keyUp";
+      id: string;
+      enabled: boolean;
+      delayMs: number;
+      vk: number;
+      scanCode: number;
+      label: string;
+    }
+  | {
+      type: "mouseMove";
+      id: string;
+      enabled: boolean;
+      delayMs: number;
+      x: number;
+      y: number;
+    }
+  | {
+      type: "mouseDown" | "mouseUp";
+      id: string;
+      enabled: boolean;
+      delayMs: number;
+      button: MouseButton;
+      x: number;
+      y: number;
+    }
+  | {
+      type: "wheel";
+      id: string;
+      enabled: boolean;
+      delayMs: number;
+      delta: number;
+      x: number;
+      y: number;
+    }
+  | {
+      type: "wait";
+      id: string;
+      enabled: boolean;
+      delayMs: number;
+      durationMs: number;
+    };
+
+export interface MacroProfile {
+  id: string;
+  name: string;
+  target: TargetSpec;
+  trigger: TriggerSpec;
+  playback: PlaybackConfig;
+  steps: InputStep[];
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TargetWindow {
+  hwnd: number;
+  processId: number;
+  exeName: string;
+  title: string;
+}
+
+export interface GamepadInfo {
+  id: string;
+  name: string;
+  power?: string | null;
+}
+
+export type PlaybackState = "idle" | "running" | "paused" | "stopping";
+
+export interface PlaybackStatus {
+  state: PlaybackState;
+  macroId?: string | null;
+}
+
+export interface RecordingStatus {
+  active: boolean;
+}
+
+export interface TriggerFired {
+  macroId: string;
+  source: string;
+}

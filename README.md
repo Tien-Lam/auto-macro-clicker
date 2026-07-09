@@ -1,0 +1,30 @@
+# Auto Macro Clicker
+
+Windows-first desktop macro recorder built with Tauri 2, Rust, React, TypeScript, Vite, and Bun.
+
+## Project Links
+
+- GitHub: https://github.com/Tien-Lam/auto-macro-clicker
+- Linear: https://linear.app/tienlam/project/auto-macro-clicker-c5cc02d857d6
+- Workflow: [docs/WORKFLOW.md](docs/WORKFLOW.md)
+
+## Commands
+
+```powershell
+bun install
+bun run dev
+bun run web:build
+bun run build
+cargo test --manifest-path src-tauri/Cargo.toml
+```
+
+## V1 Scope
+
+- Record keyboard and mouse input with Windows low-level hooks.
+- Replay input through `SendInput`.
+- Focus a selected target window before playback.
+- Run manually, by global hotkey, or by gamepad button trigger.
+- Configure repeat count, duration, initial delay, repeat delay, and timing mode.
+- Store macros locally as JSON under the app data directory.
+
+Background input injection, elevated-window guarantees, image recognition, scripting, cloud sync, and virtual gamepad replay are out of scope for V1.

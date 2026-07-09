@@ -1,0 +1,30 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Auto Macro Clicker",
+  "version": "0.1.0",
+  "identifier": "com.automacroclicker.desktop",
+  "build": {
+    "beforeDevCommand": "bun run web:dev",
+    "beforeBuildCommand": "bun run web:build",
+    "devUrl": "http://127.0.0.1:1420",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Auto Macro Clicker",
+        "width": 1260,
+        "height": 820,
+        "minWidth": 1040,
+        "minHeight": 680
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": false,
+    "targets": "all"
+  }
+}

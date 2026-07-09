@@ -1,0 +1,189 @@
+mod model;
+mod platform;
+mod playback;
+mod storage;
+mod triggers;
+
+use model::{
+    GamepadInfo, InputStep, MacroProfile, PlaybackStatus, RecordingStatus, TargetWindow,
+    TriggerSpec,
+};
+use platform::Recorder;
+use playback::PlaybackRuntime;
+use storage::MacroStore;
+use tauri::{AppHandle, Emitter, Manager, State};
+use triggers::TriggerRuntime;
+
+pub struct AppState {
+    store: MacroStore,
+    recorder: Recorder,
+    playback: PlaybackRuntime,
+    triggers: TriggerRuntime,
+}
+
+impl AppState {
+    fn new(store: MacroStore, app: AppHandle) -> Self {
+        Self {
+            store,
+            recorder: Recorder::new(),
+            playback: PlaybackRuntime::new(),
+            triggers: TriggerRuntime::new(app),
+        }
+    }
+}
+
+#[tauri::command]
+fn list_macros(state: State<'_, AppState>) -> Result<Vec<MacroProfile>, String> {
+    Ok(state.store.list())
+}
+
+#[tauri::command]
+fn save_macro(
+    state: State<'_, AppState>,
+    macro_profile: MacroProfile,
+) -> Result<MacroProfile, String> {
+    let saved = state
+        .store
+        .save(macro_profile)
+        .map_err(|error| error.to_string())?;
+    refresh_triggers(&state)?;
+    Ok(saved)
+}
+
+#[tauri::command]
+fn delete_macro(state: State<'_, AppState>, id: String) -> Result<bool, String> {
+    let removed = state.store.delete(&id).map_err(|error| error.to_string())?;
+    refresh_triggers(&state)?;
+    Ok(removed)
+}
+
+#[tauri::command]
+fn start_recording(app: AppHandle, state: State<'_, AppState>) -> Result<RecordingStatus, String> {
+    state.recorder.start(app)?;
+    Ok(RecordingStatus { active: true })
+}
+
+#[tauri::command]
+fn stop_recording(state: State<'_, AppState>) -> Result<Vec<InputStep>, String> {
+    state.recorder.stop()
+}
+
+#[tauri::command]
+fn discard_recording(state: State<'_, AppState>) -> Result<RecordingStatus, String> {
+    state.recorder.discard()?;
+    Ok(RecordingStatus { active: false })
+}
+
+#[tauri::command]
+fn play_macro(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<PlaybackStatus, String> {
+    let profile = state
+        .store
+        .get(&id)
+        .ok_or_else(|| format!("macro '{id}' was not found"))?;
+    state.playback.play(app, profile)
+}
+
+#[tauri::command]
+fn pause_macro(app: AppHandle, state: State<'_, AppState>) -> Result<PlaybackStatus, String> {
+    Ok(state.playback.toggle_pause(&app))
+}
+
+#[tauri::command]
+fn stop_macro(app: AppHandle, state: State<'_, AppState>) -> Result<PlaybackStatus, String> {
+    Ok(state.playback.stop(&app))
+}
+
+#[tauri::command]
+fn list_targets() -> Result<Vec<TargetWindow>, String> {
+    platform::list_targets()
+}
+
+#[tauri::command]
+fn refresh_targets() -> Result<Vec<TargetWindow>, String> {
+    platform::list_targets()
+}
+
+#[tauri::command]
+fn bind_trigger(
+    state: State<'_, AppState>,
+    id: String,
+    trigger: TriggerSpec,
+) -> Result<MacroProfile, String> {
+    let mut profile = state
+        .store
+        .get(&id)
+        .ok_or_else(|| format!("macro '{id}' was not found"))?;
+    profile.trigger = trigger;
+    let saved = state
+        .store
+        .save(profile)
+        .map_err(|error| error.to_string())?;
+    refresh_triggers(&state)?;
+    Ok(saved)
+}
+
+#[tauri::command]
+fn unbind_trigger(state: State<'_, AppState>, id: String) -> Result<MacroProfile, String> {
+    bind_trigger(state, id, TriggerSpec::Manual)
+}
+
+#[tauri::command]
+fn list_gamepads(state: State<'_, AppState>) -> Result<Vec<GamepadInfo>, String> {
+    Ok(state.triggers.list_gamepads())
+}
+
+#[tauri::command]
+fn playback_status(state: State<'_, AppState>) -> Result<PlaybackStatus, String> {
+    Ok(state.playback.status())
+}
+
+#[tauri::command]
+fn recording_status(state: State<'_, AppState>) -> Result<RecordingStatus, String> {
+    Ok(RecordingStatus {
+        active: state.recorder.is_active(),
+    })
+}
+
+fn refresh_triggers(state: &State<'_, AppState>) -> Result<(), String> {
+    state.triggers.refresh(&state.store.list())
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_store::Builder::new().build())
+        .setup(|app| {
+            let data_dir = app.path().app_data_dir()?;
+            let store = MacroStore::open(data_dir.join("macros.json"))?;
+            let state = AppState::new(store, app.handle().clone());
+            if let Err(error) = state.triggers.refresh(&state.store.list()) {
+                let _ = app.emit("error", error);
+            }
+            app.manage(state);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            list_macros,
+            save_macro,
+            delete_macro,
+            start_recording,
+            stop_recording,
+            discard_recording,
+            play_macro,
+            pause_macro,
+            stop_macro,
+            list_targets,
+            refresh_targets,
+            bind_trigger,
+            unbind_trigger,
+            list_gamepads,
+            playback_status,
+            recording_status
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Auto Macro Clicker");
+}
