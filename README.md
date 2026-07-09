@@ -7,6 +7,7 @@ Windows-first desktop macro recorder built with Tauri 2, Rust, React, TypeScript
 - GitHub: https://github.com/Tien-Lam/auto-macro-clicker
 - Linear: https://linear.app/tienlam/project/auto-macro-clicker-c5cc02d857d6
 - Workflow: [docs/WORKFLOW.md](docs/WORKFLOW.md)
+- Testing: [docs/TESTING.md](docs/TESTING.md)
 
 ## Commands
 
@@ -14,6 +15,9 @@ Windows-first desktop macro recorder built with Tauri 2, Rust, React, TypeScript
 bun install
 bun run dev
 bun run web:build
+bun run test:unit
+bun run test:integration
+bun run test:e2e
 bun run build
 cargo test --manifest-path src-tauri/Cargo.toml
 ```

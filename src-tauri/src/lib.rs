@@ -1,4 +1,4 @@
-mod model;
+pub mod model;
 mod platform;
 mod playback;
 mod storage;

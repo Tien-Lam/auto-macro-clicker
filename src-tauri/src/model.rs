@@ -17,7 +17,6 @@ pub struct MacroProfile {
 }
 
 impl MacroProfile {
-    #[cfg(test)]
     pub fn empty(name: impl Into<String>) -> Self {
         let now = Utc::now();
         Self {

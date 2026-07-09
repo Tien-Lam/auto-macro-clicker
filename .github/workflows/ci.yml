@@ -32,5 +32,17 @@ jobs:
       - name: Build frontend
         run: bun run web:build
 
-      - name: Test Rust backend
+      - name: Install Playwright browser
+        run: bunx playwright install chromium
+
+      - name: Unit tests
+        run: bun run test:unit
+
+      - name: Integration smoke tests
+        run: bun run test:integration
+
+      - name: Browser E2E tests
+        run: bun run test:e2e
+
+      - name: Rust backend tests
         run: cargo test --manifest-path src-tauri/Cargo.toml

@@ -6,10 +6,14 @@
 
 - [ ] `bun run lint`
 - [ ] `bun run web:build`
+- [ ] `bun run test:unit`
+- [ ] `bun run test:integration` data-contract smoke tests
+- [ ] `bun run test:e2e` browser E2E tests with mocked Tauri IPC
 - [ ] `cargo test --manifest-path src-tauri/Cargo.toml`
-- [ ] Manual Windows input test, when the change touches recording, playback, targets, hotkeys, or gamepads
+- [ ] Native input acceptance, when the change touches recording, playback, targets, hotkeys, gamepads, or stop behavior
+- [ ] Clean-context adversarial review, when the change is broad, native-input, security-sensitive, or release-candidate work
 
 ## Linear
 
 - Issue:
-- Status before merge: implementation complete, tests passing, review complete
+- Status before merge: implementation complete, relevant tests passing, review/adversarial review complete

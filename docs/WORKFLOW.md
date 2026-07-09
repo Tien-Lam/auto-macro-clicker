@@ -13,8 +13,12 @@ This project tracks product work in Linear and code review/testing in GitHub.
 The Linear workspace does not currently expose a separate Testing issue status. Testing is treated as a required gate between In Progress and In Review or Done:
 
 - Automated gate: CI must pass on GitHub.
-- Local gate: run `bun run lint`, `bun run web:build`, and `cargo test --manifest-path src-tauri/Cargo.toml`.
-- Manual gate: for native input changes, run the Windows acceptance checklist in Linear issue TIE-11.
+- Local gate: run `bun run lint`, `bun run web:build`, and the relevant test tier from [Testing Strategy](TESTING.md).
+- Unit gate: `bun run test:unit` and Rust library tests for pure logic.
+- Integration gate: `bun run test:integration` for current Rust data-contract smoke coverage, with command-level integration coverage tracked as follow-up work.
+- Browser E2E gate: `bun run test:e2e` for browser-level workflows with mocked Tauri IPC; this is not a Tauri/native input E2E substitute.
+- Manual native-input gate: run [Native Input Acceptance](native-input-acceptance.md) when recording, playback, targets, hotkeys, gamepads, or stop behavior change.
+- Adversarial review gate: run [Adversarial Review](reviews/adversarial-review.md) from a separate clean-context Codex agent for broad, native-input, security-sensitive, or release-candidate changes.
 
 ## GitHub Flow
 
@@ -22,6 +26,8 @@ The Linear workspace does not currently expose a separate Testing issue status. 
 - Use short-lived branches named from the Linear issue where possible, for example `tien/tie-11-run-manual-windows-acceptance-pass`.
 - Open PRs for review work.
 - PRs should link the Linear issue and include validation results.
+- PRs should include unit/integration/e2e results where relevant.
+- PRs that require adversarial review should link or quote the clean-context review result.
 
 ## Links
 
