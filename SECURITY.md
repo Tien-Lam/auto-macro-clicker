@@ -30,4 +30,4 @@ cargo tree --manifest-path src-tauri/Cargo.toml --target all -i glib
 
 The explicit Windows target prints no dependency path. For all targets, Cargo resolves `glib` through `gtk v0.18.2`, which is pulled by Tauri's Linux windowing stack. Attempting to force `glib 0.20.0` fails because that stack requires `glib ^0.18`.
 
-Triage decision: dismiss Windows V1 Dependabot alerts for this package as `vulnerable_code_not_in_execute_path`, with a note that Linux support must re-triage or update the Tauri/GTK stack before release.
+Triage decision: dismiss Windows V1 Dependabot alerts for this package as `not_used`, with a note that the vulnerable package is not in the Windows execution path. Linux support must re-triage or update the Tauri/GTK stack before release.
