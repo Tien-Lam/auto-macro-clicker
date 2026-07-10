@@ -16,24 +16,28 @@ use std::{
 };
 
 use auto_macro_clicker_lib::{
-    model::{new_step_id, InputStep, MacroProfile, TargetSpec},
+    model::{new_step_id, InputStep, MacroProfile, MouseButton, TargetSpec},
     native_test,
 };
 use windows_sys::Win32::{
-    Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+    Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+    Graphics::Gdi::ClientToScreen,
     System::LibraryLoader::GetModuleHandleW,
+    UI::HiDpi::LogicalToPhysicalPointForPerMonitorDPI,
     UI::WindowsAndMessaging::{
         CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-        GetForegroundWindow, GetMessageW, PostMessageW, PostQuitMessage, RegisterClassW,
-        SetForegroundWindow, SetWindowsHookExW, ShowWindow, TranslateMessage, UnhookWindowsHookEx,
-        CW_USEDEFAULT, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, SW_SHOW, WH_KEYBOARD_LL,
-        WM_CHAR, WM_CLOSE, WM_DESTROY, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSW,
-        WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        GetClientRect, GetForegroundWindow, GetMessageW, PostMessageW, PostQuitMessage,
+        RegisterClassW, SetForegroundWindow, SetWindowsHookExW, ShowWindow, TranslateMessage,
+        UnhookWindowsHookEx, CW_USEDEFAULT, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
+        LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, SW_SHOW, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_CHAR,
+        WM_CLOSE, WM_DESTROY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+        WM_MOUSEWHEEL, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
     },
 };
 
 static NATIVE_TEST_LOCK: Mutex<()> = Mutex::new(());
 static CHILD_OUTPUT_PATH: OnceLock<PathBuf> = OnceLock::new();
+const MOUSE_COORD_TOLERANCE: i32 = 4;
 
 fn native_test_lock() -> MutexGuard<'static, ()> {
     NATIVE_TEST_LOCK
@@ -60,6 +64,77 @@ fn native_harness_replays_keyboard_into_disposable_window() {
             output_contains_complete_a_sequence(output)
         }),
         "expected the disposable target to receive and record the injected A key sequence"
+    );
+}
+
+#[test]
+#[ignore = "requires an interactive Windows desktop and AMC_NATIVE_INTEGRATION=1"]
+fn native_harness_replays_mouse_into_disposable_window() {
+    let _guard = native_test_lock();
+    require_native_integration();
+
+    let target = HarnessTarget::spawn();
+    let move_point = target.client_point(1, 2);
+    let action_point = target.client_point(3, 2);
+    let profile = target.profile(
+        "Native mouse replay",
+        vec![
+            InputStep::MouseMove {
+                id: new_step_id(),
+                enabled: true,
+                delay_ms: 0,
+                x: move_point.screen_x,
+                y: move_point.screen_y,
+            },
+            InputStep::MouseDown {
+                id: new_step_id(),
+                enabled: true,
+                delay_ms: 0,
+                button: MouseButton::Left,
+                x: action_point.screen_x,
+                y: action_point.screen_y,
+            },
+            InputStep::MouseUp {
+                id: new_step_id(),
+                enabled: true,
+                delay_ms: 0,
+                button: MouseButton::Left,
+                x: action_point.screen_x,
+                y: action_point.screen_y,
+            },
+            InputStep::Wheel {
+                id: new_step_id(),
+                enabled: true,
+                delay_ms: 0,
+                delta: 120,
+                x: action_point.screen_x,
+                y: action_point.screen_y,
+            },
+        ],
+    );
+    let cancel = Arc::new(AtomicBool::new(false));
+    let paused = Arc::new(AtomicBool::new(false));
+
+    run_profile_against_target(profile, target.hwnd, cancel, paused)
+        .expect("native mouse replay should succeed");
+
+    let matched = wait_for_output(&target.output_path, Duration::from_secs(2), |output| {
+        output_contains_complete_mouse_sequence(output, move_point, action_point)
+    });
+    let output = read_output(&target.output_path);
+    assert!(
+        matched,
+        "expected the disposable target to receive mouse move at screen {},{} / client {},{} and click/wheel at screen {},{} / hook {},{} / client {},{}; got: {output:?}",
+        move_point.screen_x,
+        move_point.screen_y,
+        move_point.client_x,
+        move_point.client_y,
+        action_point.screen_x,
+        action_point.screen_y,
+        action_point.hook_x,
+        action_point.hook_y,
+        action_point.client_x,
+        action_point.client_y
     );
 }
 
@@ -197,6 +272,16 @@ struct HarnessTarget {
     output_path: PathBuf,
 }
 
+#[derive(Clone, Copy)]
+struct MousePoint {
+    screen_x: i32,
+    screen_y: i32,
+    hook_x: i32,
+    hook_y: i32,
+    client_x: i32,
+    client_y: i32,
+}
+
 impl HarnessTarget {
     fn spawn() -> Self {
         let nonce = unique_nonce();
@@ -253,6 +338,54 @@ impl HarnessTarget {
         profile.playback.repeat_delay_ms = 0;
         profile.steps = steps;
         profile
+    }
+
+    fn client_point(&self, x_quarter: i32, y_quarter: i32) -> MousePoint {
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+
+        unsafe {
+            assert_ne!(
+                GetClientRect(self.hwnd as HWND, &mut rect),
+                0,
+                "GetClientRect failed: {}",
+                std::io::Error::last_os_error()
+            );
+
+            let client_width = rect.right - rect.left;
+            let client_height = rect.bottom - rect.top;
+            let client_x = rect.left + (client_width * x_quarter) / 4;
+            let client_y = rect.top + (client_height * y_quarter) / 4;
+            let mut screen_point = POINT {
+                x: client_x,
+                y: client_y,
+            };
+
+            assert_ne!(
+                ClientToScreen(self.hwnd as HWND, &mut screen_point),
+                0,
+                "ClientToScreen failed: {}",
+                std::io::Error::last_os_error()
+            );
+
+            let mut hook_point = screen_point;
+            if LogicalToPhysicalPointForPerMonitorDPI(self.hwnd as HWND, &mut hook_point) == 0 {
+                hook_point = screen_point;
+            }
+
+            MousePoint {
+                screen_x: screen_point.x,
+                screen_y: screen_point.y,
+                hook_x: hook_point.x,
+                hook_y: hook_point.y,
+                client_x,
+                client_y,
+            }
+        }
     }
 }
 
@@ -429,6 +562,171 @@ fn output_contains_any_a_input(output: &str) -> bool {
     output_contains_any_key_input(output, 65, 'a')
 }
 
+fn output_contains_complete_mouse_sequence(
+    output: &str,
+    move_point: MousePoint,
+    action_point: MousePoint,
+) -> bool {
+    output_contains_target_mouse_sequence(output, move_point, action_point)
+        && output_contains_hook_mouse_sequence(output, move_point, action_point)
+}
+
+fn output_contains_target_mouse_sequence(
+    output: &str,
+    move_point: MousePoint,
+    action_point: MousePoint,
+) -> bool {
+    let mut stage = 0;
+    for line in output.lines() {
+        match stage {
+            0 if mouse_point_line_matches(
+                line,
+                "target:mouse_move",
+                move_point.client_x,
+                move_point.client_y,
+            ) =>
+            {
+                stage = 1
+            }
+            1 if mouse_point_line_matches(
+                line,
+                "target:left_down",
+                action_point.client_x,
+                action_point.client_y,
+            ) =>
+            {
+                stage = 2
+            }
+            2 if mouse_point_line_matches(
+                line,
+                "target:left_up",
+                action_point.client_x,
+                action_point.client_y,
+            ) =>
+            {
+                stage = 3
+            }
+            3 if mouse_wheel_line_matches(
+                line,
+                "target:wheel",
+                120,
+                action_point.screen_x,
+                action_point.screen_y,
+            ) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+
+    false
+}
+
+fn output_contains_hook_mouse_sequence(
+    output: &str,
+    move_point: MousePoint,
+    action_point: MousePoint,
+) -> bool {
+    let mut stage = 0;
+    for line in output.lines() {
+        match stage {
+            0 if mouse_point_line_matches(
+                line,
+                "hook:mouse_move",
+                move_point.hook_x,
+                move_point.hook_y,
+            ) =>
+            {
+                stage = 1
+            }
+            1 if mouse_point_line_matches(
+                line,
+                "hook:left_down",
+                action_point.hook_x,
+                action_point.hook_y,
+            ) =>
+            {
+                stage = 2
+            }
+            2 if mouse_point_line_matches(
+                line,
+                "hook:left_up",
+                action_point.hook_x,
+                action_point.hook_y,
+            ) =>
+            {
+                stage = 3
+            }
+            3 if mouse_wheel_line_matches(
+                line,
+                "hook:wheel",
+                120,
+                action_point.hook_x,
+                action_point.hook_y,
+            ) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+
+    false
+}
+
+fn mouse_point_line_matches(line: &str, prefix: &str, expected_x: i32, expected_y: i32) -> bool {
+    let Some(values) = line
+        .strip_prefix(prefix)
+        .and_then(|value| value.strip_prefix(':'))
+    else {
+        return false;
+    };
+    let mut parts = values.split(':');
+    let Some(x) = parts.next().and_then(|value| value.parse::<i32>().ok()) else {
+        return false;
+    };
+    let Some(y) = parts.next().and_then(|value| value.parse::<i32>().ok()) else {
+        return false;
+    };
+
+    parts.next().is_none() && mouse_coords_match(x, y, expected_x, expected_y)
+}
+
+fn mouse_wheel_line_matches(
+    line: &str,
+    prefix: &str,
+    expected_delta: i32,
+    expected_x: i32,
+    expected_y: i32,
+) -> bool {
+    let Some(values) = line
+        .strip_prefix(prefix)
+        .and_then(|value| value.strip_prefix(':'))
+    else {
+        return false;
+    };
+    let mut parts = values.split(':');
+    let Some(delta) = parts.next().and_then(|value| value.parse::<i32>().ok()) else {
+        return false;
+    };
+    let Some(x) = parts.next().and_then(|value| value.parse::<i32>().ok()) else {
+        return false;
+    };
+    let Some(y) = parts.next().and_then(|value| value.parse::<i32>().ok()) else {
+        return false;
+    };
+
+    parts.next().is_none()
+        && delta == expected_delta
+        && mouse_coords_match(x, y, expected_x, expected_y)
+}
+
+fn mouse_coords_match(actual_x: i32, actual_y: i32, expected_x: i32, expected_y: i32) -> bool {
+    (actual_x - expected_x).abs() <= MOUSE_COORD_TOLERANCE
+        && (actual_y - expected_y).abs() <= MOUSE_COORD_TOLERANCE
+}
+
 fn output_contains_complete_key_sequence(output: &str, vk: u32, character: char) -> bool {
     output.contains(&format!("hook:down:{vk}"))
         && output.contains(&format!("hook:up:{vk}"))
@@ -525,6 +823,14 @@ fn run_input_target_child() {
             std::io::Error::last_os_error()
         );
 
+        let mouse_hook =
+            SetWindowsHookExW(WH_MOUSE_LL, Some(target_mouse_hook_proc), null_mut(), 0);
+        assert!(
+            !mouse_hook.is_null(),
+            "SetWindowsHookExW mouse failed: {}",
+            std::io::Error::last_os_error()
+        );
+
         let window_class = WNDCLASSW {
             lpfnWndProc: Some(target_window_proc),
             hInstance: hinstance,
@@ -577,6 +883,7 @@ fn run_input_target_child() {
         }
 
         UnhookWindowsHookEx(keyboard_hook);
+        UnhookWindowsHookEx(mouse_hook);
     }
 }
 
@@ -591,6 +898,38 @@ unsafe extern "system" fn target_keyboard_hook_proc(
             match w_param as u32 {
                 WM_KEYDOWN | WM_SYSKEYDOWN => append_key_event("hook:down", keyboard.vkCode),
                 WM_KEYUP | WM_SYSKEYUP => append_key_event("hook:up", keyboard.vkCode),
+                _ => {}
+            }
+        }
+    }
+
+    CallNextHookEx(null_mut(), code, w_param, l_param)
+}
+
+unsafe extern "system" fn target_mouse_hook_proc(
+    code: i32,
+    w_param: WPARAM,
+    l_param: LPARAM,
+) -> LRESULT {
+    if code == HC_ACTION as i32 {
+        let mouse = *(l_param as *const MSLLHOOKSTRUCT);
+        if mouse.flags & LLMHF_INJECTED != 0 {
+            match w_param as u32 {
+                WM_MOUSEMOVE => {
+                    append_output_line(format!("hook:mouse_move:{}:{}", mouse.pt.x, mouse.pt.y))
+                }
+                WM_LBUTTONDOWN => {
+                    append_output_line(format!("hook:left_down:{}:{}", mouse.pt.x, mouse.pt.y))
+                }
+                WM_LBUTTONUP => {
+                    append_output_line(format!("hook:left_up:{}:{}", mouse.pt.x, mouse.pt.y))
+                }
+                WM_MOUSEWHEEL => append_output_line(format!(
+                    "hook:wheel:{}:{}:{}",
+                    high_word_signed(mouse.mouseData),
+                    mouse.pt.x,
+                    mouse.pt.y
+                )),
                 _ => {}
             }
         }
@@ -618,6 +957,29 @@ unsafe extern "system" fn target_window_proc(
             append_received_char(w_param as u32);
             0
         }
+        WM_MOUSEMOVE => {
+            let (x, y) = point_from_lparam(l_param);
+            append_output_line(format!("target:mouse_move:{x}:{y}"));
+            DefWindowProcW(hwnd, message, w_param, l_param)
+        }
+        WM_LBUTTONDOWN => {
+            let (x, y) = point_from_lparam(l_param);
+            append_output_line(format!("target:left_down:{x}:{y}"));
+            DefWindowProcW(hwnd, message, w_param, l_param)
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = point_from_lparam(l_param);
+            append_output_line(format!("target:left_up:{x}:{y}"));
+            DefWindowProcW(hwnd, message, w_param, l_param)
+        }
+        WM_MOUSEWHEEL => {
+            let (x, y) = point_from_lparam(l_param);
+            append_output_line(format!(
+                "target:wheel:{}:{x}:{y}",
+                high_word_signed(w_param as u32)
+            ));
+            DefWindowProcW(hwnd, message, w_param, l_param)
+        }
         WM_CLOSE => {
             DestroyWindow(hwnd);
             0
@@ -643,6 +1005,18 @@ fn append_received_char(value: u32) {
 
 fn append_key_event(prefix: &str, vk: u32) {
     append_output_line(format!("{prefix}:{vk}"));
+}
+
+fn point_from_lparam(l_param: LPARAM) -> (i32, i32) {
+    let value = l_param as u32;
+    (
+        (value & 0xffff) as i16 as i32,
+        ((value >> 16) & 0xffff) as i16 as i32,
+    )
+}
+
+fn high_word_signed(value: u32) -> i32 {
+    ((value >> 16) as i16) as i32
 }
 
 fn append_output_line(line: String) {

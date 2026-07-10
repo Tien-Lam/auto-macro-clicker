@@ -164,30 +164,8 @@ fn run_hook_thread(started_tx: mpsc::Sender<Result<u32, String>>) {
 unsafe extern "system" fn keyboard_proc(code: i32, w_param: WPARAM, l_param: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let keyboard = *(l_param as *const KBDLLHOOKSTRUCT);
-        if keyboard.flags & LLKHF_INJECTED == 0 {
-            let step = match w_param as u32 {
-                WM_KEYDOWN | WM_SYSKEYDOWN => Some(InputStep::KeyDown {
-                    id: new_step_id(),
-                    enabled: true,
-                    delay_ms: 0,
-                    vk: keyboard.vkCode as u16,
-                    scan_code: keyboard.scanCode,
-                    label: key_label(keyboard.vkCode as u16),
-                }),
-                WM_KEYUP | WM_SYSKEYUP => Some(InputStep::KeyUp {
-                    id: new_step_id(),
-                    enabled: true,
-                    delay_ms: 0,
-                    vk: keyboard.vkCode as u16,
-                    scan_code: keyboard.scanCode,
-                    label: key_label(keyboard.vkCode as u16),
-                }),
-                _ => None,
-            };
-
-            if let Some(step) = step {
-                push_recorded_step(step);
-            }
+        if let Some(step) = keyboard_step_from_hook(w_param as u32, &keyboard) {
+            push_recorded_step(step);
         }
     }
 
@@ -200,39 +178,13 @@ unsafe extern "system" fn mouse_proc(code: i32, w_param: WPARAM, l_param: LPARAM
         if mouse.flags & LLMHF_INJECTED == 0 {
             let x = mouse.pt.x;
             let y = mouse.pt.y;
-            let step = match w_param as u32 {
-                WM_MOUSEMOVE => {
-                    if should_record_mouse_move(x, y) {
-                        Some(InputStep::MouseMove {
-                            id: new_step_id(),
-                            enabled: true,
-                            delay_ms: 0,
-                            x,
-                            y,
-                        })
-                    } else {
-                        None
-                    }
-                }
-                WM_LBUTTONDOWN => Some(mouse_button_step(true, MouseButton::Left, x, y)),
-                WM_LBUTTONUP => Some(mouse_button_step(false, MouseButton::Left, x, y)),
-                WM_RBUTTONDOWN => Some(mouse_button_step(true, MouseButton::Right, x, y)),
-                WM_RBUTTONUP => Some(mouse_button_step(false, MouseButton::Right, x, y)),
-                WM_MBUTTONDOWN => Some(mouse_button_step(true, MouseButton::Middle, x, y)),
-                WM_MBUTTONUP => Some(mouse_button_step(false, MouseButton::Middle, x, y)),
-                WM_XBUTTONDOWN => Some(mouse_button_step(true, x_button(mouse.mouseData), x, y)),
-                WM_XBUTTONUP => Some(mouse_button_step(false, x_button(mouse.mouseData), x, y)),
-                WM_MOUSEWHEEL => Some(InputStep::Wheel {
-                    id: new_step_id(),
-                    enabled: true,
-                    delay_ms: 0,
-                    delta: high_word_signed(mouse.mouseData),
-                    x,
-                    y,
-                }),
-                _ => None,
+            let record_mouse_move = if w_param as u32 == WM_MOUSEMOVE {
+                should_record_mouse_move(x, y)
+            } else {
+                true
             };
 
+            let step = mouse_step_from_hook(w_param as u32, &mouse, record_mouse_move);
             if let Some(step) = step {
                 push_recorded_step(step);
             }
@@ -240,6 +192,72 @@ unsafe extern "system" fn mouse_proc(code: i32, w_param: WPARAM, l_param: LPARAM
     }
 
     CallNextHookEx(null_mut(), code, w_param, l_param)
+}
+
+fn keyboard_step_from_hook(w_param: u32, keyboard: &KBDLLHOOKSTRUCT) -> Option<InputStep> {
+    if keyboard.flags & LLKHF_INJECTED != 0 {
+        return None;
+    }
+
+    match w_param {
+        WM_KEYDOWN | WM_SYSKEYDOWN => Some(InputStep::KeyDown {
+            id: new_step_id(),
+            enabled: true,
+            delay_ms: 0,
+            vk: keyboard.vkCode as u16,
+            scan_code: keyboard.scanCode,
+            label: key_label(keyboard.vkCode as u16),
+        }),
+        WM_KEYUP | WM_SYSKEYUP => Some(InputStep::KeyUp {
+            id: new_step_id(),
+            enabled: true,
+            delay_ms: 0,
+            vk: keyboard.vkCode as u16,
+            scan_code: keyboard.scanCode,
+            label: key_label(keyboard.vkCode as u16),
+        }),
+        _ => None,
+    }
+}
+
+fn mouse_step_from_hook(
+    w_param: u32,
+    mouse: &MSLLHOOKSTRUCT,
+    record_mouse_move: bool,
+) -> Option<InputStep> {
+    if mouse.flags & LLMHF_INJECTED != 0 {
+        return None;
+    }
+
+    let x = mouse.pt.x;
+    let y = mouse.pt.y;
+    match w_param {
+        WM_MOUSEMOVE if record_mouse_move => Some(InputStep::MouseMove {
+            id: new_step_id(),
+            enabled: true,
+            delay_ms: 0,
+            x,
+            y,
+        }),
+        WM_MOUSEMOVE => None,
+        WM_LBUTTONDOWN => Some(mouse_button_step(true, MouseButton::Left, x, y)),
+        WM_LBUTTONUP => Some(mouse_button_step(false, MouseButton::Left, x, y)),
+        WM_RBUTTONDOWN => Some(mouse_button_step(true, MouseButton::Right, x, y)),
+        WM_RBUTTONUP => Some(mouse_button_step(false, MouseButton::Right, x, y)),
+        WM_MBUTTONDOWN => Some(mouse_button_step(true, MouseButton::Middle, x, y)),
+        WM_MBUTTONUP => Some(mouse_button_step(false, MouseButton::Middle, x, y)),
+        WM_XBUTTONDOWN => Some(mouse_button_step(true, x_button(mouse.mouseData), x, y)),
+        WM_XBUTTONUP => Some(mouse_button_step(false, x_button(mouse.mouseData), x, y)),
+        WM_MOUSEWHEEL => Some(InputStep::Wheel {
+            id: new_step_id(),
+            enabled: true,
+            delay_ms: 0,
+            delta: high_word_signed(mouse.mouseData),
+            x,
+            y,
+        }),
+        _ => None,
+    }
 }
 
 fn should_record_mouse_move(x: i32, y: i32) -> bool {
@@ -438,12 +456,45 @@ pub fn play_step(step: &InputStep) -> Result<(), String> {
 }
 
 fn set_cursor(x: i32, y: i32) -> Result<(), String> {
-    unsafe {
-        if SetCursorPos(x, y) == 0 {
-            return Err(last_os_error("SetCursorPos"));
-        }
+    let (dx, dy) = absolute_mouse_coordinates(x, y)?;
+    let input = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx,
+                dy,
+                mouseData: 0,
+                dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    send_input(input)
+}
+
+fn absolute_mouse_coordinates(x: i32, y: i32) -> Result<(i32, i32), String> {
+    let left = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
+    let top = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
+    let width = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) };
+    let height = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) };
+
+    if width <= 1 || height <= 1 {
+        return Err(format!(
+            "virtual desktop metrics are invalid: left={left}, top={top}, width={width}, height={height}"
+        ));
     }
-    Ok(())
+
+    Ok((
+        normalize_absolute_mouse_coordinate(x, left, width),
+        normalize_absolute_mouse_coordinate(y, top, height),
+    ))
+}
+
+fn normalize_absolute_mouse_coordinate(value: i32, origin: i32, size: i32) -> i32 {
+    let max = i64::from(size - 1);
+    let relative = (i64::from(value) - i64::from(origin)).clamp(0, max);
+    ((relative * 65_535 + (max / 2)) / max) as i32
 }
 
 fn send_key(vk: u16, scan_code: u32, key_up: bool) -> Result<(), String> {
@@ -552,4 +603,149 @@ fn key_label(vk: u16) -> String {
 
 fn last_os_error(context: &str) -> String {
     format!("{} failed: {}", context, std::io::Error::last_os_error())
+}
+
+#[cfg(test)]
+mod tests {
+    use windows_sys::Win32::Foundation::POINT;
+
+    use super::*;
+
+    #[test]
+    fn keyboard_hook_conversion_records_key_events() {
+        let keyboard = KBDLLHOOKSTRUCT {
+            vkCode: 0x41,
+            scanCode: 30,
+            flags: 0,
+            time: 0,
+            dwExtraInfo: 0,
+        };
+
+        let down = keyboard_step_from_hook(WM_KEYDOWN, &keyboard).expect("key down step");
+        let up = keyboard_step_from_hook(WM_KEYUP, &keyboard).expect("key up step");
+
+        assert!(matches!(
+            down,
+            InputStep::KeyDown {
+                vk: 0x41,
+                scan_code: 30,
+                ..
+            }
+        ));
+        assert!(matches!(
+            up,
+            InputStep::KeyUp {
+                vk: 0x41,
+                scan_code: 30,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn keyboard_hook_conversion_ignores_injected_events() {
+        let keyboard = KBDLLHOOKSTRUCT {
+            vkCode: 0x41,
+            scanCode: 30,
+            flags: LLKHF_INJECTED,
+            time: 0,
+            dwExtraInfo: 0,
+        };
+
+        assert!(keyboard_step_from_hook(WM_KEYDOWN, &keyboard).is_none());
+        assert!(keyboard_step_from_hook(WM_KEYUP, &keyboard).is_none());
+    }
+
+    #[test]
+    fn mouse_hook_conversion_records_move_buttons_and_wheel() {
+        let mouse = MSLLHOOKSTRUCT {
+            pt: POINT { x: 320, y: 240 },
+            mouseData: (120u32 & 0xffff) << 16,
+            flags: 0,
+            time: 0,
+            dwExtraInfo: 0,
+        };
+
+        let move_step = mouse_step_from_hook(WM_MOUSEMOVE, &mouse, true).expect("mouse move step");
+        let down = mouse_step_from_hook(WM_LBUTTONDOWN, &mouse, true).expect("mouse down step");
+        let up = mouse_step_from_hook(WM_LBUTTONUP, &mouse, true).expect("mouse up step");
+        let wheel = mouse_step_from_hook(WM_MOUSEWHEEL, &mouse, true).expect("wheel step");
+
+        assert!(matches!(
+            move_step,
+            InputStep::MouseMove { x: 320, y: 240, .. }
+        ));
+        assert!(matches!(
+            down,
+            InputStep::MouseDown {
+                button: MouseButton::Left,
+                x: 320,
+                y: 240,
+                ..
+            }
+        ));
+        assert!(matches!(
+            up,
+            InputStep::MouseUp {
+                button: MouseButton::Left,
+                x: 320,
+                y: 240,
+                ..
+            }
+        ));
+        assert!(matches!(
+            wheel,
+            InputStep::Wheel {
+                delta: 120,
+                x: 320,
+                y: 240,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn mouse_hook_conversion_ignores_injected_events() {
+        let mouse = MSLLHOOKSTRUCT {
+            pt: POINT { x: 320, y: 240 },
+            mouseData: 0,
+            flags: LLMHF_INJECTED,
+            time: 0,
+            dwExtraInfo: 0,
+        };
+
+        assert!(mouse_step_from_hook(WM_MOUSEMOVE, &mouse, true).is_none());
+        assert!(mouse_step_from_hook(WM_LBUTTONDOWN, &mouse, true).is_none());
+        assert!(mouse_step_from_hook(WM_MOUSEWHEEL, &mouse, true).is_none());
+    }
+
+    #[test]
+    fn mouse_hook_conversion_respects_move_throttle_decision() {
+        let mouse = MSLLHOOKSTRUCT {
+            pt: POINT { x: 320, y: 240 },
+            mouseData: 0,
+            flags: 0,
+            time: 0,
+            dwExtraInfo: 0,
+        };
+
+        assert!(mouse_step_from_hook(WM_MOUSEMOVE, &mouse, false).is_none());
+    }
+
+    #[test]
+    fn absolute_mouse_coordinate_normalization_clamps_to_virtual_desktop() {
+        assert_eq!(normalize_absolute_mouse_coordinate(100, 100, 801), 0);
+        assert_eq!(normalize_absolute_mouse_coordinate(900, 100, 801), 65_535);
+        assert_eq!(normalize_absolute_mouse_coordinate(500, 100, 801), 32_768);
+        assert_eq!(normalize_absolute_mouse_coordinate(50, 100, 801), 0);
+        assert_eq!(normalize_absolute_mouse_coordinate(950, 100, 801), 65_535);
+        assert_eq!(normalize_absolute_mouse_coordinate(-500, -500, 1001), 0);
+        assert_eq!(normalize_absolute_mouse_coordinate(0, -500, 1001), 32_768);
+        assert_eq!(normalize_absolute_mouse_coordinate(500, -500, 1001), 65_535);
+        assert_eq!(normalize_absolute_mouse_coordinate(i32::MIN, -500, 1001), 0);
+        assert_eq!(
+            normalize_absolute_mouse_coordinate(i32::MAX, -500, 1001),
+            65_535
+        );
+    }
 }
