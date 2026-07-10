@@ -9,7 +9,7 @@ use chrono::Utc;
 use parking_lot::RwLock;
 use serde_json::Value;
 
-use crate::model::{MacroProfile, CURRENT_MACRO_SCHEMA_VERSION};
+use crate::model::{MacroProfile, CURRENT_MACRO_SCHEMA_VERSION, UNVERSIONED_LEGACY_SCHEMA_VERSION};
 
 #[derive(Clone)]
 pub struct MacroStore {
@@ -112,23 +112,41 @@ fn parse_macro_file(raw: &str) -> Result<(Vec<MacroProfile>, Vec<Value>)> {
     let mut unsupported = Vec::new();
 
     for value in values {
-        if schema_version_for_value(&value)
-            .is_some_and(|version| version > u64::from(CURRENT_MACRO_SCHEMA_VERSION))
-        {
-            unsupported.push(value);
-        } else {
-            macros.push(serde_json::from_value(value)?);
+        match classify_stored_schema(&value) {
+            StoredSchema::Load => macros.push(serde_json::from_value(value)?),
+            StoredSchema::PreserveUnsupported => unsupported.push(value),
         }
     }
 
     Ok((macros, unsupported))
 }
 
-fn schema_version_for_value(value: &Value) -> Option<u64> {
-    value
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StoredSchema {
+    Load,
+    PreserveUnsupported,
+}
+
+fn classify_stored_schema(value: &Value) -> StoredSchema {
+    let Some(schema_version) = value
         .as_object()
         .and_then(|object| object.get("schemaVersion"))
-        .and_then(Value::as_u64)
+    else {
+        return StoredSchema::Load;
+    };
+
+    let Some(version) = schema_version.as_u64() else {
+        return StoredSchema::PreserveUnsupported;
+    };
+
+    let current = u64::from(CURRENT_MACRO_SCHEMA_VERSION);
+    let legacy = u64::from(UNVERSIONED_LEGACY_SCHEMA_VERSION);
+
+    if version == current || version == legacy {
+        StoredSchema::Load
+    } else {
+        StoredSchema::PreserveUnsupported
+    }
 }
 
 fn validate_schema_versions(macros: &[MacroProfile]) -> Result<()> {
@@ -221,6 +239,32 @@ mod tests {
 
         let raw = fs::read_to_string(&path).unwrap();
         assert!(raw.contains("Future macro"));
+        assert!(raw.contains("New supported"));
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn preserves_invalid_explicit_schema_versions_without_loading_them() {
+        let path = std::env::temp_dir().join(format!(
+            "auto_macro_clicker_test_{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let invalid = serde_json::json!({
+            "schemaVersion": 0,
+            "id": "invalid-1",
+            "name": "Invalid schema macro",
+            "trigger": { "kind": "hotkey", "combo": "Ctrl+Alt+I" }
+        });
+        fs::write(&path, serde_json::to_string_pretty(&vec![invalid]).unwrap()).unwrap();
+
+        let store = MacroStore::open(&path).unwrap();
+        assert!(store.list().is_empty());
+        assert!(store.get("invalid-1").is_none());
+        store.save(MacroProfile::empty("New supported")).unwrap();
+
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("Invalid schema macro"));
         assert!(raw.contains("New supported"));
 
         let _ = fs::remove_file(path);

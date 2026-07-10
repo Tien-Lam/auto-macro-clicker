@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub const CURRENT_MACRO_SCHEMA_VERSION: u32 = 1;
+pub const UNVERSIONED_LEGACY_SCHEMA_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -43,7 +44,7 @@ impl MacroProfile {
 }
 
 fn default_schema_version() -> u32 {
-    CURRENT_MACRO_SCHEMA_VERSION
+    UNVERSIONED_LEGACY_SCHEMA_VERSION
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

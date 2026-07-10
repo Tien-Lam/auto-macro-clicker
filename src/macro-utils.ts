@@ -8,11 +8,34 @@ import type {
 } from "./types";
 
 export const CURRENT_MACRO_SCHEMA_VERSION = 1;
+export const UNVERSIONED_LEGACY_SCHEMA_VERSION = 1;
 const U16_MAX = 65_535;
 const U32_MAX = 4_294_967_295;
 const I32_MIN = -2_147_483_648;
 const I32_MAX = 2_147_483_647;
 const U64_JSON_MAX = Number.MAX_SAFE_INTEGER;
+const SUPPORTED_GAMEPAD_BUTTONS = [
+  "South",
+  "East",
+  "North",
+  "West",
+  "C",
+  "Z",
+  "LeftTrigger",
+  "LeftTrigger2",
+  "RightTrigger",
+  "RightTrigger2",
+  "Select",
+  "Start",
+  "Mode",
+  "LeftThumb",
+  "RightThumb",
+  "DPadUp",
+  "DPadDown",
+  "DPadLeft",
+  "DPadRight",
+  "Unknown",
+] as const;
 
 export function createEmptyMacro(name = "New macro"): MacroProfile {
   const now = new Date().toISOString();
@@ -76,11 +99,10 @@ export function defaultPlayback(): PlaybackConfig {
 }
 
 function normalizeSchemaVersion(value: unknown): number {
-  if (value == null) {
-    return CURRENT_MACRO_SCHEMA_VERSION;
-  }
+  const sourceVersion =
+    value == null ? UNVERSIONED_LEGACY_SCHEMA_VERSION : integerValue(value);
 
-  if (value !== CURRENT_MACRO_SCHEMA_VERSION) {
+  if (sourceVersion !== CURRENT_MACRO_SCHEMA_VERSION) {
     throw new Error(
       `Import failed: macro schema version ${String(
         value,
@@ -120,10 +142,14 @@ function normalizeTrigger(value: unknown): TriggerSpec {
 
   if (value.kind === "gamepadButton") {
     const device = typeof value.device === "string" && value.device.trim() ? value.device : null;
+    const button = stringValue(value.button, "South");
+    if (!isSupportedGamepadButton(button)) {
+      throw new Error(`Import failed: gamepad button '${button}' is not supported.`);
+    }
     return {
       kind: "gamepadButton",
       device,
-      button: stringValue(value.button, "South"),
+      button,
     };
   }
 
@@ -282,6 +308,12 @@ function isSupportedHotkeyKey(key: string): boolean {
   ].includes(key);
 }
 
+function isSupportedGamepadButton(button: string): boolean {
+  return SUPPORTED_GAMEPAD_BUTTONS.some(
+    (supported) => supported.toLowerCase() === button.toLowerCase(),
+  );
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -292,6 +324,10 @@ function stringValue(value: unknown, fallback: string): string {
 
 function nonEmptyString(value: unknown, fallback: string): string {
   return typeof value === "string" && value.trim() ? value : fallback;
+}
+
+function integerValue(value: unknown): number | null {
+  return typeof value === "number" && Number.isInteger(value) ? value : null;
 }
 
 function boundedInteger(value: unknown, fallback: number, min: number, max: number): number {

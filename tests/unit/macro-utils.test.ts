@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   CURRENT_MACRO_SCHEMA_VERSION,
+  UNVERSIONED_LEGACY_SCHEMA_VERSION,
   createEmptyMacro,
   parseImportedMacroJson,
   stepDetail,
@@ -62,6 +63,7 @@ describe("macro utilities", () => {
     );
 
     expect(macro.schemaVersion).toBe(CURRENT_MACRO_SCHEMA_VERSION);
+    expect(UNVERSIONED_LEGACY_SCHEMA_VERSION).toBe(1);
     expect(macro.name).toBe("Legacy");
     expect(macro.target).toEqual({ kind: "global" });
     expect(macro.trigger).toEqual({ kind: "manual" });
@@ -105,6 +107,16 @@ describe("macro utilities", () => {
         }),
       ),
     ).toThrow("hotkey 'Ctrl+Alt+Unsupported' is not supported");
+  });
+
+  it("rejects unsupported imported gamepad buttons before save", () => {
+    expect(() =>
+      parseImportedMacroJson(
+        JSON.stringify({
+          trigger: { kind: "gamepadButton", button: "LaunchMissiles" },
+        }),
+      ),
+    ).toThrow("gamepad button 'LaunchMissiles' is not supported");
   });
 
   it("normalizes imported numbers to backend-safe ranges", () => {
