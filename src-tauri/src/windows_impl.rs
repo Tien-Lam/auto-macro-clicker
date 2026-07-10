@@ -396,20 +396,49 @@ fn process_exe_name(process_id: u32) -> Option<String> {
 }
 
 pub fn focus_target(target: &TargetSpec) -> Result<(), String> {
-    let TargetSpec::Window { hwnd, .. } = target else {
+    let TargetSpec::Window {
+        hwnd,
+        process_id,
+        exe_name,
+        title,
+        ..
+    } = target
+    else {
         return Ok(());
     };
 
     unsafe {
         let hwnd = *hwnd as HWND;
-        if hwnd.is_null() {
-            return Err("selected target window is no longer available".into());
+        if hwnd.is_null() || IsWindow(hwnd) == 0 {
+            return Err(target_unavailable_message(title, exe_name));
         }
+
+        let mut current_process_id = 0;
+        let thread_id = GetWindowThreadProcessId(hwnd, &mut current_process_id);
+        if thread_id == 0 || current_process_id == 0 {
+            return Err(target_unavailable_message(title, exe_name));
+        }
+        if current_process_id != *process_id {
+            return Err(target_changed_message(
+                title,
+                exe_name,
+                *process_id,
+                current_process_id,
+            ));
+        }
+
         if IsIconic(hwnd) != 0 {
             ShowWindow(hwnd, SW_RESTORE);
         }
         if SetForegroundWindow(hwnd) == 0 {
-            return Err(last_os_error("SetForegroundWindow"));
+            return Err(target_focus_error_message(
+                title,
+                exe_name,
+                &std::io::Error::last_os_error(),
+            ));
+        }
+        if GetForegroundWindow() != hwnd {
+            return Err(target_focus_mismatch_message(title, exe_name));
         }
     }
 
@@ -440,7 +469,7 @@ pub fn play_step(step: &InputStep) -> Result<(), String> {
 fn set_cursor(x: i32, y: i32) -> Result<(), String> {
     unsafe {
         if SetCursorPos(x, y) == 0 {
-            return Err(last_os_error("SetCursorPos"));
+            return Err(cursor_error_message(&std::io::Error::last_os_error()));
         }
     }
     Ok(())
@@ -514,7 +543,7 @@ fn send_input(input: INPUT) -> Result<(), String> {
     unsafe {
         let sent = SendInput(1, &input, size_of::<INPUT>() as i32);
         if sent != 1 {
-            return Err(last_os_error("SendInput"));
+            return Err(send_input_error_message(&std::io::Error::last_os_error()));
         }
     }
     Ok(())
@@ -552,4 +581,116 @@ fn key_label(vk: u16) -> String {
 
 fn last_os_error(context: &str) -> String {
     format!("{} failed: {}", context, std::io::Error::last_os_error())
+}
+
+fn target_name(title: &str, exe_name: &str) -> String {
+    if title.trim().is_empty() {
+        exe_name.to_string()
+    } else {
+        format!("{} ({})", title, exe_name)
+    }
+}
+
+fn target_unavailable_message(title: &str, exe_name: &str) -> String {
+    format!(
+        "Target window unavailable: {} is no longer open. Refresh targets and select an open window, or switch to Global target.",
+        target_name(title, exe_name)
+    )
+}
+
+fn target_changed_message(
+    title: &str,
+    exe_name: &str,
+    expected_process_id: u32,
+    actual_process_id: u32,
+) -> String {
+    format!(
+        "Target window changed: {} now belongs to process {} instead of expected process {}. Refresh targets and select the intended window before replay.",
+        target_name(title, exe_name),
+        actual_process_id,
+        expected_process_id
+    )
+}
+
+fn target_focus_error_message(title: &str, exe_name: &str, error: &std::io::Error) -> String {
+    format!(
+        "Target focus failed for {}: {}. Windows may block focus changes for elevated, secure-desktop, or inactive apps. Bring the target to the foreground manually, run Auto Macro Clicker at the same privilege level as the target, or use Global target.",
+        target_name(title, exe_name),
+        windows_failure_detail("SetForegroundWindow", "Windows did not allow focus transfer", error)
+    )
+}
+
+fn target_focus_mismatch_message(title: &str, exe_name: &str) -> String {
+    format!(
+        "Target focus failed for {}: Windows reported success but the selected window is not foreground. Bring the target to the foreground manually, run Auto Macro Clicker at the same privilege level as the target, or use Global target.",
+        target_name(title, exe_name)
+    )
+}
+
+fn cursor_error_message(error: &std::io::Error) -> String {
+    format!(
+        "Mouse cursor move failed: {}. Confirm the Windows desktop is unlocked and the target is on the active desktop.",
+        windows_failure_detail("SetCursorPos", "Windows did not move the cursor", error)
+    )
+}
+
+fn send_input_error_message(error: &std::io::Error) -> String {
+    format!(
+        "Input replay failed: {}. Windows can block input to elevated/admin or secure-desktop apps through UIPI. Run Auto Macro Clicker at the same privilege level as the target, choose a normal foreground target, or use Global target. Background input is not supported in V1.",
+        windows_failure_detail("SendInput", "SendInput sent no input events", error)
+    )
+}
+
+fn windows_failure_detail(api: &str, fallback: &str, error: &std::io::Error) -> String {
+    match error.raw_os_error() {
+        Some(0) | None => fallback.to_string(),
+        Some(_) => format!("{fallback} ({api} failed: {error})"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn focus_failure_message_is_actionable() {
+        let error = std::io::Error::from_raw_os_error(5);
+        let message = target_focus_error_message("Admin Tool", "admin.exe", &error);
+
+        assert!(message.contains("Target focus failed"));
+        assert!(message.contains("SetForegroundWindow failed"));
+        assert!(message.contains("same privilege level"));
+        assert!(message.contains("Global target"));
+    }
+
+    #[test]
+    fn send_input_failure_message_mentions_uipi_and_background_limit() {
+        let error = std::io::Error::from_raw_os_error(0);
+        let message = send_input_error_message(&error);
+
+        assert!(message.contains("Input replay failed"));
+        assert!(message.contains("SendInput"));
+        assert!(message.contains("UIPI"));
+        assert!(message.contains("Background input is not supported in V1"));
+        assert!(!message.contains("operation completed successfully"));
+    }
+
+    #[test]
+    fn unavailable_target_message_prompts_refresh() {
+        let message = target_unavailable_message("Old Window", "old.exe");
+
+        assert!(message.contains("Target window unavailable"));
+        assert!(message.contains("Refresh targets"));
+        assert!(message.contains("Global target"));
+    }
+
+    #[test]
+    fn changed_target_message_reports_process_mismatch() {
+        let message = target_changed_message("Other App", "other.exe", 100, 200);
+
+        assert!(message.contains("Target window changed"));
+        assert!(message.contains("process 200"));
+        assert!(message.contains("expected process 100"));
+        assert!(message.contains("Refresh targets"));
+    }
 }

@@ -16,13 +16,15 @@ Run it when a change touches:
 - Windows desktop session with normal user privileges.
 - Auto Macro Clicker built from the branch under test.
 - Notepad or another simple text editor available as a target.
+- One elevated/admin test target when validating target, focus, permission, or input failure messaging.
 - A connected gamepad when validating gamepad trigger behavior.
 
 ## Checklist
 
 - [ ] Record a short keyboard sequence and replay it globally.
 - [ ] Record a short mouse click sequence and replay it globally.
-- [ ] Select a Notepad window target and confirm playback focuses it before input.
+- [ ] Select a normal Notepad window target and confirm playback focuses it before input.
+- [ ] While Auto Macro Clicker is non-elevated, select or attempt to replay into a known elevated/admin target and confirm the status bar reports an actionable target, focus, or permission failure.
 - [ ] Run the same macro once.
 - [ ] Run the same macro with repeat count greater than one.
 - [ ] Run the same macro with a duration limit.
@@ -30,7 +32,7 @@ Run it when a change touches:
 - [ ] Trigger playback from a gamepad button when relevant hardware is available.
 - [ ] Use the current recording stop/discard controls during recording and confirm recording stops immediately.
 - [ ] Use the current playback stop control during playback and confirm playback stops immediately.
-- [ ] Attempt a known unsupported/elevated target path and confirm the UI reports a clear failure.
+- [ ] Confirm the elevated/admin target failure message advises a concrete recovery path, such as refreshing targets, bringing the target foreground manually, using matching privileges, selecting a normal foreground target, or switching to Global target.
 
 ## Future Global Emergency Stop
 

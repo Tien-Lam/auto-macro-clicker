@@ -52,6 +52,11 @@ const clampMs = (value: string): number => {
   return Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed) : 0;
 };
 
+const errorMessage = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
+type StatusKind = "info" | "error";
+
 export default function App() {
   const [macros, setMacros] = useState<MacroProfile[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -65,7 +70,21 @@ export default function App() {
     macroId: null,
   });
   const [status, setStatus] = useState("Ready");
+  const [statusKind, setStatusKind] = useState<StatusKind>("info");
+  const statusKindRef = useRef<StatusKind>("info");
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const showStatus = useCallback((message: string) => {
+    statusKindRef.current = "info";
+    setStatus(message);
+    setStatusKind("info");
+  }, []);
+
+  const showError = useCallback((error: unknown) => {
+    statusKindRef.current = "error";
+    setStatus(errorMessage(error));
+    setStatusKind("error");
+  }, []);
 
   const selected = useMemo(
     () => macros.find((item) => item.id === selectedId) ?? macros[0] ?? null,
@@ -132,8 +151,8 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    load().catch((error) => setStatus(String(error)));
-  }, [load]);
+    load().catch(showError);
+  }, [load, showError]);
 
   useEffect(() => {
     const unlisteners: Array<() => void> = [];
@@ -142,35 +161,37 @@ export default function App() {
     }).then((unlisten) => unlisteners.push(unlisten));
     listen<PlaybackStatus>("playback:state", (event) => {
       setPlayback(event.payload);
-      setStatus(`Playback ${event.payload.state}`);
+      if (event.payload.state !== "idle" || statusKindRef.current !== "error") {
+        showStatus(`Playback ${event.payload.state}`);
+      }
     }).then((unlisten) => unlisteners.push(unlisten));
     listen<TriggerFired>("trigger:fired", async (event) => {
-      setStatus(`Trigger fired from ${event.payload.source}`);
+      showStatus(`Trigger fired from ${event.payload.source}`);
       try {
         const next = await invoke<PlaybackStatus>("play_macro", {
           id: event.payload.macroId,
         });
         setPlayback(next);
       } catch (error) {
-        setStatus(String(error));
+        showError(error);
       }
     }).then((unlisten) => unlisteners.push(unlisten));
-    listen<string>("error", (event) => setStatus(event.payload)).then((unlisten) =>
+    listen<string>("error", (event) => showError(event.payload)).then((unlisten) =>
       unlisteners.push(unlisten),
     );
     return () => {
       for (const unlisten of unlisteners) unlisten();
     };
-  }, []);
+  }, [showError, showStatus]);
 
   const persistMacro = useCallback(
     async (macro: MacroProfile) => {
       const saved = await invoke<MacroProfile>("save_macro", { macroProfile: macro });
       setSelectedMacro(saved);
-      setStatus("Saved");
+      showStatus("Saved");
       return saved;
     },
-    [setSelectedMacro],
+    [setSelectedMacro, showStatus],
   );
 
   const createMacro = async () => {
@@ -183,7 +204,7 @@ export default function App() {
     await invoke<boolean>("delete_macro", { id: selected.id });
     setMacros((items) => items.filter((item) => item.id !== selected.id));
     setSelectedId(null);
-    setStatus("Deleted");
+    showStatus("Deleted");
   };
 
   const toggleRecording = async () => {
@@ -196,7 +217,7 @@ export default function App() {
       setRecordedPreview([]);
       await invoke("start_recording");
       setRecording(true);
-      setStatus("Recording");
+      showStatus("Recording");
       return;
     }
 
@@ -205,14 +226,14 @@ export default function App() {
     setRecordedPreview([]);
     const next = { ...selected, steps, updatedAt: new Date().toISOString() };
     await persistMacro(next);
-    setStatus(`Recorded ${steps.length} events`);
+    showStatus(`Recorded ${steps.length} events`);
   };
 
   const discardRecording = async () => {
     await invoke("discard_recording");
     setRecording(false);
     setRecordedPreview([]);
-    setStatus("Recording discarded");
+    showStatus("Recording discarded");
   };
 
   const playSelected = async () => {
@@ -220,7 +241,6 @@ export default function App() {
     const saved = await persistMacro(selected);
     const next = await invoke<PlaybackStatus>("play_macro", { id: saved.id });
     setPlayback(next);
-    setStatus("Playback running");
   };
 
   const pausePlayback = async () => {
@@ -251,14 +271,14 @@ export default function App() {
       trigger: selected.trigger,
     });
     setSelectedMacro(saved);
-    setStatus("Trigger bound");
+    showStatus("Trigger bound");
   };
 
   const unbindTrigger = async () => {
     if (!selected) return;
     const saved = await invoke<MacroProfile>("unbind_trigger", { id: selected.id });
     setSelectedMacro(saved);
-    setStatus("Trigger cleared");
+    showStatus("Trigger cleared");
   };
 
   const updateTarget = (value: string) => {
@@ -393,7 +413,7 @@ export default function App() {
             accept="application/json,.json"
             onChange={(event) => {
               const file = event.target.files?.[0];
-              if (file) importMacro(file).catch((error) => setStatus(String(error)));
+              if (file) importMacro(file).catch(showError);
               event.currentTarget.value = "";
             }}
           />
@@ -421,7 +441,7 @@ export default function App() {
             <div className="transport">
               <button
                 className={`record-button ${recording ? "active" : ""}`}
-                onClick={() => toggleRecording().catch((error) => setStatus(String(error)))}
+                onClick={() => toggleRecording().catch(showError)}
                 disabled={!selected && recording}
               >
                 {recording ? <Square size={16} /> : <Circle size={16} />}
@@ -435,7 +455,7 @@ export default function App() {
               )}
               <button
                 className="primary-button"
-                onClick={() => playSelected().catch((error) => setStatus(String(error)))}
+                onClick={() => playSelected().catch(showError)}
                 disabled={!selected || visibleSteps.length === 0 || playback.state !== "idle"}
               >
                 <Play size={16} />
@@ -460,6 +480,14 @@ export default function App() {
             </div>
           </div>
 
+          {statusKind === "error" && (
+            <div className="status-alert" role="alert" aria-live="assertive">
+              <strong>Issue:</strong>
+              {" "}
+              <span>{status}</span>
+            </div>
+          )}
+
           <div className="timeline-header">
             <div>
               <h2>{selected?.name ?? "No macro selected"}</h2>
@@ -472,7 +500,7 @@ export default function App() {
               </button>
               <button
                 className="secondary-button"
-                onClick={() => selected && persistMacro(selected)}
+                onClick={() => selected && persistMacro(selected).catch(showError)}
                 disabled={!selected}
               >
                 <Save size={16} />
@@ -520,8 +548,17 @@ export default function App() {
       <footer className="status-bar">
         <span>Playback: {playback.state}</span>
         <span>Recording: {recording ? "active" : "idle"}</span>
+        <span className="status-target" title={selected ? targetLabel(selected.target) : "None"}>
+          Target: {selected ? targetLabel(selected.target) : "None"}
+        </span>
         <span>Gamepads: {gamepads.length}</span>
-        <span className="status-message">{status}</span>
+        <span
+          className={`status-message ${statusKind === "error" ? "error" : ""}`}
+          role="status"
+          title={status}
+        >
+          {statusKind === "error" ? "Issue reported" : status}
+        </span>
       </footer>
     </div>
   );
