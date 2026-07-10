@@ -6,6 +6,26 @@ mod triggers;
 
 use std::{sync::mpsc, thread};
 
+#[cfg(feature = "native-test-harness")]
+#[doc(hidden)]
+pub mod native_test {
+    use std::sync::{atomic::AtomicBool, Arc};
+
+    use crate::{
+        model::{InputStep, MacroProfile},
+        playback,
+    };
+
+    pub fn run_profile_with_input_guard(
+        profile: MacroProfile,
+        cancel: Arc<AtomicBool>,
+        paused: Arc<AtomicBool>,
+        before_input: impl FnMut(&InputStep) -> Result<(), String>,
+    ) -> Result<(), String> {
+        playback::run_profile_for_native_test(profile, cancel, paused, before_input)
+    }
+}
+
 use model::{
     EmergencyStopHotkeyStatus, EmergencyStopStatus, GamepadInfo, InputStep, MacroProfile,
     PlaybackStatus, RecordingStatus, TargetWindow, TriggerSpec,

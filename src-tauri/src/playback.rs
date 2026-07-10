@@ -151,9 +151,18 @@ fn run_profile(
     cancel: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
 ) -> Result<(), String> {
+    run_profile_with_input_guard(profile, cancel, paused, |_| Ok(()))
+}
+
+fn run_profile_with_input_guard(
+    profile: MacroProfile,
+    cancel: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
+    mut before_input: impl FnMut(&InputStep) -> Result<(), String>,
+) -> Result<(), String> {
     let mut held_inputs = Vec::new();
-    let result = run_profile_inner(profile, cancel, paused, &mut held_inputs);
-    let release_result = release_held_inputs(&mut held_inputs);
+    let result = run_profile_inner(profile, cancel, paused, &mut held_inputs, &mut before_input);
+    let release_result = release_held_inputs(&mut held_inputs, &mut before_input);
 
     match (result, release_result) {
         (Ok(()), Ok(())) => Ok(()),
@@ -168,6 +177,7 @@ fn run_profile_inner(
     cancel: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     held_inputs: &mut Vec<HeldInput>,
+    before_input: &mut impl FnMut(&InputStep) -> Result<(), String>,
 ) -> Result<(), String> {
     platform::focus_target(&profile.target)?;
 
@@ -206,6 +216,7 @@ fn run_profile_inner(
                     return Ok(());
                 }
             } else {
+                before_input(step)?;
                 play_step_with_tracking(step, held_inputs)?;
             }
         }
@@ -341,12 +352,17 @@ where
     }
 }
 
-fn release_held_inputs(held_inputs: &mut Vec<HeldInput>) -> Result<(), String> {
+fn release_held_inputs(
+    held_inputs: &mut Vec<HeldInput>,
+    before_input: &mut impl FnMut(&InputStep) -> Result<(), String>,
+) -> Result<(), String> {
     let mut errors = Vec::new();
 
     while let Some(input) = held_inputs.pop() {
         let release_step = input.release_step();
-        if let Err(error) = platform::play_step(&release_step) {
+        if let Err(error) =
+            before_input(&release_step).and_then(|_| platform::play_step(&release_step))
+        {
             errors.push(error);
         }
     }
@@ -359,6 +375,16 @@ fn release_held_inputs(held_inputs: &mut Vec<HeldInput>) -> Result<(), String> {
             errors.join("; ")
         ))
     }
+}
+
+#[cfg(feature = "native-test-harness")]
+pub(crate) fn run_profile_for_native_test(
+    profile: MacroProfile,
+    cancel: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
+    before_input: impl FnMut(&InputStep) -> Result<(), String>,
+) -> Result<(), String> {
+    run_profile_with_input_guard(profile, cancel, paused, before_input)
 }
 
 fn wait_with_controls(
