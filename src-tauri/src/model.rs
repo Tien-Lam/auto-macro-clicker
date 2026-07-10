@@ -2,9 +2,13 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub const CURRENT_MACRO_SCHEMA_VERSION: u32 = 1;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MacroProfile {
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
     pub id: String,
     pub name: String,
     pub target: TargetSpec,
@@ -20,6 +24,7 @@ impl MacroProfile {
     pub fn empty(name: impl Into<String>) -> Self {
         let now = Utc::now();
         Self {
+            schema_version: CURRENT_MACRO_SCHEMA_VERSION,
             id: Uuid::new_v4().to_string(),
             name: name.into(),
             target: TargetSpec::Global,
@@ -31,6 +36,14 @@ impl MacroProfile {
             updated_at: now,
         }
     }
+
+    pub fn has_supported_schema_version(&self) -> bool {
+        self.schema_version == CURRENT_MACRO_SCHEMA_VERSION
+    }
+}
+
+fn default_schema_version() -> u32 {
+    CURRENT_MACRO_SCHEMA_VERSION
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -223,38 +223,71 @@ fn hotkey_thread(app: AppHandle, rx: mpsc::Receiver<HotkeyCommand>) {
         while let Ok(command) = rx.try_recv() {
             match command {
                 HotkeyCommand::Refresh(bindings, reply_tx) => {
-                    let result = unsafe {
+                    let mut errors = Vec::new();
+                    let mut parsed_bindings = Vec::new();
+                    for binding in bindings {
+                        match parse_hotkey(&binding.combo) {
+                            Ok(parsed) => parsed_bindings.push((binding, parsed)),
+                            Err(error) => errors.push(format!("{} ({error})", binding.combo)),
+                        }
+                    }
+
+                    if !errors.is_empty() {
+                        let _ = reply_tx.send(Err(format!(
+                            "some hotkeys could not be registered: {}",
+                            errors.join(", ")
+                        )));
+                        continue;
+                    }
+
+                    let old_bindings = registered.values().cloned().collect::<Vec<_>>();
+                    unsafe {
                         for id in registered.keys().copied().collect::<Vec<_>>() {
                             UnregisterHotKey(null_mut(), id);
                         }
-                    };
-                    let _ = result;
+                    }
                     registered.clear();
 
-                    let mut errors = Vec::new();
-                    for binding in bindings {
-                        match parse_hotkey(&binding.combo) {
-                            Ok(parsed) => unsafe {
-                                let id = next_id;
-                                next_id += 1;
-                                if RegisterHotKey(null_mut(), id, parsed.modifiers, parsed.vk) == 0
-                                {
-                                    errors.push(format!(
-                                        "{} ({})",
-                                        binding.combo,
-                                        std::io::Error::last_os_error()
-                                    ));
-                                } else {
-                                    registered.insert(id, binding);
-                                }
-                            },
-                            Err(error) => errors.push(format!("{} ({error})", binding.combo)),
+                    for (binding, parsed) in parsed_bindings {
+                        unsafe {
+                            let id = next_id;
+                            next_id += 1;
+                            if RegisterHotKey(null_mut(), id, parsed.modifiers, parsed.vk) == 0 {
+                                errors.push(format!(
+                                    "{} ({})",
+                                    binding.combo,
+                                    std::io::Error::last_os_error()
+                                ));
+                            } else {
+                                registered.insert(id, binding);
+                            }
                         }
                     }
 
                     if errors.is_empty() {
                         let _ = reply_tx.send(Ok(()));
                     } else {
+                        unsafe {
+                            for id in registered.keys().copied().collect::<Vec<_>>() {
+                                UnregisterHotKey(null_mut(), id);
+                            }
+                        }
+                        registered.clear();
+
+                        for binding in old_bindings {
+                            if let Ok(parsed) = parse_hotkey(&binding.combo) {
+                                unsafe {
+                                    let id = next_id;
+                                    next_id += 1;
+                                    if RegisterHotKey(null_mut(), id, parsed.modifiers, parsed.vk)
+                                        != 0
+                                    {
+                                        registered.insert(id, binding);
+                                    }
+                                }
+                            }
+                        }
+
                         let _ = reply_tx.send(Err(format!(
                             "some hotkeys could not be registered: {}",
                             errors.join(", ")

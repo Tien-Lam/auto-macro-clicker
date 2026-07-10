@@ -4,16 +4,18 @@ use std::{
     sync::Arc,
 };
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use chrono::Utc;
 use parking_lot::RwLock;
+use serde_json::Value;
 
-use crate::model::MacroProfile;
+use crate::model::{MacroProfile, CURRENT_MACRO_SCHEMA_VERSION};
 
 #[derive(Clone)]
 pub struct MacroStore {
     path: Arc<PathBuf>,
     macros: Arc<RwLock<Vec<MacroProfile>>>,
+    unsupported_macros: Arc<RwLock<Vec<Value>>>,
 }
 
 impl MacroStore {
@@ -25,22 +27,23 @@ impl MacroStore {
             })?;
         }
 
-        let macros = if path.exists() {
+        let (macros, unsupported_macros) = if path.exists() {
             let raw = fs::read_to_string(&path)
                 .with_context(|| format!("failed to read {}", path.display()))?;
             if raw.trim().is_empty() {
-                Vec::new()
+                (Vec::new(), Vec::new())
             } else {
-                serde_json::from_str(&raw)
+                parse_macro_file(&raw)
                     .with_context(|| format!("failed to parse {}", path.display()))?
             }
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
 
         Ok(Self {
             path: Arc::new(path),
             macros: Arc::new(RwLock::new(macros)),
+            unsupported_macros: Arc::new(RwLock::new(unsupported_macros)),
         })
     }
 
@@ -59,6 +62,8 @@ impl MacroStore {
     }
 
     pub fn save(&self, mut macro_profile: MacroProfile) -> Result<MacroProfile> {
+        validate_schema_versions(std::slice::from_ref(&macro_profile))?;
+
         let mut macros = self.macros.write();
         let now = Utc::now();
 
@@ -90,9 +95,54 @@ impl MacroStore {
     }
 
     fn persist_locked(&self, macros: &[MacroProfile]) -> Result<()> {
-        let raw = serde_json::to_string_pretty(macros).context("failed to serialize macros")?;
+        let mut values = macros
+            .iter()
+            .map(serde_json::to_value)
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .context("failed to serialize macros")?;
+        values.extend(self.unsupported_macros.read().iter().cloned());
+        let raw = serde_json::to_string_pretty(&values).context("failed to serialize macros")?;
         atomic_write(&self.path, raw.as_bytes())
     }
+}
+
+fn parse_macro_file(raw: &str) -> Result<(Vec<MacroProfile>, Vec<Value>)> {
+    let values: Vec<Value> = serde_json::from_str(raw)?;
+    let mut macros = Vec::new();
+    let mut unsupported = Vec::new();
+
+    for value in values {
+        if schema_version_for_value(&value)
+            .is_some_and(|version| version > u64::from(CURRENT_MACRO_SCHEMA_VERSION))
+        {
+            unsupported.push(value);
+        } else {
+            macros.push(serde_json::from_value(value)?);
+        }
+    }
+
+    Ok((macros, unsupported))
+}
+
+fn schema_version_for_value(value: &Value) -> Option<u64> {
+    value
+        .as_object()
+        .and_then(|object| object.get("schemaVersion"))
+        .and_then(Value::as_u64)
+}
+
+fn validate_schema_versions(macros: &[MacroProfile]) -> Result<()> {
+    for macro_profile in macros {
+        if !macro_profile.has_supported_schema_version() {
+            bail!(
+                "macro '{}' uses unsupported schema version {}",
+                macro_profile.name,
+                macro_profile.schema_version
+            );
+        }
+    }
+
+    Ok(())
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -125,6 +175,53 @@ mod tests {
         assert_eq!(store.get(&saved.id).unwrap().name, "Smoke");
         assert!(store.delete(&saved.id).unwrap());
         assert!(store.list().is_empty());
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn rejects_unsupported_schema_version_before_save() {
+        let path = std::env::temp_dir().join(format!(
+            "auto_macro_clicker_test_{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let store = MacroStore::open(&path).unwrap();
+        let mut macro_profile = MacroProfile::empty("Future");
+        macro_profile.schema_version += 1;
+
+        let error = store.save(macro_profile).unwrap_err().to_string();
+
+        assert!(error.contains("unsupported schema version"));
+        assert!(store.list().is_empty());
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn preserves_unsupported_stored_macros_without_loading_them() {
+        let path = std::env::temp_dir().join(format!(
+            "auto_macro_clicker_test_{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let supported = serde_json::to_value(MacroProfile::empty("Supported")).unwrap();
+        let unsupported = serde_json::json!({
+            "schemaVersion": CURRENT_MACRO_SCHEMA_VERSION + 1,
+            "id": "future-1",
+            "name": "Future macro"
+        });
+        fs::write(
+            &path,
+            serde_json::to_string_pretty(&vec![supported, unsupported]).unwrap(),
+        )
+        .unwrap();
+
+        let store = MacroStore::open(&path).unwrap();
+        assert_eq!(store.list().len(), 1);
+        store.save(MacroProfile::empty("New supported")).unwrap();
+
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("Future macro"));
+        assert!(raw.contains("New supported"));
 
         let _ = fs::remove_file(path);
     }
