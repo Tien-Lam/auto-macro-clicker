@@ -306,7 +306,7 @@ pub struct RecordingStatus {
     pub active: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaybackStatus {
     pub state: PlaybackState,
@@ -327,6 +327,22 @@ pub enum PlaybackState {
 pub struct TriggerFired {
     pub macro_id: String,
     pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmergencyStopStatus {
+    pub hotkey: String,
+    pub recording_stopped: bool,
+    pub playback: PlaybackStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmergencyStopHotkeyStatus {
+    pub hotkey: String,
+    pub registered: bool,
+    pub error: Option<String>,
 }
 
 pub fn new_step_id() -> String {

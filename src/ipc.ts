@@ -14,6 +14,12 @@ import type {
 type CommandArgs = Record<string, unknown> | undefined;
 
 const isTauri = "__TAURI_INTERNALS__" in window;
+const emergencyStopHotkey = "Ctrl+Alt+Esc";
+const emergencyStopHotkeyStatus = {
+  hotkey: emergencyStopHotkey,
+  registered: true,
+  error: null,
+};
 
 let mockMacros: MacroProfile[] = [
   {
@@ -95,6 +101,7 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       return structuredClone(mockMacros) as T;
     case "save_macro": {
       const macroProfile = args?.macroProfile as MacroProfile;
+      assertTriggerIsAllowed(macroProfile.trigger);
       const next = { ...macroProfile, updatedAt: new Date().toISOString() };
       const index = mockMacros.findIndex((item) => item.id === next.id);
       if (index >= 0) {
@@ -138,6 +145,8 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       return mockPlayback as T;
     case "playback_status":
       return mockPlayback as T;
+    case "emergency_stop_hotkey":
+      return emergencyStopHotkeyStatus as T;
     case "list_targets":
     case "refresh_targets":
       return [
@@ -157,6 +166,7 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
     case "bind_trigger": {
       const id = args?.id as string;
       const trigger = args?.trigger as TriggerSpec;
+      assertTriggerIsAllowed(trigger);
       const macro = mockMacros.find((item) => item.id === id);
       if (!macro) throw new Error("macro not found");
       macro.trigger = trigger;
@@ -176,6 +186,33 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
     default:
       throw new Error(`Unknown command: ${command}`);
   }
+}
+
+function assertTriggerIsAllowed(trigger: TriggerSpec): void {
+  if (trigger.kind === "hotkey" && sameHotkey(trigger.combo, emergencyStopHotkey)) {
+    throw new Error(`${emergencyStopHotkey} is reserved for emergency stop`);
+  }
+}
+
+function sameHotkey(left: string, right: string): boolean {
+  return hotkeyFingerprint(left) === hotkeyFingerprint(right);
+}
+
+function hotkeyFingerprint(combo: string): string {
+  const modifiers = new Set<string>();
+  let key = "";
+
+  for (const rawPart of combo.split("+")) {
+    const part = rawPart.trim().toLowerCase();
+    if (!part) continue;
+    if (["ctrl", "control"].includes(part)) modifiers.add("ctrl");
+    else if (["alt", "option"].includes(part)) modifiers.add("alt");
+    else if (part === "shift") modifiers.add("shift");
+    else if (["win", "windows", "meta", "cmd", "command"].includes(part)) modifiers.add("win");
+    else key = part === "escape" ? "esc" : part;
+  }
+
+  return `${["ctrl", "alt", "shift", "win"].filter((item) => modifiers.has(item)).join("+")}+${key}`;
 }
 
 function mockRecordedSteps(): InputStep[] {

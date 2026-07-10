@@ -30,6 +30,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 - Focus a selected target window before playback.
 - Run manually, by global hotkey, or by gamepad button trigger.
 - Configure repeat count, duration, initial delay, repeat delay, and timing mode.
+- Stop recording or playback globally with `Ctrl+Alt+Esc`.
 - Store macros locally as JSON under the app data directory.
 
 Background input injection, elevated-window guarantees, image recognition, scripting, cloud sync, and virtual gamepad replay are out of scope for V1.

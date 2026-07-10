@@ -7,6 +7,7 @@ test("loads the macro workspace", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Record" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Demo text click" })).toBeVisible();
   await expect(page.getByText("Inspector")).toBeVisible();
+  await expect(page.getByText("Stop: Ctrl+Alt+Esc")).toBeVisible();
 });
 
 test("creates a macro in browser mock mode", async ({ page }) => {
@@ -47,4 +48,24 @@ test("updates target and trigger settings in mock mode", async ({ page }) => {
   await page.getByPlaceholder("Ctrl+Alt+P").fill("Ctrl+Alt+K");
   await page.getByRole("button", { name: "Bind" }).click();
   await expect(page.getByText("Trigger bound")).toBeVisible();
+});
+
+test("keeps the emergency stop hotkey reserved", async ({ page }) => {
+  await page.goto("/");
+
+  await page.getByRole("button", { name: "hotkey" }).click();
+  await page.getByPlaceholder("Ctrl+Alt+P").fill("Ctrl+Alt+Esc");
+  await page.getByRole("button", { name: "Bind" }).click();
+
+  await expect(page.getByText("Ctrl+Alt+Esc is reserved for emergency stop")).toBeVisible();
+});
+
+test("rejects reserved emergency stop hotkey on save", async ({ page }) => {
+  await page.goto("/");
+
+  await page.getByRole("button", { name: "hotkey" }).click();
+  await page.getByPlaceholder("Ctrl+Alt+P").fill("Ctrl+Alt+Esc");
+  await page.getByRole("button", { name: "Save" }).click();
+
+  await expect(page.getByText("Ctrl+Alt+Esc is reserved for emergency stop")).toBeVisible();
 });

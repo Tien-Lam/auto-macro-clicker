@@ -110,3 +110,15 @@ export interface TriggerFired {
   macroId: string;
   source: string;
 }
+
+export interface EmergencyStopStatus {
+  hotkey: string;
+  recordingStopped: boolean;
+  playback: PlaybackStatus;
+}
+
+export interface EmergencyStopHotkeyStatus {
+  hotkey: string;
+  registered: boolean;
+  error?: string | null;
+}

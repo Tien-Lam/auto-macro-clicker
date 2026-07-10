@@ -30,6 +30,8 @@ import {
   triggerLabel,
 } from "./macro-utils";
 import type {
+  EmergencyStopHotkeyStatus,
+  EmergencyStopStatus,
   GamepadInfo,
   InputStep,
   MacroProfile,
@@ -52,6 +54,9 @@ const clampMs = (value: string): number => {
   return Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed) : 0;
 };
 
+const errorMessage = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
 export default function App() {
   const [macros, setMacros] = useState<MacroProfile[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -63,6 +68,11 @@ export default function App() {
   const [playback, setPlayback] = useState<PlaybackStatus>({
     state: "idle",
     macroId: null,
+  });
+  const [emergencyHotkey, setEmergencyHotkey] = useState<EmergencyStopHotkeyStatus>({
+    hotkey: "Ctrl+Alt+Esc",
+    registered: false,
+    error: "not loaded",
   });
   const [status, setStatus] = useState("Ready");
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -117,18 +127,20 @@ export default function App() {
   }, []);
 
   const load = useCallback(async () => {
-    const [loadedMacros, loadedTargets, loadedGamepads, loadedPlayback] =
+    const [loadedMacros, loadedTargets, loadedGamepads, loadedPlayback, loadedEmergencyHotkey] =
       await Promise.all([
         invoke<MacroProfile[]>("list_macros"),
         invoke<TargetWindow[]>("list_targets"),
         invoke<GamepadInfo[]>("list_gamepads"),
         invoke<PlaybackStatus>("playback_status"),
+        invoke<EmergencyStopHotkeyStatus>("emergency_stop_hotkey"),
       ]);
     setMacros(loadedMacros);
     setSelectedId((current) => current ?? loadedMacros[0]?.id ?? null);
     setTargets(loadedTargets);
     setGamepads(loadedGamepads);
     setPlayback(loadedPlayback);
+    setEmergencyHotkey(loadedEmergencyHotkey);
   }, []);
 
   useEffect(() => {
@@ -155,6 +167,21 @@ export default function App() {
         setStatus(String(error));
       }
     }).then((unlisten) => unlisteners.push(unlisten));
+    listen<EmergencyStopStatus>("emergency-stop:fired", (event) => {
+      setRecording(false);
+      setRecordedPreview([]);
+      setStatus(
+        event.payload.recordingStopped
+          ? `Emergency stop: recording discarded (${event.payload.hotkey})`
+          : `Emergency stop (${event.payload.hotkey})`,
+      );
+    }).then((unlisten) => unlisteners.push(unlisten));
+    listen<EmergencyStopHotkeyStatus>("emergency-stop:status", (event) => {
+      setEmergencyHotkey(event.payload);
+      if (!event.payload.registered) {
+        setStatus(`Emergency stop unavailable: ${event.payload.error ?? event.payload.hotkey}`);
+      }
+    }).then((unlisten) => unlisteners.push(unlisten));
     listen<string>("error", (event) => setStatus(event.payload)).then((unlisten) =>
       unlisteners.push(unlisten),
     );
@@ -165,10 +192,15 @@ export default function App() {
 
   const persistMacro = useCallback(
     async (macro: MacroProfile) => {
-      const saved = await invoke<MacroProfile>("save_macro", { macroProfile: macro });
-      setSelectedMacro(saved);
-      setStatus("Saved");
-      return saved;
+      try {
+        const saved = await invoke<MacroProfile>("save_macro", { macroProfile: macro });
+        setSelectedMacro(saved);
+        setStatus("Saved");
+        return saved;
+      } catch (error) {
+        setStatus(errorMessage(error));
+        throw error;
+      }
     },
     [setSelectedMacro],
   );
@@ -246,19 +278,27 @@ export default function App() {
 
   const bindTrigger = async () => {
     if (!selected) return;
-    const saved = await invoke<MacroProfile>("bind_trigger", {
-      id: selected.id,
-      trigger: selected.trigger,
-    });
-    setSelectedMacro(saved);
-    setStatus("Trigger bound");
+    try {
+      const saved = await invoke<MacroProfile>("bind_trigger", {
+        id: selected.id,
+        trigger: selected.trigger,
+      });
+      setSelectedMacro(saved);
+      setStatus("Trigger bound");
+    } catch (error) {
+      setStatus(errorMessage(error));
+    }
   };
 
   const unbindTrigger = async () => {
     if (!selected) return;
-    const saved = await invoke<MacroProfile>("unbind_trigger", { id: selected.id });
-    setSelectedMacro(saved);
-    setStatus("Trigger cleared");
+    try {
+      const saved = await invoke<MacroProfile>("unbind_trigger", { id: selected.id });
+      setSelectedMacro(saved);
+      setStatus("Trigger cleared");
+    } catch (error) {
+      setStatus(errorMessage(error));
+    }
   };
 
   const updateTarget = (value: string) => {
@@ -520,6 +560,9 @@ export default function App() {
       <footer className="status-bar">
         <span>Playback: {playback.state}</span>
         <span>Recording: {recording ? "active" : "idle"}</span>
+        <span title={emergencyHotkey.error ?? undefined}>
+          Stop: {emergencyHotkey.registered ? emergencyHotkey.hotkey : "unavailable"}
+        </span>
         <span>Gamepads: {gamepads.length}</span>
         <span className="status-message">{status}</span>
       </footer>

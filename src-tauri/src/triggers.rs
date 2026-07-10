@@ -9,7 +9,11 @@ use gilrs::{EventType, Gilrs};
 use parking_lot::RwLock;
 use tauri::{AppHandle, Emitter};
 
-use crate::model::{GamepadInfo, MacroProfile, TriggerFired, TriggerSpec};
+use crate::model::{
+    EmergencyStopHotkeyStatus, GamepadInfo, MacroProfile, TriggerFired, TriggerSpec,
+};
+
+pub const DEFAULT_EMERGENCY_STOP_HOTKEY: &str = "Ctrl+Alt+Esc";
 
 #[derive(Clone)]
 pub struct TriggerRuntime {
@@ -18,9 +22,9 @@ pub struct TriggerRuntime {
 }
 
 impl TriggerRuntime {
-    pub fn new(app: AppHandle) -> Self {
+    pub fn new(app: AppHandle, emergency_stop_tx: mpsc::Sender<()>) -> Self {
         Self {
-            hotkeys: HotkeyRuntime::new(app.clone()),
+            hotkeys: HotkeyRuntime::new(app.clone(), emergency_stop_tx),
             gamepads: GamepadRuntime::new(app),
         }
     }
@@ -55,6 +59,21 @@ impl TriggerRuntime {
 
     pub fn list_gamepads(&self) -> Vec<GamepadInfo> {
         self.gamepads.list_gamepads()
+    }
+
+    pub fn emergency_stop_hotkey_status(&self) -> EmergencyStopHotkeyStatus {
+        self.hotkeys.emergency_stop_hotkey_status()
+    }
+
+    pub fn validate_profile(&self, macro_profile: &MacroProfile) -> Result<(), String> {
+        validate_trigger(&macro_profile.trigger)
+    }
+}
+
+pub fn validate_trigger(trigger: &TriggerSpec) -> Result<(), String> {
+    match trigger {
+        TriggerSpec::Hotkey { combo } if !combo.trim().is_empty() => validate_hotkey_combo(combo),
+        _ => Ok(()),
     }
 }
 
@@ -159,6 +178,7 @@ fn spawn_gamepad_thread(
 #[derive(Clone)]
 struct HotkeyRuntime {
     tx: mpsc::Sender<HotkeyCommand>,
+    emergency_stop_status: Arc<RwLock<EmergencyStopHotkeyStatus>>,
 }
 
 #[cfg(windows)]
@@ -168,10 +188,31 @@ enum HotkeyCommand {
 
 #[cfg(windows)]
 impl HotkeyRuntime {
-    fn new(app: AppHandle) -> Self {
+    fn new(app: AppHandle, emergency_stop_tx: mpsc::Sender<()>) -> Self {
         let (tx, rx) = mpsc::channel();
-        thread::spawn(move || hotkey_thread(app, rx));
-        Self { tx }
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let emergency_stop_status = Arc::new(RwLock::new(EmergencyStopHotkeyStatus {
+            hotkey: DEFAULT_EMERGENCY_STOP_HOTKEY.to_string(),
+            registered: false,
+            error: Some("emergency stop hotkey has not been registered yet".into()),
+        }));
+        thread::spawn({
+            let status = emergency_stop_status.clone();
+            move || hotkey_thread(app, rx, emergency_stop_tx, status, ready_tx)
+        });
+
+        if ready_rx.recv_timeout(Duration::from_secs(2)).is_err() {
+            *emergency_stop_status.write() = EmergencyStopHotkeyStatus {
+                hotkey: DEFAULT_EMERGENCY_STOP_HOTKEY.to_string(),
+                registered: false,
+                error: Some("timed out while registering emergency stop hotkey".into()),
+            };
+        }
+
+        Self {
+            tx,
+            emergency_stop_status,
+        }
     }
 
     fn refresh(&self, bindings: Vec<HotkeyBinding>) -> Result<(), String> {
@@ -183,6 +224,10 @@ impl HotkeyRuntime {
             .recv_timeout(Duration::from_secs(2))
             .map_err(|_| "timed out while updating hotkeys".to_string())?
     }
+
+    fn emergency_stop_hotkey_status(&self) -> EmergencyStopHotkeyStatus {
+        self.emergency_stop_status.read().clone()
+    }
 }
 
 #[cfg(not(windows))]
@@ -191,17 +236,31 @@ struct HotkeyRuntime;
 
 #[cfg(not(windows))]
 impl HotkeyRuntime {
-    fn new(_app: AppHandle) -> Self {
+    fn new(_app: AppHandle, _emergency_stop_tx: mpsc::Sender<()>) -> Self {
         Self
     }
 
     fn refresh(&self, _bindings: Vec<HotkeyBinding>) -> Result<(), String> {
         Ok(())
     }
+
+    fn emergency_stop_hotkey_status(&self) -> EmergencyStopHotkeyStatus {
+        EmergencyStopHotkeyStatus {
+            hotkey: DEFAULT_EMERGENCY_STOP_HOTKEY.to_string(),
+            registered: false,
+            error: Some("global emergency stop is only implemented on Windows in v1".into()),
+        }
+    }
 }
 
 #[cfg(windows)]
-fn hotkey_thread(app: AppHandle, rx: mpsc::Receiver<HotkeyCommand>) {
+fn hotkey_thread(
+    app: AppHandle,
+    rx: mpsc::Receiver<HotkeyCommand>,
+    emergency_stop_tx: mpsc::Sender<()>,
+    emergency_stop_status: Arc<RwLock<EmergencyStopHotkeyStatus>>,
+    ready_tx: mpsc::Sender<()>,
+) {
     use std::{mem::zeroed, ptr::null_mut};
     use windows_sys::Win32::UI::{
         Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey},
@@ -216,13 +275,70 @@ fn hotkey_thread(app: AppHandle, rx: mpsc::Receiver<HotkeyCommand>) {
         PeekMessageW(&mut queue_msg, null_mut(), WM_USER, WM_USER, PM_NOREMOVE);
     }
 
+    const EMERGENCY_STOP_ID: i32 = 1;
+    const MACRO_HOTKEY_START_ID: i32 = 1000;
+
     let mut registered: HashMap<i32, HotkeyBinding> = HashMap::new();
+    let mut emergency_stop_registered = false;
+    let initial_status = match parse_hotkey(DEFAULT_EMERGENCY_STOP_HOTKEY) {
+        Ok(parsed) => unsafe {
+            if RegisterHotKey(null_mut(), EMERGENCY_STOP_ID, parsed.modifiers, parsed.vk) == 0 {
+                EmergencyStopHotkeyStatus {
+                    hotkey: DEFAULT_EMERGENCY_STOP_HOTKEY.to_string(),
+                    registered: false,
+                    error: Some(format!(
+                        "{} could not be registered: {}",
+                        DEFAULT_EMERGENCY_STOP_HOTKEY,
+                        std::io::Error::last_os_error()
+                    )),
+                }
+            } else {
+                emergency_stop_registered = true;
+                EmergencyStopHotkeyStatus {
+                    hotkey: DEFAULT_EMERGENCY_STOP_HOTKEY.to_string(),
+                    registered: true,
+                    error: None,
+                }
+            }
+        },
+        Err(error) => EmergencyStopHotkeyStatus {
+            hotkey: DEFAULT_EMERGENCY_STOP_HOTKEY.to_string(),
+            registered: false,
+            error: Some(format!(
+                "{} is not a valid emergency stop hotkey: {error}",
+                DEFAULT_EMERGENCY_STOP_HOTKEY
+            )),
+        },
+    };
+    *emergency_stop_status.write() = initial_status.clone();
+    if let Some(error) = &initial_status.error {
+        let _ = app.emit("error", format!("emergency stop unavailable: {error}"));
+    }
+    let _ = app.emit("emergency-stop:status", initial_status);
+    let _ = ready_tx.send(());
+
     let mut next_id = 1000i32;
 
     loop {
         while let Ok(command) = rx.try_recv() {
             match command {
                 HotkeyCommand::Refresh(bindings, reply_tx) => {
+                    let validation_errors: Vec<_> = bindings
+                        .iter()
+                        .filter_map(|binding| {
+                            validate_hotkey_combo(&binding.combo)
+                                .err()
+                                .map(|error| format!("{} ({error})", binding.combo))
+                        })
+                        .collect();
+                    if !validation_errors.is_empty() {
+                        let _ = reply_tx.send(Err(format!(
+                            "some hotkeys could not be registered: {}",
+                            validation_errors.join(", ")
+                        )));
+                        continue;
+                    }
+
                     let result = unsafe {
                         for id in registered.keys().copied().collect::<Vec<_>>() {
                             UnregisterHotKey(null_mut(), id);
@@ -235,6 +351,9 @@ fn hotkey_thread(app: AppHandle, rx: mpsc::Receiver<HotkeyCommand>) {
                     for binding in bindings {
                         match parse_hotkey(&binding.combo) {
                             Ok(parsed) => unsafe {
+                                if next_id < MACRO_HOTKEY_START_ID {
+                                    next_id = MACRO_HOTKEY_START_ID;
+                                }
                                 let id = next_id;
                                 next_id += 1;
                                 if RegisterHotKey(null_mut(), id, parsed.modifiers, parsed.vk) == 0
@@ -269,7 +388,9 @@ fn hotkey_thread(app: AppHandle, rx: mpsc::Receiver<HotkeyCommand>) {
             while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
                 if msg.message == WM_HOTKEY {
                     let id = msg.wParam as i32;
-                    if let Some(binding) = registered.get(&id) {
+                    if id == EMERGENCY_STOP_ID && emergency_stop_registered {
+                        let _ = emergency_stop_tx.send(());
+                    } else if let Some(binding) = registered.get(&id) {
                         let _ = app.emit(
                             "trigger:fired",
                             TriggerFired {
@@ -293,6 +414,48 @@ fn hotkey_thread(app: AppHandle, rx: mpsc::Receiver<HotkeyCommand>) {
 struct ParsedHotkey {
     modifiers: u32,
     vk: u32,
+}
+
+#[cfg(windows)]
+impl PartialEq for ParsedHotkey {
+    fn eq(&self, other: &Self) -> bool {
+        self.modifiers == other.modifiers && self.vk == other.vk
+    }
+}
+
+#[cfg(windows)]
+impl Eq for ParsedHotkey {}
+
+#[cfg(windows)]
+fn is_reserved_emergency_stop_hotkey(combo: &str) -> Result<bool, String> {
+    Ok(parse_hotkey(combo)? == parse_hotkey(DEFAULT_EMERGENCY_STOP_HOTKEY)?)
+}
+
+#[cfg(windows)]
+fn validate_hotkey_combo(combo: &str) -> Result<(), String> {
+    if is_reserved_emergency_stop_hotkey(combo)? {
+        return Err(format!(
+            "{} is reserved for emergency stop",
+            DEFAULT_EMERGENCY_STOP_HOTKEY
+        ));
+    }
+
+    parse_hotkey(combo).map(|_| ())
+}
+
+#[cfg(not(windows))]
+fn validate_hotkey_combo(combo: &str) -> Result<(), String> {
+    if combo
+        .trim()
+        .eq_ignore_ascii_case(DEFAULT_EMERGENCY_STOP_HOTKEY)
+    {
+        Err(format!(
+            "{} is reserved for emergency stop",
+            DEFAULT_EMERGENCY_STOP_HOTKEY
+        ))
+    } else {
+        Ok(())
+    }
 }
 
 #[cfg(windows)]
@@ -381,5 +544,33 @@ mod tests {
     #[test]
     fn rejects_multiple_keys() {
         assert!(parse_hotkey("Ctrl+A+B").is_err());
+    }
+
+    #[test]
+    fn parses_emergency_stop_hotkey() {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, VK_ESCAPE};
+
+        let parsed = parse_hotkey(DEFAULT_EMERGENCY_STOP_HOTKEY).unwrap();
+
+        assert_eq!(parsed.vk, VK_ESCAPE as u32);
+        assert_ne!(parsed.modifiers & MOD_CONTROL, 0);
+        assert_ne!(parsed.modifiers & MOD_ALT, 0);
+    }
+
+    #[test]
+    fn reserves_emergency_stop_hotkey_for_system_use() {
+        assert!(is_reserved_emergency_stop_hotkey("Ctrl+Alt+Esc").unwrap());
+        assert!(!is_reserved_emergency_stop_hotkey("Ctrl+Alt+P").unwrap());
+    }
+
+    #[test]
+    fn rejects_reserved_hotkey_trigger_before_persistence() {
+        let trigger = TriggerSpec::Hotkey {
+            combo: "Ctrl+Alt+Esc".into(),
+        };
+
+        let error = validate_trigger(&trigger).unwrap_err();
+
+        assert!(error.contains("reserved for emergency stop"));
     }
 }

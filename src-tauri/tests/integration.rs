@@ -1,4 +1,7 @@
-use auto_macro_clicker_lib::model::{MacroProfile, PlaybackConfig, TimingMode};
+use auto_macro_clicker_lib::model::{
+    EmergencyStopHotkeyStatus, EmergencyStopStatus, MacroProfile, PlaybackConfig, PlaybackState,
+    PlaybackStatus, TimingMode,
+};
 
 #[test]
 fn macro_profile_serializes_with_playback_defaults() {
@@ -27,4 +30,36 @@ fn playback_config_round_trips_fixed_timing() {
     assert_eq!(parsed.repeat_count, Some(3));
     assert_eq!(parsed.duration_ms, Some(2_000));
     assert_eq!(parsed.timing_mode, TimingMode::Fixed);
+}
+
+#[test]
+fn emergency_stop_status_serializes_for_frontend_events() {
+    let status = EmergencyStopStatus {
+        hotkey: "Ctrl+Alt+Esc".into(),
+        recording_stopped: true,
+        playback: PlaybackStatus {
+            state: PlaybackState::Stopping,
+            macro_id: Some("macro-1".into()),
+        },
+    };
+
+    let raw = serde_json::to_string(&status).expect("serialize emergency stop status");
+
+    assert!(raw.contains("recordingStopped"));
+    assert!(raw.contains("Ctrl+Alt+Esc"));
+    assert!(raw.contains("macro-1"));
+}
+
+#[test]
+fn emergency_stop_hotkey_status_serializes_registration_state() {
+    let status = EmergencyStopHotkeyStatus {
+        hotkey: "Ctrl+Alt+Esc".into(),
+        registered: false,
+        error: Some("already registered by another process".into()),
+    };
+
+    let raw = serde_json::to_string(&status).expect("serialize hotkey status");
+
+    assert!(raw.contains("registered"));
+    assert!(raw.contains("already registered"));
 }

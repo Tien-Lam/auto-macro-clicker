@@ -30,11 +30,15 @@ Run it when a change touches:
 - [ ] Trigger playback from a gamepad button when relevant hardware is available.
 - [ ] Use the current recording stop/discard controls during recording and confirm recording stops immediately.
 - [ ] Use the current playback stop control during playback and confirm playback stops immediately.
+- [ ] Press `Ctrl+Alt+Esc` during recording and confirm recording is discarded immediately.
+- [ ] Press `Ctrl+Alt+Esc` during playback and confirm playback stops immediately.
+- [ ] Press `Ctrl+Alt+Esc` while a macro key or mouse button is held and confirm no replayed key or mouse button remains held after stop.
+- [ ] Attempt to bind `Ctrl+Alt+Esc` as a macro hotkey and confirm it is rejected as reserved.
 - [ ] Attempt a known unsupported/elevated target path and confirm the UI reports a clear failure.
 
-## Future Global Emergency Stop
+## Emergency Stop
 
-V1 currently exposes in-app stop/discard controls. A global emergency stop hotkey is expected as a follow-up safety feature before broader release. Until that exists, do not record global emergency-stop behavior as passed; record it as not applicable for current V1 builds or link the issue/PR that implements it.
+The default global emergency stop hotkey is `Ctrl+Alt+Esc`. It is reserved for system stop behavior and must not be bindable as a macro trigger.
 
 ## Evidence
 

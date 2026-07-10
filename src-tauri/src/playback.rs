@@ -11,7 +11,10 @@ use parking_lot::Mutex;
 use tauri::{AppHandle, Emitter};
 
 use crate::{
-    model::{InputStep, MacroProfile, PlaybackConfig, PlaybackState, PlaybackStatus, TimingMode},
+    model::{
+        new_step_id, InputStep, MacroProfile, MouseButton, PlaybackConfig, PlaybackState,
+        PlaybackStatus, TimingMode,
+    },
     platform,
 };
 
@@ -148,6 +151,24 @@ fn run_profile(
     cancel: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
 ) -> Result<(), String> {
+    let mut held_inputs = Vec::new();
+    let result = run_profile_inner(profile, cancel, paused, &mut held_inputs);
+    let release_result = release_held_inputs(&mut held_inputs);
+
+    match (result, release_result) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(error), Ok(())) => Err(error),
+        (Ok(()), Err(release_error)) => Err(release_error),
+        (Err(error), Err(release_error)) => Err(format!("{error}; {release_error}")),
+    }
+}
+
+fn run_profile_inner(
+    profile: MacroProfile,
+    cancel: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
+    held_inputs: &mut Vec<HeldInput>,
+) -> Result<(), String> {
     platform::focus_target(&profile.target)?;
 
     if !wait_with_controls(profile.playback.initial_delay_ms, &cancel, &paused, None) {
@@ -185,7 +206,7 @@ fn run_profile(
                     return Ok(());
                 }
             } else {
-                platform::play_step(step)?;
+                play_step_with_tracking(step, held_inputs)?;
             }
         }
 
@@ -197,6 +218,147 @@ fn run_profile(
     }
 
     Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum HeldInput {
+    Key {
+        vk: u16,
+        scan_code: u32,
+        label: String,
+    },
+    Mouse {
+        button: MouseButton,
+        x: i32,
+        y: i32,
+    },
+}
+
+impl HeldInput {
+    fn release_step(&self) -> InputStep {
+        match self {
+            Self::Key {
+                vk,
+                scan_code,
+                label,
+            } => InputStep::KeyUp {
+                id: new_step_id(),
+                enabled: true,
+                delay_ms: 0,
+                vk: *vk,
+                scan_code: *scan_code,
+                label: label.clone(),
+            },
+            Self::Mouse { button, x, y } => InputStep::MouseUp {
+                id: new_step_id(),
+                enabled: true,
+                delay_ms: 0,
+                button: *button,
+                x: *x,
+                y: *y,
+            },
+        }
+    }
+}
+
+fn play_step_with_tracking(
+    step: &InputStep,
+    held_inputs: &mut Vec<HeldInput>,
+) -> Result<(), String> {
+    platform::play_step(step)?;
+    remember_or_forget_held_input(held_inputs, step);
+    Ok(())
+}
+
+fn remember_or_forget_held_input(held_inputs: &mut Vec<HeldInput>, step: &InputStep) {
+    match step {
+        InputStep::KeyDown {
+            vk,
+            scan_code,
+            label,
+            ..
+        } => {
+            let held = HeldInput::Key {
+                vk: *vk,
+                scan_code: *scan_code,
+                label: label.clone(),
+            };
+            if !held_inputs.contains(&held) {
+                held_inputs.push(held);
+            }
+        }
+        InputStep::KeyUp { vk, scan_code, .. } => {
+            remove_held_input(held_inputs, |input| {
+                matches!(
+                    input,
+                    HeldInput::Key {
+                        vk: held_vk,
+                        scan_code: held_scan_code,
+                        ..
+                    } if held_vk == vk && held_scan_code == scan_code
+                )
+            });
+        }
+        InputStep::MouseDown { button, x, y, .. } => {
+            let held = HeldInput::Mouse {
+                button: *button,
+                x: *x,
+                y: *y,
+            };
+            if !held_inputs.iter().any(|input| {
+                matches!(
+                    input,
+                    HeldInput::Mouse {
+                        button: held_button,
+                        ..
+                    } if held_button == button
+                )
+            }) {
+                held_inputs.push(held);
+            }
+        }
+        InputStep::MouseUp { button, .. } => {
+            remove_held_input(held_inputs, |input| {
+                matches!(
+                    input,
+                    HeldInput::Mouse {
+                        button: held_button,
+                        ..
+                    } if held_button == button
+                )
+            });
+        }
+        InputStep::MouseMove { .. } | InputStep::Wheel { .. } | InputStep::Wait { .. } => {}
+    }
+}
+
+fn remove_held_input<F>(held_inputs: &mut Vec<HeldInput>, predicate: F)
+where
+    F: Fn(&HeldInput) -> bool,
+{
+    if let Some(index) = held_inputs.iter().position(predicate) {
+        held_inputs.remove(index);
+    }
+}
+
+fn release_held_inputs(held_inputs: &mut Vec<HeldInput>) -> Result<(), String> {
+    let mut errors = Vec::new();
+
+    while let Some(input) = held_inputs.pop() {
+        let release_step = input.release_step();
+        if let Err(error) = platform::play_step(&release_step) {
+            errors.push(error);
+        }
+    }
+
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "failed to release held input after playback cancellation: {}",
+            errors.join("; ")
+        ))
+    }
 }
 
 fn wait_with_controls(
@@ -254,7 +416,7 @@ pub(crate) fn repeat_limit(config: &PlaybackConfig) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use crate::model::{new_step_id, InputStep};
+    use crate::model::{new_step_id, InputStep, MouseButton};
 
     use super::*;
 
@@ -304,5 +466,54 @@ mod tests {
         };
 
         assert_eq!(repeat_limit(&config), 1);
+    }
+
+    #[test]
+    fn held_key_is_tracked_until_matching_key_up() {
+        let key_down = InputStep::KeyDown {
+            id: new_step_id(),
+            enabled: true,
+            delay_ms: 0,
+            vk: 65,
+            scan_code: 30,
+            label: "A".into(),
+        };
+        let key_up = InputStep::KeyUp {
+            id: new_step_id(),
+            enabled: true,
+            delay_ms: 0,
+            vk: 65,
+            scan_code: 30,
+            label: "A".into(),
+        };
+        let mut held_inputs = Vec::new();
+
+        remember_or_forget_held_input(&mut held_inputs, &key_down);
+        remember_or_forget_held_input(&mut held_inputs, &key_down);
+        assert_eq!(held_inputs.len(), 1);
+
+        remember_or_forget_held_input(&mut held_inputs, &key_up);
+        assert!(held_inputs.is_empty());
+    }
+
+    #[test]
+    fn held_mouse_button_releases_at_original_position() {
+        let mut held_inputs = vec![HeldInput::Mouse {
+            button: MouseButton::Left,
+            x: 40,
+            y: 50,
+        }];
+
+        let release_step = held_inputs.pop().unwrap().release_step();
+
+        assert!(matches!(
+            release_step,
+            InputStep::MouseUp {
+                button: MouseButton::Left,
+                x: 40,
+                y: 50,
+                ..
+            }
+        ));
     }
 }
