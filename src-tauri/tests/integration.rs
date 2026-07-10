@@ -1,4 +1,6 @@
-use auto_macro_clicker_lib::model::{MacroProfile, PlaybackConfig, TimingMode};
+use auto_macro_clicker_lib::model::{
+    MacroProfile, PlaybackConfig, TimingMode, UNVERSIONED_LEGACY_SCHEMA_VERSION,
+};
 
 #[test]
 fn macro_profile_serializes_with_playback_defaults() {
@@ -6,8 +8,36 @@ fn macro_profile_serializes_with_playback_defaults() {
     let raw = serde_json::to_string(&macro_profile).expect("serialize macro profile");
 
     assert!(raw.contains("Integration smoke"));
+    assert!(raw.contains("schemaVersion"));
     assert!(raw.contains("repeatCount"));
     assert!(raw.contains("timingMode"));
+}
+
+#[test]
+fn legacy_macro_profile_without_schema_version_defaults_to_legacy_v1() {
+    let raw = r#"{
+        "id": "legacy-1",
+        "name": "Legacy macro",
+        "target": { "kind": "global" },
+        "trigger": { "kind": "manual" },
+        "playback": {
+            "repeatCount": 1,
+            "durationMs": null,
+            "initialDelayMs": 0,
+            "repeatDelayMs": 250,
+            "timingMode": "recorded",
+            "fixedStepDelayMs": 40
+        },
+        "steps": [],
+        "notes": "",
+        "createdAt": "2026-01-01T00:00:00Z",
+        "updatedAt": "2026-01-01T00:00:00Z"
+    }"#;
+
+    let parsed: MacroProfile = serde_json::from_str(raw).expect("deserialize legacy macro");
+
+    assert_eq!(parsed.schema_version, UNVERSIONED_LEGACY_SCHEMA_VERSION);
+    assert_eq!(UNVERSIONED_LEGACY_SCHEMA_VERSION, 1);
 }
 
 #[test]
