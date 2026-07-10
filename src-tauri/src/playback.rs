@@ -148,6 +148,15 @@ fn run_profile(
     cancel: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
 ) -> Result<(), String> {
+    run_profile_with_input_guard(profile, cancel, paused, |_| Ok(()))
+}
+
+fn run_profile_with_input_guard(
+    profile: MacroProfile,
+    cancel: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
+    mut before_input: impl FnMut(&InputStep) -> Result<(), String>,
+) -> Result<(), String> {
     platform::focus_target(&profile.target)?;
 
     if !wait_with_controls(profile.playback.initial_delay_ms, &cancel, &paused, None) {
@@ -185,6 +194,7 @@ fn run_profile(
                     return Ok(());
                 }
             } else {
+                before_input(step)?;
                 platform::play_step(step)?;
             }
         }
@@ -197,6 +207,16 @@ fn run_profile(
     }
 
     Ok(())
+}
+
+#[cfg(feature = "native-test-harness")]
+pub(crate) fn run_profile_for_native_test(
+    profile: MacroProfile,
+    cancel: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
+    before_input: impl FnMut(&InputStep) -> Result<(), String>,
+) -> Result<(), String> {
+    run_profile_with_input_guard(profile, cancel, paused, before_input)
 }
 
 fn wait_with_controls(

@@ -22,6 +22,7 @@ test("saves and deletes a macro in browser mock mode", async ({ page }) => {
   await page.goto("/");
 
   await page.getByTitle("Create macro").click();
+  await expect(page.getByRole("heading", { name: /Macro \d+/ })).toBeVisible();
   await page.getByLabel("Name").fill("CRUD coverage");
   await page.getByRole("button", { name: "Save" }).click();
 
@@ -53,6 +54,7 @@ test("edits a new macro timeline", async ({ page }) => {
 test("toggles wait steps on and off", async ({ page }) => {
   await page.goto("/");
   await page.getByTitle("Create macro").click();
+  await expect(page.getByRole("heading", { name: /Macro \d+/ })).toBeVisible();
   await page.getByRole("button", { name: "Wait" }).click();
 
   const row = page.locator(".timeline-row").last();
