@@ -24,6 +24,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke, listen } from "./ipc";
 import {
   createEmptyMacro,
+  parseImportedMacroJson,
   stepDetail,
   stepTitle,
   targetLabel,
@@ -186,12 +187,17 @@ export default function App() {
 
   const persistMacro = useCallback(
     async (macro: MacroProfile) => {
-      const saved = await invoke<MacroProfile>("save_macro", { macroProfile: macro });
-      setSelectedMacro(saved);
-      showStatus("Saved");
-      return saved;
+      try {
+        const saved = await invoke<MacroProfile>("save_macro", { macroProfile: macro });
+        setSelectedMacro(saved);
+        showStatus("Saved");
+        return saved;
+      } catch (error) {
+        showError(error);
+        throw error;
+      }
     },
-    [setSelectedMacro, showStatus],
+    [setSelectedMacro, showError, showStatus],
   );
 
   const createMacro = async () => {
@@ -340,15 +346,8 @@ export default function App() {
 
   const importMacro = async (file: File) => {
     const raw = await file.text();
-    const imported = JSON.parse(raw) as MacroProfile;
-    const now = new Date().toISOString();
-    const saved = await persistMacro({
-      ...imported,
-      id: crypto.randomUUID(),
-      name: `${imported.name || "Imported macro"}`,
-      createdAt: now,
-      updatedAt: now,
-    });
+    const imported = parseImportedMacroJson(raw);
+    const saved = await persistMacro(imported);
     setSelectedId(saved.id);
   };
 

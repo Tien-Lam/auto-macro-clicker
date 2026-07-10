@@ -73,3 +73,36 @@ test("reports target permission playback failures in the status bar", async ({ p
   await expect(alert.locator("span")).toHaveCSS("white-space", "normal");
   await expect(page.locator(".status-message")).toHaveText("Issue reported");
 });
+
+test("reports invalid imported macro JSON", async ({ page }) => {
+  await page.goto("/");
+
+  await page.locator(".hidden-input").setInputFiles({
+    name: "invalid.macro.json",
+    mimeType: "application/json",
+    buffer: Buffer.from("{"),
+  });
+
+  await expect(
+    page.getByText("Import failed: the selected file is not valid JSON."),
+  ).toBeVisible();
+});
+
+test("imports legacy macro JSON through the normalizer", async ({ page }) => {
+  await page.goto("/");
+
+  await page.locator(".hidden-input").setInputFiles({
+    name: "legacy.macro.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(
+      JSON.stringify({
+        name: "Legacy import",
+        playback: { repeatCount: 2 },
+        steps: [{ type: "wait", durationMs: 300 }],
+      }),
+    ),
+  });
+
+  await expect(page.getByRole("heading", { name: "Legacy import" })).toBeVisible();
+  await expect(page.locator(".timeline-row").last().getByText("Wait")).toBeVisible();
+});
