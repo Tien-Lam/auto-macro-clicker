@@ -54,13 +54,7 @@ fn save_macro(
     state: State<'_, AppState>,
     macro_profile: MacroProfile,
 ) -> Result<MacroProfile, String> {
-    state.triggers.validate_profile(&macro_profile)?;
-    let saved = state
-        .store
-        .save(macro_profile)
-        .map_err(|error| error.to_string())?;
-    refresh_triggers(&state)?;
-    Ok(saved)
+    save_macro_and_refresh_triggers(&state, macro_profile)
 }
 
 #[tauri::command]
@@ -131,13 +125,7 @@ fn bind_trigger(
         .get(&id)
         .ok_or_else(|| format!("macro '{id}' was not found"))?;
     profile.trigger = trigger;
-    state.triggers.validate_profile(&profile)?;
-    let saved = state
-        .store
-        .save(profile)
-        .map_err(|error| error.to_string())?;
-    refresh_triggers(&state)?;
-    Ok(saved)
+    save_macro_and_refresh_triggers(&state, profile)
 }
 
 #[tauri::command]
@@ -169,6 +157,54 @@ fn emergency_stop_hotkey(state: State<'_, AppState>) -> Result<EmergencyStopHotk
 
 fn refresh_triggers(state: &State<'_, AppState>) -> Result<(), String> {
     state.triggers.refresh(&state.store.list())
+}
+
+fn save_macro_and_refresh_triggers(
+    state: &State<'_, AppState>,
+    macro_profile: MacroProfile,
+) -> Result<MacroProfile, String> {
+    if !macro_profile.has_supported_schema_version() {
+        return Err(format!(
+            "macro '{}' uses unsupported schema version {}",
+            macro_profile.name, macro_profile.schema_version
+        ));
+    }
+    state.triggers.validate_profile(&macro_profile)?;
+
+    let previous_macros = state.store.list();
+    let candidate_macros = macro_list_after_save(&previous_macros, macro_profile.clone());
+    state.triggers.refresh(&candidate_macros)?;
+
+    match state.store.save(macro_profile) {
+        Ok(saved) => Ok(saved),
+        Err(error) => {
+            let _ = state.triggers.refresh(&previous_macros);
+            Err(error.to_string())
+        }
+    }
+}
+
+fn macro_list_after_save(
+    existing: &[MacroProfile],
+    macro_profile: MacroProfile,
+) -> Vec<MacroProfile> {
+    let mut next = Vec::with_capacity(existing.len() + 1);
+    let mut replaced = false;
+
+    for item in existing {
+        if item.id == macro_profile.id {
+            next.push(macro_profile.clone());
+            replaced = true;
+        } else {
+            next.push(item.clone());
+        }
+    }
+
+    if !replaced {
+        next.push(macro_profile);
+    }
+
+    next
 }
 
 fn spawn_emergency_stop_thread(

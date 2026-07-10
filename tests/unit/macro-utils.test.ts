@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  CURRENT_MACRO_SCHEMA_VERSION,
+  UNVERSIONED_LEGACY_SCHEMA_VERSION,
   createEmptyMacro,
+  parseImportedMacroJson,
   stepDetail,
   stepTitle,
   targetLabel,
@@ -12,6 +15,7 @@ describe("macro utilities", () => {
     const macro = createEmptyMacro("Smoke");
 
     expect(macro.name).toBe("Smoke");
+    expect(macro.schemaVersion).toBe(CURRENT_MACRO_SCHEMA_VERSION);
     expect(macro.target).toEqual({ kind: "global" });
     expect(macro.trigger).toEqual({ kind: "manual" });
     expect(macro.playback.repeatCount).toBe(1);
@@ -36,5 +40,128 @@ describe("macro utilities", () => {
   it("formats target and trigger labels", () => {
     expect(targetLabel({ kind: "global" })).toBe("Global");
     expect(triggerLabel({ kind: "hotkey", combo: "Ctrl+Alt+P" })).toBe("Ctrl+Alt+P");
+  });
+
+  it("reports invalid imported JSON with a friendly message", () => {
+    expect(() => parseImportedMacroJson("{")).toThrow(
+      "Import failed: the selected file is not valid JSON.",
+    );
+  });
+
+  it("normalizes legacy imported macros to the current schema", () => {
+    const macro = parseImportedMacroJson(
+      JSON.stringify({
+        name: "Legacy",
+        playback: { repeatCount: 3 },
+        steps: [
+          {
+            type: "wait",
+            durationMs: 250,
+          },
+        ],
+      }),
+    );
+
+    expect(macro.schemaVersion).toBe(CURRENT_MACRO_SCHEMA_VERSION);
+    expect(UNVERSIONED_LEGACY_SCHEMA_VERSION).toBe(1);
+    expect(macro.name).toBe("Legacy");
+    expect(macro.target).toEqual({ kind: "global" });
+    expect(macro.trigger).toEqual({ kind: "manual" });
+    expect(macro.playback.repeatCount).toBe(3);
+    expect(macro.playback.repeatDelayMs).toBe(250);
+    expect(macro.steps[0]).toMatchObject({
+      type: "wait",
+      enabled: true,
+      delayMs: 0,
+      durationMs: 250,
+    });
+  });
+
+  it("rejects unsupported imported schema versions", () => {
+    expect(() =>
+      parseImportedMacroJson(
+        JSON.stringify({
+          schemaVersion: CURRENT_MACRO_SCHEMA_VERSION + 1,
+          name: "Future macro",
+        }),
+      ),
+    ).toThrow("is not supported");
+  });
+
+  it("rejects unsupported imported step types", () => {
+    expect(() =>
+      parseImportedMacroJson(
+        JSON.stringify({
+          name: "Bad macro",
+          steps: [{ type: "drag" }],
+        }),
+      ),
+    ).toThrow("unsupported type 'drag'");
+  });
+
+  it("rejects unsupported imported hotkeys before save", () => {
+    expect(() =>
+      parseImportedMacroJson(
+        JSON.stringify({
+          trigger: { kind: "hotkey", combo: "Ctrl+Alt+Unsupported" },
+        }),
+      ),
+    ).toThrow("hotkey 'Ctrl+Alt+Unsupported' is not supported");
+  });
+
+  it("rejects unsupported imported gamepad buttons before save", () => {
+    expect(() =>
+      parseImportedMacroJson(
+        JSON.stringify({
+          trigger: { kind: "gamepadButton", button: "LaunchMissiles" },
+        }),
+      ),
+    ).toThrow("gamepad button 'LaunchMissiles' is not supported");
+  });
+
+  it("normalizes imported numbers to backend-safe ranges", () => {
+    const macro = parseImportedMacroJson(
+      JSON.stringify({
+        playback: { repeatCount: 9_999_999_999 },
+        steps: [
+          {
+            type: "keyDown",
+            vk: 70_000,
+            scanCode: 9_999_999_999,
+            label: "Oversized",
+          },
+          {
+            type: "mouseMove",
+            x: -9_999_999_999,
+            y: 9_999_999_999,
+          },
+        ],
+      }),
+    );
+
+    expect(macro.playback.repeatCount).toBe(4_294_967_295);
+    expect(macro.steps[0]).toMatchObject({
+      vk: 65_535,
+      scanCode: 4_294_967_295,
+    });
+    expect(macro.steps[1]).toMatchObject({
+      x: -2_147_483_648,
+      y: 2_147_483_647,
+    });
+  });
+
+  it("assigns fresh step ids during import normalization", () => {
+    const macro = parseImportedMacroJson(
+      JSON.stringify({
+        steps: [
+          { type: "wait", id: "same", durationMs: 100 },
+          { type: "wait", id: "same", durationMs: 200 },
+        ],
+      }),
+    );
+
+    expect(macro.steps[0].id).not.toBe("same");
+    expect(macro.steps[1].id).not.toBe("same");
+    expect(macro.steps[0].id).not.toBe(macro.steps[1].id);
   });
 });

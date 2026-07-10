@@ -317,63 +317,87 @@ fn hotkey_thread(
     let _ = app.emit("emergency-stop:status", initial_status);
     let _ = ready_tx.send(());
 
-    let mut next_id = 1000i32;
+    let mut next_id = MACRO_HOTKEY_START_ID;
 
     loop {
         while let Ok(command) = rx.try_recv() {
             match command {
                 HotkeyCommand::Refresh(bindings, reply_tx) => {
-                    let validation_errors: Vec<_> = bindings
-                        .iter()
-                        .filter_map(|binding| {
-                            validate_hotkey_combo(&binding.combo)
-                                .err()
-                                .map(|error| format!("{} ({error})", binding.combo))
-                        })
-                        .collect();
-                    if !validation_errors.is_empty() {
+                    let mut errors = Vec::new();
+                    let mut parsed_bindings = Vec::new();
+                    for binding in bindings {
+                        match validate_hotkey_combo(&binding.combo)
+                            .and_then(|_| parse_hotkey(&binding.combo))
+                        {
+                            Ok(parsed) => parsed_bindings.push((binding, parsed)),
+                            Err(error) => errors.push(format!("{} ({error})", binding.combo)),
+                        }
+                    }
+
+                    if !errors.is_empty() {
                         let _ = reply_tx.send(Err(format!(
                             "some hotkeys could not be registered: {}",
-                            validation_errors.join(", ")
+                            errors.join(", ")
                         )));
                         continue;
                     }
 
-                    let result = unsafe {
+                    let old_bindings = registered.values().cloned().collect::<Vec<_>>();
+                    unsafe {
                         for id in registered.keys().copied().collect::<Vec<_>>() {
                             UnregisterHotKey(null_mut(), id);
                         }
-                    };
-                    let _ = result;
+                    }
                     registered.clear();
 
-                    let mut errors = Vec::new();
-                    for binding in bindings {
-                        match parse_hotkey(&binding.combo) {
-                            Ok(parsed) => unsafe {
-                                if next_id < MACRO_HOTKEY_START_ID {
-                                    next_id = MACRO_HOTKEY_START_ID;
-                                }
-                                let id = next_id;
-                                next_id += 1;
-                                if RegisterHotKey(null_mut(), id, parsed.modifiers, parsed.vk) == 0
-                                {
-                                    errors.push(format!(
-                                        "{} ({})",
-                                        binding.combo,
-                                        std::io::Error::last_os_error()
-                                    ));
-                                } else {
-                                    registered.insert(id, binding);
-                                }
-                            },
-                            Err(error) => errors.push(format!("{} ({error})", binding.combo)),
+                    for (binding, parsed) in parsed_bindings {
+                        unsafe {
+                            if next_id < MACRO_HOTKEY_START_ID {
+                                next_id = MACRO_HOTKEY_START_ID;
+                            }
+                            let id = next_id;
+                            next_id += 1;
+                            if RegisterHotKey(null_mut(), id, parsed.modifiers, parsed.vk) == 0 {
+                                errors.push(format!(
+                                    "{} ({})",
+                                    binding.combo,
+                                    std::io::Error::last_os_error()
+                                ));
+                            } else {
+                                registered.insert(id, binding);
+                            }
                         }
                     }
 
                     if errors.is_empty() {
                         let _ = reply_tx.send(Ok(()));
                     } else {
+                        unsafe {
+                            for id in registered.keys().copied().collect::<Vec<_>>() {
+                                UnregisterHotKey(null_mut(), id);
+                            }
+                        }
+                        registered.clear();
+
+                        for binding in old_bindings {
+                            if let Ok(parsed) = validate_hotkey_combo(&binding.combo)
+                                .and_then(|_| parse_hotkey(&binding.combo))
+                            {
+                                unsafe {
+                                    if next_id < MACRO_HOTKEY_START_ID {
+                                        next_id = MACRO_HOTKEY_START_ID;
+                                    }
+                                    let id = next_id;
+                                    next_id += 1;
+                                    if RegisterHotKey(null_mut(), id, parsed.modifiers, parsed.vk)
+                                        != 0
+                                    {
+                                        registered.insert(id, binding);
+                                    }
+                                }
+                            }
+                        }
+
                         let _ = reply_tx.send(Err(format!(
                             "some hotkeys could not be registered: {}",
                             errors.join(", ")

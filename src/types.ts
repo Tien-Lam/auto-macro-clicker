@@ -71,6 +71,7 @@ export type InputStep =
     };
 
 export interface MacroProfile {
+  schemaVersion: number;
   id: string;
   name: string;
   target: TargetSpec;
