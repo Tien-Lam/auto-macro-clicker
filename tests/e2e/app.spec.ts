@@ -18,6 +18,24 @@ test("creates a macro in browser mock mode", async ({ page }) => {
   await expect(page.getByText("Record input or add a wait step")).toBeVisible();
 });
 
+test("saves and deletes a macro in browser mock mode", async ({ page }) => {
+  await page.goto("/");
+
+  await page.getByTitle("Create macro").click();
+  await expect(page.getByRole("heading", { name: /Macro \d+/ })).toBeVisible();
+  await page.getByLabel("Name").fill("CRUD coverage");
+  await page.getByRole("button", { name: "Save" }).click();
+
+  await expect(page.locator(".status-message")).toHaveText("Saved");
+  await expect(page.locator(".macro-item.selected .macro-name")).toHaveText("CRUD coverage");
+
+  await page.locator(".timeline-actions .icon-button.danger").click();
+
+  await expect(page.locator(".status-message")).toHaveText("Deleted");
+  await expect(page.getByRole("heading", { name: "Demo text click" })).toBeVisible();
+  await expect(page.getByText("CRUD coverage")).toHaveCount(0);
+});
+
 test("edits a new macro timeline", async ({ page }) => {
   await page.goto("/");
   await page.getByTitle("Create macro").click();
@@ -42,6 +60,23 @@ test("reports normal mock playback state changes", async ({ page }) => {
   await expect(page.locator(".status-message")).toHaveText("Playback idle", { timeout: 2_000 });
 });
 
+test("toggles wait steps on and off", async ({ page }) => {
+  await page.goto("/");
+  await page.getByTitle("Create macro").click();
+  await expect(page.getByRole("heading", { name: /Macro \d+/ })).toBeVisible();
+  await page.getByRole("button", { name: "Wait" }).click();
+
+  const row = page.locator(".timeline-row").last();
+  const enabled = row.getByRole("checkbox");
+
+  await expect(enabled).toBeChecked();
+  await enabled.uncheck();
+  await expect(row).toHaveClass(/disabled/);
+
+  await enabled.check();
+  await expect(row).not.toHaveClass(/disabled/);
+});
+
 test("updates target and trigger settings in mock mode", async ({ page }) => {
   await page.goto("/");
 
@@ -56,6 +91,25 @@ test("updates target and trigger settings in mock mode", async ({ page }) => {
   await page.getByPlaceholder("Ctrl+Alt+P").fill("Ctrl+Alt+K");
   await page.getByRole("button", { name: "Bind" }).click();
   await expect(page.getByText("Trigger bound")).toBeVisible();
+  await expect(page.locator(".macro-item.selected .macro-meta")).toContainText("Ctrl+Alt+K");
+});
+
+test("switches trigger modes and persists gamepad payload shape", async ({ page }) => {
+  await page.goto("/");
+
+  await page.getByRole("button", { name: "Gamepad" }).click();
+  await page.getByLabel("Device").selectOption("GamepadId(0)");
+  await page.getByLabel("Button").fill("East");
+  await page.getByRole("button", { name: "Bind" }).click();
+
+  await expect(page.getByText("Trigger bound")).toBeVisible();
+  await expect(page.locator(".macro-item.selected .macro-meta")).toContainText("East");
+  await expect(page.getByLabel("Device")).toHaveValue("GamepadId(0)");
+  await expect(page.getByLabel("Button")).toHaveValue("East");
+
+  await page.getByRole("button", { name: "manual" }).click();
+  await page.getByRole("button", { name: "Bind" }).click();
+  await expect(page.locator(".macro-item.selected .macro-meta")).toContainText("Manual");
 });
 
 test("reports target permission playback failures in the status bar", async ({ page }) => {
