@@ -57,11 +57,7 @@ fn native_harness_replays_keyboard_into_disposable_window() {
 
     assert!(
         wait_for_output(&target.output_path, Duration::from_secs(2), |output| {
-            output.contains("hook:down:65")
-                && output.contains("hook:up:65")
-                && output.contains("target:down:65")
-                && output.contains("target:up:65")
-                && output.to_ascii_lowercase().contains("target:char:a")
+            output_contains_complete_a_sequence(output)
         }),
         "expected the disposable target to receive and record the injected A key sequence"
     );
@@ -104,14 +100,80 @@ fn native_harness_cancels_long_running_macro_before_next_input() {
         .expect("native playback should return cleanly after cancellation");
 
     thread::sleep(Duration::from_millis(250));
-    let output = fs::read_to_string(&target.output_path).unwrap_or_default();
+    let output = read_output(&target.output_path);
     assert!(
-        !output.contains("hook:down:65")
-            && !output.contains("hook:up:65")
-            && !output.contains("target:down:65")
-            && !output.contains("target:up:65")
-            && !output.to_ascii_lowercase().contains("target:char:a"),
+        !output_contains_any_a_input(&output),
         "cancelled playback should not inject or deliver the key after the wait step, got: {output:?}"
+    );
+}
+
+#[test]
+#[ignore = "requires an interactive Windows desktop and AMC_NATIVE_INTEGRATION=1"]
+fn native_harness_refuses_to_inject_after_foreground_loss() {
+    let _guard = native_test_lock();
+    require_native_integration();
+
+    let target = HarnessTarget::spawn();
+    let profile = target.profile(
+        "Native foreground loss",
+        vec![
+            key_down_b(),
+            key_up_b(),
+            InputStep::Wait {
+                id: new_step_id(),
+                enabled: true,
+                delay_ms: 0,
+                duration_ms: 1_000,
+            },
+            key_down_a(),
+            key_up_a(),
+        ],
+    );
+    let cancel = Arc::new(AtomicBool::new(false));
+    let paused = Arc::new(AtomicBool::new(false));
+    let playback_cancel = cancel.clone();
+    let playback_paused = paused.clone();
+    let target_hwnd = target.hwnd;
+
+    let join = thread::spawn(move || {
+        run_profile_against_target(profile, target_hwnd, playback_cancel, playback_paused)
+    });
+
+    assert!(
+        wait_for_output(&target.output_path, Duration::from_secs(2), |output| {
+            output_contains_complete_b_sequence(output)
+        }),
+        "expected the disposable target to receive marker B input before the explicit wait step"
+    );
+
+    let foreground_owner = HarnessTarget::spawn();
+    wait_for_foreground(foreground_owner.hwnd, Duration::from_secs(2))
+        .expect("controlled foreground owner should steal focus before the next input step");
+
+    let error = join
+        .join()
+        .expect("native playback thread should not panic")
+        .expect_err("foreground loss should stop playback before SendInput runs");
+
+    assert!(
+        error.contains("refusing to inject") && error.contains("is not foreground"),
+        "foreground-loss error should explain why injection was refused, got: {error}"
+    );
+
+    thread::sleep(Duration::from_millis(250));
+    let target_output = read_output(&target.output_path);
+    let foreground_output = read_output(&foreground_owner.output_path);
+    assert!(
+        output_contains_complete_b_sequence(&target_output),
+        "original target output should retain the marker B input that proves capture was working, got: {target_output:?}"
+    );
+    assert!(
+        !output_contains_any_a_input(&target_output),
+        "original target should not receive or observe injected A input after foreground loss, got: {target_output:?}"
+    );
+    assert!(
+        !output_contains_any_a_input(&foreground_output),
+        "foreground owner should not receive or observe injected A input after foreground loss, got: {foreground_output:?}"
     );
 }
 
@@ -254,6 +316,25 @@ fn ensure_target_foreground(target_hwnd: isize, step: &InputStep) -> Result<(), 
     ))
 }
 
+fn wait_for_foreground(hwnd: isize, timeout: Duration) -> Result<(), String> {
+    let deadline = Instant::now() + timeout;
+
+    loop {
+        let foreground = unsafe { GetForegroundWindow() } as isize;
+        if foreground == hwnd {
+            return Ok(());
+        }
+
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "timed out waiting for hwnd {hwnd} to become foreground; current foreground hwnd is {foreground}"
+            ));
+        }
+
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
 fn wait_for_ready(path: &Path, child: &mut Child, timeout: Duration) -> Result<ReadyInfo, String> {
     let deadline = Instant::now() + timeout;
 
@@ -327,6 +408,47 @@ fn wait_for_output(path: &Path, timeout: Duration, predicate: impl Fn(&str) -> b
     }
 }
 
+fn read_output(path: &Path) -> String {
+    fs::read_to_string(path).unwrap_or_else(|error| {
+        panic!(
+            "reading native harness output file {} failed: {error}",
+            path.display()
+        )
+    })
+}
+
+fn output_contains_complete_a_sequence(output: &str) -> bool {
+    output_contains_complete_key_sequence(output, 65, 'a')
+}
+
+fn output_contains_complete_b_sequence(output: &str) -> bool {
+    output_contains_complete_key_sequence(output, 66, 'b')
+}
+
+fn output_contains_any_a_input(output: &str) -> bool {
+    output_contains_any_key_input(output, 65, 'a')
+}
+
+fn output_contains_complete_key_sequence(output: &str, vk: u32, character: char) -> bool {
+    output.contains(&format!("hook:down:{vk}"))
+        && output.contains(&format!("hook:up:{vk}"))
+        && output.contains(&format!("target:down:{vk}"))
+        && output.contains(&format!("target:up:{vk}"))
+        && output
+            .to_ascii_lowercase()
+            .contains(&format!("target:char:{}", character.to_ascii_lowercase()))
+}
+
+fn output_contains_any_key_input(output: &str, vk: u32, character: char) -> bool {
+    output.contains(&format!("hook:down:{vk}"))
+        || output.contains(&format!("hook:up:{vk}"))
+        || output.contains(&format!("target:down:{vk}"))
+        || output.contains(&format!("target:up:{vk}"))
+        || output
+            .to_ascii_lowercase()
+            .contains(&format!("target:char:{}", character.to_ascii_lowercase()))
+}
+
 fn key_down_a() -> InputStep {
     InputStep::KeyDown {
         id: new_step_id(),
@@ -346,6 +468,28 @@ fn key_up_a() -> InputStep {
         vk: 0x41,
         scan_code: 0,
         label: "A".into(),
+    }
+}
+
+fn key_down_b() -> InputStep {
+    InputStep::KeyDown {
+        id: new_step_id(),
+        enabled: true,
+        delay_ms: 0,
+        vk: 0x42,
+        scan_code: 0,
+        label: "B".into(),
+    }
+}
+
+fn key_up_b() -> InputStep {
+    InputStep::KeyUp {
+        id: new_step_id(),
+        enabled: true,
+        delay_ms: 0,
+        vk: 0x42,
+        scan_code: 0,
+        label: "B".into(),
     }
 }
 
