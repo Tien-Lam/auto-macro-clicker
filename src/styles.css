@@ -220,6 +220,27 @@ h2 {
   background: transparent;
 }
 
+.status-alert {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 10px;
+  border: 1px solid #fecdd3;
+  border-radius: 8px;
+  background: #fff1f2;
+  padding: 10px 12px;
+  color: #881337;
+  line-height: 1.35;
+}
+
+.status-alert strong {
+  font-size: 12px;
+}
+
+.status-alert span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .transport,
 .timeline-actions,
 .button-row {
@@ -500,6 +521,14 @@ h2 {
   font-size: 12px;
 }
 
+.status-target {
+  min-width: 0;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .status-message {
   min-width: 0;
   flex: 1;
@@ -507,6 +536,11 @@ h2 {
   text-align: right;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.status-message.error {
+  color: #9f1239;
+  font-weight: 650;
 }
 
 .hidden-input {

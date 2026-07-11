@@ -68,6 +68,7 @@ let mockMacros: MacroProfile[] = [
 ];
 let mockRecording = false;
 let mockPlayback: PlaybackStatus = { state: "idle", macroId: null };
+const mockListeners = new Map<string, Set<EventCallback<unknown>>>();
 
 export async function invoke<T>(command: string, args?: CommandArgs): Promise<T> {
   if (isTauri) {
@@ -84,7 +85,12 @@ export async function listen<T>(
     return tauriListen(event, callback);
   }
   console.debug(`[mock event listener] ${event}`);
-  return () => undefined;
+  const listeners = mockListeners.get(event) ?? new Set<EventCallback<unknown>>();
+  listeners.add(callback as EventCallback<unknown>);
+  mockListeners.set(event, listeners);
+  return () => {
+    listeners.delete(callback as EventCallback<unknown>);
+  };
 }
 
 async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
@@ -122,9 +128,23 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
     case "recording_status":
       return { active: mockRecording } as RecordingStatus as T;
     case "play_macro":
+      if (mockShouldFailPlayback(args?.id as string)) {
+        mockPlayback = { state: "running", macroId: args?.id as string };
+        emitMock(
+          "error",
+          "Target focus failed for Elevated Admin Tool (admin-tool.exe): Windows did not allow focus transfer. Windows may block focus changes for elevated, secure-desktop, or inactive apps. Bring the target to the foreground manually, run Auto Macro Clicker at the same privilege level as the target, or use Global target.",
+        );
+        window.setTimeout(() => {
+          mockPlayback = { state: "idle", macroId: null };
+          emitMock("playback:state", mockPlayback);
+        }, 80);
+        return mockPlayback as T;
+      }
       mockPlayback = { state: "running", macroId: args?.id as string };
+      emitMock("playback:state", mockPlayback);
       window.setTimeout(() => {
         mockPlayback = { state: "idle", macroId: null };
+        emitMock("playback:state", mockPlayback);
       }, 900);
       return mockPlayback as T;
     case "pause_macro":
@@ -153,6 +173,12 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
           exeName: "chrome.exe",
           title: "Example target window",
         },
+        {
+          hwnd: 9001,
+          processId: 9001,
+          exeName: "admin-tool.exe",
+          title: "Elevated Admin Tool",
+        },
       ] as TargetWindow[] as T;
     case "bind_trigger": {
       const id = args?.id as string;
@@ -175,6 +201,18 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       ] as GamepadInfo[] as T;
     default:
       throw new Error(`Unknown command: ${command}`);
+  }
+}
+
+function mockShouldFailPlayback(id: string): boolean {
+  const macro = mockMacros.find((item) => item.id === id);
+  return macro?.target.kind === "window" && macro.target.hwnd === 9001;
+}
+
+function emitMock<T>(event: string, payload: T): void {
+  const envelope = { event, id: Date.now(), payload };
+  for (const callback of mockListeners.get(event) ?? []) {
+    callback(envelope);
   }
 }
 

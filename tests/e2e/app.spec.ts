@@ -51,6 +51,15 @@ test("edits a new macro timeline", async ({ page }) => {
   await expect(row.getByRole("spinbutton").nth(1)).toHaveValue("750");
 });
 
+test("reports normal mock playback state changes", async ({ page }) => {
+  await page.goto("/");
+
+  await page.getByRole("button", { name: "Run" }).click();
+
+  await expect(page.locator(".status-message")).toHaveText("Playback running");
+  await expect(page.locator(".status-message")).toHaveText("Playback idle", { timeout: 2_000 });
+});
+
 test("toggles wait steps on and off", async ({ page }) => {
   await page.goto("/");
   await page.getByTitle("Create macro").click();
@@ -101,6 +110,22 @@ test("switches trigger modes and persists gamepad payload shape", async ({ page 
   await page.getByRole("button", { name: "manual" }).click();
   await page.getByRole("button", { name: "Bind" }).click();
   await expect(page.locator(".macro-item.selected .macro-meta")).toContainText("Manual");
+});
+
+test("reports target permission playback failures in the status bar", async ({ page }) => {
+  await page.goto("/");
+
+  await page.locator(".target-control select").selectOption("9001");
+  await expect(page.locator(".status-target")).toContainText("Elevated Admin Tool");
+
+  await page.getByRole("button", { name: "Run" }).click();
+
+  const alert = page.getByRole("alert");
+  await expect(alert).toContainText("Issue: Target focus failed");
+  await expect(alert).toContainText("same privilege level");
+  await expect(alert).toContainText("Global target");
+  await expect(alert.locator("span")).toHaveCSS("white-space", "normal");
+  await expect(page.locator(".status-message")).toHaveText("Issue reported");
 });
 
 test("reports invalid imported macro JSON", async ({ page }) => {
