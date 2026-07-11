@@ -25,6 +25,8 @@ Expected unsigned local outputs:
 
 The installer is configured as a current-user install so users do not need Administrator access just to install the app. Native input automation still cannot bypass Windows integrity/UIPI restrictions; elevated target apps may require running Auto Macro Clicker elevated and are not guaranteed in V1.
 
+The installer uses Tauri's WebView2 `downloadBootstrapper` mode. On a clean Windows machine without WebView2 already installed, installation requires network access so the bootstrapper can download the runtime.
+
 ## Icon Assets
 
 The source icon is `src-tauri/icons/app-icon.svg`.
@@ -71,6 +73,7 @@ Use `bundle.windows.signCommand` instead when the certificate is only available 
 - Update `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml` versions together.
 - Run `bun run test`, `cargo test --manifest-path src-tauri/Cargo.toml`, and `bun run build`.
 - Run the native input acceptance checklist in `docs/native-input-acceptance.md` before declaring a V1 release candidate.
+- Smoke-test the generated NSIS installer on a disposable Windows user profile or VM: install, launch the app, confirm the main window opens, then uninstall and confirm the shortcut/install directory are removed.
 - Sign both the executable and installer, then verify signatures with `signtool verify`.
 - Attach the signed installer, checksum, and release notes to the GitHub release.
 - Keep the repo/Linear PR evidence linked for CI, manual native acceptance, and adversarial review.
