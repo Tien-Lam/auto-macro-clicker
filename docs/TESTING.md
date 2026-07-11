@@ -48,9 +48,9 @@ The native harness opens a disposable Win32 target window, focuses it, checks th
 Current native harness scope:
 
 - Verifies replay by sending keyboard input to a known disposable target window and reading captured target-window key messages plus low-level injected key hook output.
-- Verifies replay by sending mouse move, left-click, and wheel input to a known disposable target window and reading captured target-window mouse messages plus low-level injected mouse hook output.
+- Verifies replay by sending mouse move, left-click, and wheel input to a known disposable target window and reading captured target-window mouse messages, low-level injected mouse hook output, and target-route checks at the injected points.
 - Verifies cancellation by stopping a long-running macro before the next input step can be injected or delivered.
-- Verifies cancellation cleanup releases a key or mouse button that was already held when cancellation happened.
+- Verifies cancellation cleanup releases a key or mouse button that was already held when cancellation happened, before the recorded post-wait release path can run.
 - Verifies foreground-loss protection by stealing focus with another controlled window during a wait step and proving the next input step is refused before injection.
 
 Planned expansion:

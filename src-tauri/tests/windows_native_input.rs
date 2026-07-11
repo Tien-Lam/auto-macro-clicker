@@ -9,7 +9,7 @@ use std::{
     process::{Child, Command},
     ptr::{null, null_mut},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicIsize, Ordering},
         mpsc, Arc, Mutex, MutexGuard, OnceLock,
     },
     thread,
@@ -25,25 +25,30 @@ use windows_sys::Win32::{
     Graphics::Gdi::ClientToScreen,
     System::LibraryLoader::GetModuleHandleW,
     UI::{
-        HiDpi::LogicalToPhysicalPointForPerMonitorDPI,
+        HiDpi::{
+            LogicalToPhysicalPointForPerMonitorDPI, SetProcessDpiAwarenessContext,
+            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        },
         Input::KeyboardAndMouse::{
             SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
             MOUSEEVENTF_LEFTUP, MOUSEINPUT,
         },
         WindowsAndMessaging::{
             CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-            GetClientRect, GetForegroundWindow, GetMessageW, PostMessageW, PostQuitMessage,
-            RegisterClassW, SetForegroundWindow, SetWindowsHookExW, ShowWindow, TranslateMessage,
-            UnhookWindowsHookEx, CW_USEDEFAULT, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
-            LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, SW_SHOW, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_CHAR,
-            WM_CLOSE, WM_DESTROY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-            WM_MOUSEWHEEL, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+            GetAncestor, GetClientRect, GetForegroundWindow, GetMessageW, PostMessageW,
+            PostQuitMessage, RegisterClassW, SetForegroundWindow, SetWindowsHookExW, ShowWindow,
+            TranslateMessage, UnhookWindowsHookEx, WindowFromPoint, GA_ROOT, HC_ACTION,
+            KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, SW_SHOW,
+            WH_KEYBOARD_LL, WH_MOUSE_LL, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_KEYDOWN, WM_KEYUP,
+            WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_SYSKEYDOWN, WM_SYSKEYUP,
+            WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
         },
     },
 };
 
 static NATIVE_TEST_LOCK: Mutex<()> = Mutex::new(());
 static CHILD_OUTPUT_PATH: OnceLock<PathBuf> = OnceLock::new();
+static CHILD_HWND: AtomicIsize = AtomicIsize::new(0);
 const MOUSE_COORD_TOLERANCE: i32 = 4;
 
 fn native_test_lock() -> MutexGuard<'static, ()> {
@@ -126,20 +131,24 @@ fn native_harness_replays_mouse_into_disposable_window() {
         .expect("native mouse replay should succeed");
 
     let matched = wait_for_output(&target.output_path, Duration::from_secs(2), |output| {
-        output_contains_hook_mouse_sequence(output, move_point, action_point)
+        output_contains_complete_mouse_sequence(output, move_point, action_point)
     });
     let output = read_output(&target.output_path);
     assert!(
         matched,
-        "expected the disposable target hook to observe injected mouse move at screen {},{} / hook {},{} and click/wheel at screen {},{} / hook {},{}; got: {output:?}",
+        "expected the disposable target to receive mouse messages, observe injected mouse hook events, and confirm the target window was under each routed point; move screen {},{} / hook {},{} / client {},{} and click/wheel screen {},{} / hook {},{} / client {},{}; got: {output:?}",
         move_point.screen_x,
         move_point.screen_y,
         move_point.hook_x,
         move_point.hook_y,
+        move_point.client_x,
+        move_point.client_y,
         action_point.screen_x,
         action_point.screen_y,
         action_point.hook_x,
-        action_point.hook_y
+        action_point.hook_y,
+        action_point.client_x,
+        action_point.client_y
     );
 }
 
@@ -165,18 +174,12 @@ fn native_harness_cancels_long_running_macro_before_next_input() {
     );
     let cancel = Arc::new(AtomicBool::new(false));
     let paused = Arc::new(AtomicBool::new(false));
-    let playback_cancel = cancel.clone();
-    let playback_paused = paused.clone();
-    let target_hwnd = target.hwnd;
-
-    let join = thread::spawn(move || {
-        run_profile_against_target(profile, target_hwnd, playback_cancel, playback_paused)
-    });
+    let playback = NativePlaybackThread::spawn(profile, target.hwnd, cancel.clone(), paused);
     thread::sleep(Duration::from_millis(250));
-    cancel.store(true, Ordering::SeqCst);
+    playback.cancel();
 
-    join.join()
-        .expect("native playback thread should not panic")
+    playback
+        .join()
         .expect("native playback should return cleanly after cancellation");
 
     thread::sleep(Duration::from_millis(250));
@@ -202,24 +205,17 @@ fn native_harness_releases_held_key_after_cancellation() {
                 id: new_step_id(),
                 enabled: true,
                 delay_ms: 0,
-                duration_ms: 1_500,
+                duration_ms: 10_000,
             },
+            key_down_b(),
+            key_up_b(),
             key_up_a(),
         ],
     );
     let cancel = Arc::new(AtomicBool::new(false));
     let paused = Arc::new(AtomicBool::new(false));
-    let playback_cancel = cancel.clone();
-    let playback_paused = paused.clone();
-    let target_hwnd = target.hwnd;
-
-    let (done_tx, done_rx) = mpsc::channel();
-    let join = thread::spawn(move || {
-        let result =
-            run_profile_against_target(profile, target_hwnd, playback_cancel, playback_paused);
-        let _ = done_tx.send(());
-        result
-    });
+    let (playback, done_rx) =
+        NativePlaybackThread::spawn_with_done(profile, target.hwnd, cancel.clone(), paused);
     let mut cleanup = NativeHeldInputCleanup::key(0x41);
 
     assert!(
@@ -236,8 +232,8 @@ fn native_harness_releases_held_key_after_cancellation() {
         cleanup.release_now();
     }
 
-    join.join()
-        .expect("native playback thread should not panic")
+    playback
+        .join()
         .expect("native playback should release the held key after cancellation");
     assert!(
         completed_before_recorded_key_up,
@@ -254,6 +250,10 @@ fn native_harness_releases_held_key_after_cancellation() {
     assert!(
         matched,
         "expected cancellation cleanup to release the held A key, got: {output:?}"
+    );
+    assert!(
+        !output_contains_any_b_input(&output),
+        "cancelled playback should not reach the recorded post-wait B marker before cleanup release, got: {output:?}"
     );
 }
 
@@ -287,8 +287,10 @@ fn native_harness_releases_held_mouse_button_after_cancellation() {
                 id: new_step_id(),
                 enabled: true,
                 delay_ms: 0,
-                duration_ms: 1_500,
+                duration_ms: 10_000,
             },
+            key_down_b(),
+            key_up_b(),
             InputStep::MouseUp {
                 id: new_step_id(),
                 enabled: true,
@@ -301,17 +303,8 @@ fn native_harness_releases_held_mouse_button_after_cancellation() {
     );
     let cancel = Arc::new(AtomicBool::new(false));
     let paused = Arc::new(AtomicBool::new(false));
-    let playback_cancel = cancel.clone();
-    let playback_paused = paused.clone();
-    let target_hwnd = target.hwnd;
-
-    let (done_tx, done_rx) = mpsc::channel();
-    let join = thread::spawn(move || {
-        let result =
-            run_profile_against_target(profile, target_hwnd, playback_cancel, playback_paused);
-        let _ = done_tx.send(());
-        result
-    });
+    let (playback, done_rx) =
+        NativePlaybackThread::spawn_with_done(profile, target.hwnd, cancel.clone(), paused);
     let mut cleanup = NativeHeldInputCleanup::left_mouse_button();
 
     let mouse_down_observed =
@@ -331,8 +324,8 @@ fn native_harness_releases_held_mouse_button_after_cancellation() {
         cleanup.release_now();
     }
 
-    join.join()
-        .expect("native playback thread should not panic")
+    playback
+        .join()
         .expect("native playback should release the held mouse button after cancellation");
     assert!(
         completed_before_recorded_mouse_up,
@@ -349,6 +342,10 @@ fn native_harness_releases_held_mouse_button_after_cancellation() {
     assert!(
         matched,
         "expected cancellation cleanup to release the held left mouse button at the injected-input hook, got: {output:?}"
+    );
+    assert!(
+        !output_contains_any_b_input(&output),
+        "cancelled playback should not reach the recorded post-wait B marker before cleanup release, got: {output:?}"
     );
 }
 
@@ -376,13 +373,7 @@ fn native_harness_refuses_to_inject_after_foreground_loss() {
     );
     let cancel = Arc::new(AtomicBool::new(false));
     let paused = Arc::new(AtomicBool::new(false));
-    let playback_cancel = cancel.clone();
-    let playback_paused = paused.clone();
-    let target_hwnd = target.hwnd;
-
-    let join = thread::spawn(move || {
-        run_profile_against_target(profile, target_hwnd, playback_cancel, playback_paused)
-    });
+    let playback = NativePlaybackThread::spawn(profile, target.hwnd, cancel, paused);
 
     assert!(
         wait_for_output(&target.output_path, Duration::from_secs(2), |output| {
@@ -395,9 +386,8 @@ fn native_harness_refuses_to_inject_after_foreground_loss() {
     wait_for_foreground(foreground_owner.hwnd, Duration::from_secs(2))
         .expect("controlled foreground owner should steal focus before the next input step");
 
-    let error = join
+    let error = playback
         .join()
-        .expect("native playback thread should not panic")
         .expect_err("foreground loss should stop playback before SendInput runs");
 
     assert!(
@@ -448,6 +438,8 @@ struct MousePoint {
     screen_y: i32,
     hook_x: i32,
     hook_y: i32,
+    client_x: i32,
+    client_y: i32,
 }
 
 impl HarnessTarget {
@@ -559,6 +551,8 @@ impl HarnessTarget {
                 screen_y: screen_point.y,
                 hook_x: hook_point.x,
                 hook_y: hook_point.y,
+                client_x,
+                client_y,
             }
         }
     }
@@ -592,6 +586,79 @@ struct ReadyInfo {
     hwnd: isize,
     process_id: u32,
     title: String,
+}
+
+struct NativePlaybackThread {
+    cancel: Arc<AtomicBool>,
+    join: Option<thread::JoinHandle<Result<(), String>>>,
+}
+
+impl NativePlaybackThread {
+    fn spawn(
+        profile: MacroProfile,
+        target_hwnd: isize,
+        cancel: Arc<AtomicBool>,
+        paused: Arc<AtomicBool>,
+    ) -> Self {
+        Self::spawn_inner(profile, target_hwnd, cancel, paused, None)
+    }
+
+    fn spawn_with_done(
+        profile: MacroProfile,
+        target_hwnd: isize,
+        cancel: Arc<AtomicBool>,
+        paused: Arc<AtomicBool>,
+    ) -> (Self, mpsc::Receiver<()>) {
+        let (done_tx, done_rx) = mpsc::channel();
+        (
+            Self::spawn_inner(profile, target_hwnd, cancel, paused, Some(done_tx)),
+            done_rx,
+        )
+    }
+
+    fn spawn_inner(
+        profile: MacroProfile,
+        target_hwnd: isize,
+        cancel: Arc<AtomicBool>,
+        paused: Arc<AtomicBool>,
+        done_tx: Option<mpsc::Sender<()>>,
+    ) -> Self {
+        let playback_cancel = cancel.clone();
+        let join = thread::spawn(move || {
+            let result = run_profile_against_target(profile, target_hwnd, playback_cancel, paused);
+            if let Some(done_tx) = done_tx {
+                let _ = done_tx.send(());
+            }
+            result
+        });
+
+        Self {
+            cancel,
+            join: Some(join),
+        }
+    }
+
+    fn cancel(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
+    }
+
+    fn join(mut self) -> Result<(), String> {
+        let join = self
+            .join
+            .take()
+            .expect("native playback thread should be joined once");
+        join.join()
+            .expect("native playback thread should not panic")
+    }
+}
+
+impl Drop for NativePlaybackThread {
+    fn drop(&mut self) {
+        if let Some(join) = self.join.take() {
+            self.cancel();
+            let _ = join.join();
+        }
+    }
 }
 
 enum NativeHeldInputRelease {
@@ -684,11 +751,18 @@ fn send_input_best_effort(input: INPUT) {
 }
 
 fn require_native_integration() {
+    ensure_native_harness_dpi_awareness();
     assert_eq!(
         env::var("AMC_NATIVE_INTEGRATION").ok().as_deref(),
         Some("1"),
         "set AMC_NATIVE_INTEGRATION=1 before running ignored native input harness tests"
     );
+}
+
+fn ensure_native_harness_dpi_awareness() {
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
 }
 
 fn run_profile_against_target(
@@ -851,6 +925,10 @@ fn output_contains_any_a_input(output: &str) -> bool {
     output_contains_any_key_input(output, 65, 'a')
 }
 
+fn output_contains_any_b_input(output: &str) -> bool {
+    output_contains_any_key_input(output, 66, 'b')
+}
+
 fn output_contains_key_down(output: &str, vk: u32) -> bool {
     output.contains(&format!("hook:down:{vk}")) && output.contains(&format!("target:down:{vk}"))
 }
@@ -874,6 +952,16 @@ fn output_contains_key_down_and_up(output: &str, vk: u32) -> bool {
     }
 
     hook_down && hook_up_after_down && target_down && target_up_after_down
+}
+
+fn output_contains_complete_mouse_sequence(
+    output: &str,
+    move_point: MousePoint,
+    action_point: MousePoint,
+) -> bool {
+    output_contains_target_mouse_sequence(output, move_point, action_point)
+        && output_contains_hook_mouse_sequence(output, move_point, action_point)
+        && output_contains_hook_target_route_sequence(output, move_point, action_point)
 }
 
 fn output_contains_hook_mouse_down(output: &str, action_point: MousePoint) -> bool {
@@ -911,6 +999,109 @@ fn output_contains_ordered_mouse_pair(
             saw_down = true;
         } else if saw_down && mouse_point_line_matches(line, up_prefix, expected_x, expected_y) {
             return true;
+        }
+    }
+
+    false
+}
+
+fn output_contains_hook_target_route_sequence(
+    output: &str,
+    move_point: MousePoint,
+    action_point: MousePoint,
+) -> bool {
+    let mut stage = 0;
+    for line in output.lines() {
+        match stage {
+            0 if mouse_route_line_matches(
+                line,
+                "hook_target:mouse_move",
+                move_point.hook_x,
+                move_point.hook_y,
+            ) =>
+            {
+                stage = 1
+            }
+            1 if mouse_route_line_matches(
+                line,
+                "hook_target:wheel",
+                action_point.hook_x,
+                action_point.hook_y,
+            ) =>
+            {
+                stage = 2
+            }
+            2 if mouse_route_line_matches(
+                line,
+                "hook_target:left_down",
+                action_point.hook_x,
+                action_point.hook_y,
+            ) =>
+            {
+                stage = 3
+            }
+            3 if mouse_route_line_matches(
+                line,
+                "hook_target:left_up",
+                action_point.hook_x,
+                action_point.hook_y,
+            ) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+
+    false
+}
+
+fn output_contains_target_mouse_sequence(
+    output: &str,
+    move_point: MousePoint,
+    action_point: MousePoint,
+) -> bool {
+    let mut stage = 0;
+    for line in output.lines() {
+        match stage {
+            0 if mouse_point_line_matches(
+                line,
+                "target:mouse_move",
+                move_point.client_x,
+                move_point.client_y,
+            ) =>
+            {
+                stage = 1
+            }
+            1 if mouse_wheel_line_matches(
+                line,
+                "target:wheel",
+                120,
+                action_point.screen_x,
+                action_point.screen_y,
+            ) =>
+            {
+                stage = 2
+            }
+            2 if mouse_point_line_matches(
+                line,
+                "target:left_down",
+                action_point.client_x,
+                action_point.client_y,
+            ) =>
+            {
+                stage = 3
+            }
+            3 if mouse_point_line_matches(
+                line,
+                "target:left_up",
+                action_point.client_x,
+                action_point.client_y,
+            ) =>
+            {
+                return true;
+            }
+            _ => {}
         }
     }
 
@@ -985,6 +1176,39 @@ fn mouse_point_line_matches(line: &str, prefix: &str, expected_x: i32, expected_
     };
 
     parts.next().is_none() && mouse_coords_match(x, y, expected_x, expected_y)
+}
+
+fn mouse_route_line_matches(line: &str, prefix: &str, expected_x: i32, expected_y: i32) -> bool {
+    let Some(values) = line
+        .strip_prefix(prefix)
+        .and_then(|value| value.strip_prefix(':'))
+    else {
+        return false;
+    };
+    let mut parts = values.split(':');
+    let Some(window_at_point) = parts.next().and_then(|value| value.parse::<isize>().ok()) else {
+        return false;
+    };
+    let Some(root_at_point) = parts.next().and_then(|value| value.parse::<isize>().ok()) else {
+        return false;
+    };
+    let Some(foreground) = parts.next().and_then(|value| value.parse::<isize>().ok()) else {
+        return false;
+    };
+    let Some(target_window) = parts.next().and_then(|value| value.parse::<isize>().ok()) else {
+        return false;
+    };
+    let Some(x) = parts.next().and_then(|value| value.parse::<i32>().ok()) else {
+        return false;
+    };
+    let Some(y) = parts.next().and_then(|value| value.parse::<i32>().ok()) else {
+        return false;
+    };
+
+    parts.next().is_none()
+        && (window_at_point == target_window || root_at_point == target_window)
+        && foreground == target_window
+        && mouse_coords_match(x, y, expected_x, expected_y)
 }
 
 fn mouse_wheel_line_matches(
@@ -1086,6 +1310,8 @@ fn key_up_b() -> InputStep {
 }
 
 fn run_input_target_child() {
+    ensure_native_harness_dpi_awareness();
+
     let ready_path = PathBuf::from(
         env::var_os("AMC_INPUT_TARGET_READY").expect("AMC_INPUT_TARGET_READY is required"),
     );
@@ -1143,10 +1369,10 @@ fn run_input_target_child() {
             class_name.as_ptr(),
             title_wide.as_ptr(),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            360,
-            180,
+            80,
+            80,
+            520,
+            260,
             null_mut(),
             null_mut(),
             hinstance,
@@ -1157,6 +1383,7 @@ fn run_input_target_child() {
             "CreateWindowExW failed: {}",
             std::io::Error::last_os_error()
         );
+        CHILD_HWND.store(hwnd as isize, Ordering::SeqCst);
 
         ShowWindow(hwnd, SW_SHOW);
         SetForegroundWindow(hwnd);
@@ -1210,26 +1437,47 @@ unsafe extern "system" fn target_mouse_hook_proc(
         if mouse.flags & LLMHF_INJECTED != 0 {
             match w_param as u32 {
                 WM_MOUSEMOVE => {
+                    append_mouse_route("mouse_move", mouse.pt);
                     append_output_line(format!("hook:mouse_move:{}:{}", mouse.pt.x, mouse.pt.y))
                 }
                 WM_LBUTTONDOWN => {
+                    append_mouse_route("left_down", mouse.pt);
                     append_output_line(format!("hook:left_down:{}:{}", mouse.pt.x, mouse.pt.y))
                 }
                 WM_LBUTTONUP => {
+                    append_mouse_route("left_up", mouse.pt);
                     append_output_line(format!("hook:left_up:{}:{}", mouse.pt.x, mouse.pt.y))
                 }
-                WM_MOUSEWHEEL => append_output_line(format!(
-                    "hook:wheel:{}:{}:{}",
-                    high_word_signed(mouse.mouseData),
-                    mouse.pt.x,
-                    mouse.pt.y
-                )),
+                WM_MOUSEWHEEL => {
+                    append_mouse_route("wheel", mouse.pt);
+                    append_output_line(format!(
+                        "hook:wheel:{}:{}:{}",
+                        high_word_signed(mouse.mouseData),
+                        mouse.pt.x,
+                        mouse.pt.y
+                    ))
+                }
                 _ => {}
             }
         }
     }
 
     CallNextHookEx(null_mut(), code, w_param, l_param)
+}
+
+fn append_mouse_route(event: &str, point: POINT) {
+    let target = CHILD_HWND.load(Ordering::SeqCst);
+    if target == 0 {
+        return;
+    }
+
+    let window_at_point = unsafe { WindowFromPoint(point) } as isize;
+    let root_at_point = unsafe { GetAncestor(window_at_point as HWND, GA_ROOT) } as isize;
+    let foreground = unsafe { GetForegroundWindow() } as isize;
+    append_output_line(format!(
+        "hook_target:{event}:{window_at_point}:{root_at_point}:{foreground}:{target}:{}:{}",
+        point.x, point.y
+    ));
 }
 
 unsafe extern "system" fn target_window_proc(
