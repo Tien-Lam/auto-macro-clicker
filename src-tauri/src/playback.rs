@@ -264,7 +264,11 @@ fn run_profile_inner(
                     return Ok(());
                 }
             } else {
-                if !step_releases_held_input(held_inputs, step) {
+                if step_releases_held_input(held_inputs, step) {
+                    if let Err(error) = before_input(step) {
+                        return release_held_step_after_guard_failure(step, held_inputs, error);
+                    }
+                } else {
                     before_input(step)?;
                 }
                 play_step_with_tracking(step, held_inputs)?;
@@ -327,6 +331,28 @@ fn play_step_with_tracking(
     held_inputs: &mut Vec<HeldInput>,
 ) -> Result<(), String> {
     platform::play_step(step)?;
+    remember_or_forget_held_input(held_inputs, step);
+    Ok(())
+}
+
+fn release_held_step_after_guard_failure(
+    step: &InputStep,
+    held_inputs: &mut Vec<HeldInput>,
+    guard_error: String,
+) -> Result<(), String> {
+    match release_step_with_tracking(step, held_inputs) {
+        Ok(()) => Err(guard_error),
+        Err(release_error) => Err(format!(
+            "{guard_error}; also failed to release held input after guard failure: {release_error}"
+        )),
+    }
+}
+
+fn release_step_with_tracking(
+    step: &InputStep,
+    held_inputs: &mut Vec<HeldInput>,
+) -> Result<(), String> {
+    platform::release_step(step)?;
     remember_or_forget_held_input(held_inputs, step);
     Ok(())
 }
@@ -438,7 +464,7 @@ fn release_held_inputs(held_inputs: &mut Vec<HeldInput>) -> Result<(), String> {
         let release_step = input.release_step();
         // Releasing held input is a safety cleanup, not a normal replay action.
         // It must run even if target focus changed after the corresponding down event.
-        if let Err(error) = platform::play_step(&release_step) {
+        if let Err(error) = platform::release_step(&release_step) {
             errors.push(error);
         }
     }

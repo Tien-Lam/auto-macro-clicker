@@ -486,6 +486,14 @@ pub fn play_step(step: &InputStep) -> Result<(), String> {
     }
 }
 
+pub fn release_step(step: &InputStep) -> Result<(), String> {
+    match step {
+        InputStep::KeyUp { vk, scan_code, .. } => send_key(*vk, *scan_code, true),
+        InputStep::MouseUp { button, .. } => send_mouse_button(*button, false),
+        _ => Err(format!("input step is not a held-input release: {step:?}")),
+    }
+}
+
 fn set_cursor(x: i32, y: i32) -> Result<(), String> {
     let (dx, dy) = absolute_mouse_coordinates(x, y)?;
     let input = INPUT {
@@ -836,6 +844,19 @@ mod tests {
             normalize_absolute_mouse_coordinate(i32::MAX, -500, 1001),
             65_535
         );
+    }
+
+    #[test]
+    fn release_step_rejects_non_release_steps() {
+        let error = release_step(&InputStep::Wait {
+            id: new_step_id(),
+            enabled: true,
+            delay_ms: 0,
+            duration_ms: 1,
+        })
+        .expect_err("non-release steps should not use the safety release path");
+
+        assert!(error.contains("not a held-input release"));
     }
 
     #[test]

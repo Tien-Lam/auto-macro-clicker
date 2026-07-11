@@ -55,6 +55,10 @@ mod fallback {
     pub fn play_step(_step: &InputStep) -> Result<(), String> {
         Err("input replay is only implemented on Windows in v1".into())
     }
+
+    pub fn release_step(_step: &InputStep) -> Result<(), String> {
+        Err("input replay is only implemented on Windows in v1".into())
+    }
 }
 
 #[cfg(not(windows))]

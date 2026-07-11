@@ -43,7 +43,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --features native-test-harness -
 Remove-Item Env:\AMC_NATIVE_INTEGRATION
 ```
 
-The native harness opens a disposable Win32 target window, focuses it, checks that it is still foreground before each input step, and injects keyboard/mouse input into it. Run it only on an interactive Windows desktop when you can tolerate brief focus changes. The tests are ignored by default and require the `native-test-harness` Cargo feature plus `AMC_NATIVE_INTEGRATION=1` so normal unit, integration, E2E, and CI runs do not take over user input.
+The native harness opens a disposable Win32 target window, focuses it, checks that it is still foreground before each normal input step, and injects keyboard/mouse input into it. Held-input release steps are allowed to send the release event for safety, but playback must stop if focus was lost before that release. Run it only on an interactive Windows desktop when you can tolerate brief focus changes. The tests are ignored by default and require the `native-test-harness` Cargo feature plus `AMC_NATIVE_INTEGRATION=1` so normal unit, integration, E2E, and CI runs do not take over user input.
 
 Current native harness scope:
 

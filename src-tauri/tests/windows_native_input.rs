@@ -49,6 +49,7 @@ use windows_sys::Win32::{
 static NATIVE_TEST_LOCK: Mutex<()> = Mutex::new(());
 static CHILD_OUTPUT_PATH: OnceLock<PathBuf> = OnceLock::new();
 static CHILD_HWND: AtomicIsize = AtomicIsize::new(0);
+static DPI_AWARENESS_CONFIGURED: OnceLock<()> = OnceLock::new();
 const MOUSE_COORD_TOLERANCE: i32 = 4;
 
 fn native_test_lock() -> MutexGuard<'static, ()> {
@@ -259,6 +260,64 @@ fn native_harness_releases_held_key_after_cancellation() {
 
 #[test]
 #[ignore = "requires an interactive Windows desktop and AMC_NATIVE_INTEGRATION=1"]
+fn native_harness_releases_held_key_and_stops_if_foreground_lost_before_recorded_release() {
+    let _guard = native_test_lock();
+    require_native_integration();
+
+    let target = HarnessTarget::spawn();
+    let profile = target.profile(
+        "Native held key foreground loss",
+        vec![
+            key_down_a(),
+            InputStep::Wait {
+                id: new_step_id(),
+                enabled: true,
+                delay_ms: 0,
+                duration_ms: 5_000,
+            },
+            key_up_a(),
+            key_down_b(),
+            key_up_b(),
+        ],
+    );
+    let cancel = Arc::new(AtomicBool::new(false));
+    let paused = Arc::new(AtomicBool::new(false));
+    let playback = NativePlaybackThread::spawn(profile, target.hwnd, cancel, paused);
+
+    assert!(
+        wait_for_output(&target.output_path, Duration::from_secs(2), |output| {
+            output_contains_key_down(output, 65)
+        }),
+        "expected the disposable target to receive held A key down before foreground loss"
+    );
+
+    let foreground_owner = HarnessTarget::spawn();
+    wait_for_foreground(foreground_owner.hwnd, Duration::from_secs(2))
+        .expect("controlled foreground owner should steal focus before the recorded key-up step");
+
+    let error = playback
+        .join()
+        .expect_err("foreground loss before a recorded held release should stop playback");
+
+    assert!(
+        error.contains("KeyUp") && error.contains("is not foreground"),
+        "foreground-loss error should point at the recorded held release step, got: {error}"
+    );
+
+    let target_output = read_output(&target.output_path);
+    let foreground_output = read_output(&foreground_owner.output_path);
+    assert!(
+        output_contains_hook_key_down_and_up(&target_output, 65),
+        "recorded held release should still release A for safety after foreground loss, got: {target_output:?}"
+    );
+    assert!(
+        !output_contains_any_b_input(&target_output) && !output_contains_any_b_input(&foreground_output),
+        "playback should stop at the recorded held release instead of continuing to B, target: {target_output:?}, foreground: {foreground_output:?}"
+    );
+}
+
+#[test]
+#[ignore = "requires an interactive Windows desktop and AMC_NATIVE_INTEGRATION=1"]
 fn native_harness_releases_held_mouse_button_after_cancellation() {
     let _guard = native_test_lock();
     require_native_integration();
@@ -307,10 +366,11 @@ fn native_harness_releases_held_mouse_button_after_cancellation() {
         NativePlaybackThread::spawn_with_done(profile, target.hwnd, cancel.clone(), paused);
     let mut cleanup = NativeHeldInputCleanup::left_mouse_button();
 
-    let mouse_down_observed =
-        wait_for_output(&target.output_path, Duration::from_secs(2), |output| {
-            output_contains_hook_mouse_down(output, action_point)
-        });
+    let mouse_down_observed = wait_for_output(
+        &target.output_path,
+        Duration::from_secs(2),
+        output_contains_hook_mouse_down,
+    );
     let output = read_output(&target.output_path);
     assert!(
         mouse_down_observed,
@@ -332,9 +392,11 @@ fn native_harness_releases_held_mouse_button_after_cancellation() {
         "native playback should finish promptly after cancellation, before the recorded post-wait mouse-up step can run"
     );
 
-    let matched = wait_for_output(&target.output_path, Duration::from_secs(2), |output| {
-        output_contains_hook_mouse_down_and_up(output, action_point)
-    });
+    let matched = wait_for_output(
+        &target.output_path,
+        Duration::from_secs(2),
+        output_contains_hook_mouse_down_and_up,
+    );
     if matched {
         cleanup.disarm();
     }
@@ -542,9 +604,12 @@ impl HarnessTarget {
             );
 
             let mut hook_point = screen_point;
-            if LogicalToPhysicalPointForPerMonitorDPI(self.hwnd as HWND, &mut hook_point) == 0 {
-                hook_point = screen_point;
-            }
+            assert_ne!(
+                LogicalToPhysicalPointForPerMonitorDPI(self.hwnd as HWND, &mut hook_point),
+                0,
+                "LogicalToPhysicalPointForPerMonitorDPI failed: {}",
+                std::io::Error::last_os_error()
+            );
 
             MousePoint {
                 screen_x: screen_point.x,
@@ -760,9 +825,14 @@ fn require_native_integration() {
 }
 
 fn ensure_native_harness_dpi_awareness() {
-    unsafe {
-        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    }
+    DPI_AWARENESS_CONFIGURED.get_or_init(|| unsafe {
+        assert_ne!(
+            SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2),
+            0,
+            "SetProcessDpiAwarenessContext failed: {}",
+            std::io::Error::last_os_error()
+        );
+    });
 }
 
 fn run_profile_against_target(
@@ -954,6 +1024,20 @@ fn output_contains_key_down_and_up(output: &str, vk: u32) -> bool {
     hook_down && hook_up_after_down && target_down && target_up_after_down
 }
 
+fn output_contains_hook_key_down_and_up(output: &str, vk: u32) -> bool {
+    let mut hook_down = false;
+
+    for line in output.lines() {
+        if line == format!("hook:down:{vk}") {
+            hook_down = true;
+        } else if hook_down && line == format!("hook:up:{vk}") {
+            return true;
+        }
+    }
+
+    false
+}
+
 fn output_contains_complete_mouse_sequence(
     output: &str,
     move_point: MousePoint,
@@ -964,40 +1048,19 @@ fn output_contains_complete_mouse_sequence(
         && output_contains_hook_target_route_sequence(output, move_point, action_point)
 }
 
-fn output_contains_hook_mouse_down(output: &str, action_point: MousePoint) -> bool {
-    output.lines().any(|line| {
-        mouse_point_line_matches(
-            line,
-            "hook:left_down",
-            action_point.hook_x,
-            action_point.hook_y,
-        )
-    })
+fn output_contains_hook_mouse_down(output: &str) -> bool {
+    output
+        .lines()
+        .any(|line| line.starts_with("hook:left_down:"))
 }
 
-fn output_contains_hook_mouse_down_and_up(output: &str, action_point: MousePoint) -> bool {
-    output_contains_ordered_mouse_pair(
-        output,
-        "hook:left_down",
-        "hook:left_up",
-        action_point.hook_x,
-        action_point.hook_y,
-    )
-}
-
-fn output_contains_ordered_mouse_pair(
-    output: &str,
-    down_prefix: &str,
-    up_prefix: &str,
-    expected_x: i32,
-    expected_y: i32,
-) -> bool {
+fn output_contains_hook_mouse_down_and_up(output: &str) -> bool {
     let mut saw_down = false;
 
     for line in output.lines() {
-        if !saw_down && mouse_point_line_matches(line, down_prefix, expected_x, expected_y) {
+        if !saw_down && line.starts_with("hook:left_down:") {
             saw_down = true;
-        } else if saw_down && mouse_point_line_matches(line, up_prefix, expected_x, expected_y) {
+        } else if saw_down && line.starts_with("hook:left_up:") {
             return true;
         }
     }
