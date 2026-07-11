@@ -48,12 +48,18 @@ fn default_schema_version() -> u32 {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum TargetSpec {
     Global,
     Window {
         hwnd: isize,
+        #[serde(alias = "process_id")]
         process_id: u32,
+        #[serde(alias = "exe_name")]
         exe_name: String,
         title: String,
     },
@@ -104,27 +110,36 @@ pub enum TimingMode {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase")]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum InputStep {
     KeyDown {
         id: String,
         enabled: bool,
+        #[serde(alias = "delay_ms")]
         delay_ms: u64,
         vk: u16,
+        #[serde(alias = "scan_code")]
         scan_code: u32,
         label: String,
     },
     KeyUp {
         id: String,
         enabled: bool,
+        #[serde(alias = "delay_ms")]
         delay_ms: u64,
         vk: u16,
+        #[serde(alias = "scan_code")]
         scan_code: u32,
         label: String,
     },
     MouseMove {
         id: String,
         enabled: bool,
+        #[serde(alias = "delay_ms")]
         delay_ms: u64,
         x: i32,
         y: i32,
@@ -132,6 +147,7 @@ pub enum InputStep {
     MouseDown {
         id: String,
         enabled: bool,
+        #[serde(alias = "delay_ms")]
         delay_ms: u64,
         button: MouseButton,
         x: i32,
@@ -140,6 +156,7 @@ pub enum InputStep {
     MouseUp {
         id: String,
         enabled: bool,
+        #[serde(alias = "delay_ms")]
         delay_ms: u64,
         button: MouseButton,
         x: i32,
@@ -148,6 +165,7 @@ pub enum InputStep {
     Wheel {
         id: String,
         enabled: bool,
+        #[serde(alias = "delay_ms")]
         delay_ms: u64,
         delta: i32,
         x: i32,
@@ -156,7 +174,9 @@ pub enum InputStep {
     Wait {
         id: String,
         enabled: bool,
+        #[serde(alias = "delay_ms")]
         delay_ms: u64,
+        #[serde(alias = "duration_ms")]
         duration_ms: u64,
     },
 }

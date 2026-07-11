@@ -23,13 +23,16 @@ The Linear workspace does not currently expose a separate Testing issue status. 
 ## GitHub Flow
 
 - Keep `main` releasable.
+- `main` is not currently protected server-side because this private repository's active GitHub plan does not expose branch protection or repository rulesets. Follow the interim gates in [Protected Main Plan](PROTECTED_MAIN_PLAN.md) until TIE-21 can enforce them in GitHub.
 - Use short-lived branches named from the Linear issue where possible, for example `tien/tie-11-run-manual-windows-acceptance-pass`.
 - Open PRs for review work.
 - PRs should link the Linear issue and include validation results.
 - PRs should include unit/integration/e2e results where relevant.
 - PRs that require adversarial review should link or quote the clean-context review result.
+- Do not mark TIE-21 Done until GitHub is actually enforcing required PRs and the `Bun, TypeScript, Rust` check on `main`.
 
 ## Links
 
 - Linear project: https://linear.app/tienlam/project/auto-macro-clicker-c5cc02d857d6
 - GitHub repository: https://github.com/Tien-Lam/auto-macro-clicker
+- Protected main plan: [PROTECTED_MAIN_PLAN.md](PROTECTED_MAIN_PLAN.md)
