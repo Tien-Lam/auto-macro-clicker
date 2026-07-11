@@ -1,5 +1,6 @@
 use auto_macro_clicker_lib::model::{
-    MacroProfile, PlaybackConfig, TimingMode, UNVERSIONED_LEGACY_SCHEMA_VERSION,
+    InputStep, MacroProfile, MouseButton, PlaybackConfig, TargetSpec, TimingMode,
+    UNVERSIONED_LEGACY_SCHEMA_VERSION,
 };
 
 #[test]
@@ -57,4 +58,193 @@ fn playback_config_round_trips_fixed_timing() {
     assert_eq!(parsed.repeat_count, Some(3));
     assert_eq!(parsed.duration_ms, Some(2_000));
     assert_eq!(parsed.timing_mode, TimingMode::Fixed);
+}
+
+#[test]
+fn window_targets_and_input_steps_use_documented_camel_case_json() {
+    let raw = r#"{
+        "schemaVersion": 1,
+        "id": "window-target-1",
+        "name": "Window target",
+        "target": {
+            "kind": "window",
+            "hwnd": 12345,
+            "processId": 6789,
+            "exeName": "notepad.exe",
+            "title": "Untitled - Notepad"
+        },
+        "trigger": { "kind": "manual" },
+        "playback": {
+            "repeatCount": 1,
+            "durationMs": null,
+            "initialDelayMs": 0,
+            "repeatDelayMs": 250,
+            "timingMode": "fixed",
+            "fixedStepDelayMs": 40
+        },
+        "steps": [
+            {
+                "type": "keyDown",
+                "id": "key-down-1",
+                "enabled": true,
+                "delayMs": 12,
+                "vk": 65,
+                "scanCode": 30,
+                "label": "A"
+            },
+            {
+                "type": "mouseDown",
+                "id": "mouse-down-1",
+                "enabled": true,
+                "delayMs": 34,
+                "button": "left",
+                "x": 100,
+                "y": 200
+            },
+            {
+                "type": "wait",
+                "id": "wait-1",
+                "enabled": true,
+                "delayMs": 56,
+                "durationMs": 789
+            }
+        ],
+        "notes": "",
+        "createdAt": "2026-01-01T00:00:00Z",
+        "updatedAt": "2026-01-01T00:00:00Z"
+    }"#;
+
+    let parsed: MacroProfile = serde_json::from_str(raw).expect("deserialize camelCase macro");
+
+    assert!(matches!(
+        parsed.target,
+        TargetSpec::Window {
+            process_id: 6789,
+            ..
+        }
+    ));
+    assert!(matches!(
+        parsed.steps.first(),
+        Some(InputStep::KeyDown {
+            delay_ms: 12,
+            scan_code: 30,
+            ..
+        })
+    ));
+    assert!(matches!(
+        parsed.steps.get(1),
+        Some(InputStep::MouseDown {
+            button: MouseButton::Left,
+            delay_ms: 34,
+            x: 100,
+            y: 200,
+            ..
+        })
+    ));
+    assert!(matches!(
+        parsed.steps.get(2),
+        Some(InputStep::Wait {
+            delay_ms: 56,
+            duration_ms: 789,
+            ..
+        })
+    ));
+
+    let serialized = serde_json::to_string(&parsed).expect("serialize camelCase macro");
+    assert!(serialized.contains("\"processId\""));
+    assert!(serialized.contains("\"exeName\""));
+    assert!(serialized.contains("\"delayMs\""));
+    assert!(serialized.contains("\"scanCode\""));
+    assert!(serialized.contains("\"durationMs\""));
+    assert!(!serialized.contains("process_id"));
+    assert!(!serialized.contains("scan_code"));
+    assert!(!serialized.contains("delay_ms"));
+}
+
+#[test]
+fn legacy_backend_snake_case_window_targets_and_steps_still_load() {
+    let raw = r#"[
+        {
+            "schemaVersion": 1,
+            "id": "legacy-backend-1",
+            "name": "Legacy backend stored macro",
+            "target": {
+                "kind": "window",
+                "hwnd": 12345,
+                "process_id": 6789,
+                "exe_name": "notepad.exe",
+                "title": "Untitled - Notepad"
+            },
+            "trigger": { "kind": "manual" },
+            "playback": {
+                "repeatCount": 1,
+                "durationMs": null,
+                "initialDelayMs": 0,
+                "repeatDelayMs": 250,
+                "timingMode": "fixed",
+                "fixedStepDelayMs": 40
+            },
+            "steps": [
+                {
+                    "type": "keyDown",
+                    "id": "key-down-1",
+                    "enabled": true,
+                    "delay_ms": 12,
+                    "vk": 65,
+                    "scan_code": 30,
+                    "label": "A"
+                },
+                {
+                    "type": "wait",
+                    "id": "wait-1",
+                    "enabled": true,
+                    "delay_ms": 56,
+                    "duration_ms": 789
+                }
+            ],
+            "notes": "",
+            "createdAt": "2026-01-01T00:00:00Z",
+            "updatedAt": "2026-01-01T00:00:00Z"
+        }
+    ]"#;
+
+    let parsed: Vec<MacroProfile> =
+        serde_json::from_str(raw).expect("deserialize legacy snake_case backend macro file");
+    let macro_profile = parsed.first().expect("one macro");
+
+    assert!(matches!(
+        macro_profile.target,
+        TargetSpec::Window {
+            process_id: 6789,
+            ..
+        }
+    ));
+    assert!(matches!(
+        macro_profile.steps.first(),
+        Some(InputStep::KeyDown {
+            delay_ms: 12,
+            scan_code: 30,
+            ..
+        })
+    ));
+    assert!(matches!(
+        macro_profile.steps.get(1),
+        Some(InputStep::Wait {
+            delay_ms: 56,
+            duration_ms: 789,
+            ..
+        })
+    ));
+
+    let serialized = serde_json::to_string(macro_profile).expect("serialize migrated macro");
+    assert!(serialized.contains("\"processId\""));
+    assert!(serialized.contains("\"exeName\""));
+    assert!(serialized.contains("\"delayMs\""));
+    assert!(serialized.contains("\"scanCode\""));
+    assert!(serialized.contains("\"durationMs\""));
+    assert!(!serialized.contains("process_id"));
+    assert!(!serialized.contains("exe_name"));
+    assert!(!serialized.contains("delay_ms"));
+    assert!(!serialized.contains("scan_code"));
+    assert!(!serialized.contains("duration_ms"));
 }
