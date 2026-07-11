@@ -41,7 +41,7 @@ pub mod native_test {
 
 use model::{
     EmergencyStopHotkeyStatus, EmergencyStopStatus, GamepadInfo, InputStep, MacroProfile,
-    PlaybackStatus, RecordingStatus, TargetWindow, TriggerSpec,
+    PlaybackState, PlaybackStatus, RecordingStatus, TargetWindow, TriggerSpec,
 };
 use platform::Recorder;
 use playback::PlaybackRuntime;
@@ -99,6 +99,10 @@ fn delete_macro(state: State<'_, AppState>, id: String) -> Result<bool, String> 
 
 #[tauri::command]
 fn start_recording(app: AppHandle, state: State<'_, AppState>) -> Result<RecordingStatus, String> {
+    if state.playback.status().state != PlaybackState::Idle {
+        return Err("stop playback before recording".into());
+    }
+
     state.recorder.start(app)?;
     Ok(RecordingStatus { active: true })
 }
@@ -252,8 +256,8 @@ fn spawn_emergency_stop_thread(
 ) {
     thread::spawn(move || {
         while rx.recv().is_ok() {
-            let recording_stopped = recorder.is_active();
             let playback_status = playback.stop(&app);
+            let recording_stopped = recorder.is_active();
 
             if let Err(error) = recorder.discard() {
                 let _ = app.emit("error", error);

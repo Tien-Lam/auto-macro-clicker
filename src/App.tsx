@@ -499,7 +499,7 @@ export default function App() {
               <button
                 className={`record-button ${recording ? "active" : ""}`}
                 onClick={() => toggleRecording().catch(showError)}
-                disabled={!selected && recording}
+                disabled={playback.state !== "idle" || (!selected && recording)}
               >
                 {recording ? <Square size={16} /> : <Circle size={16} />}
                 {recording ? "Stop Rec" : "Record"}

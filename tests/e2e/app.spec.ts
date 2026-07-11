@@ -58,7 +58,9 @@ test("reports normal mock playback state changes", async ({ page }) => {
   await page.getByRole("button", { name: "Run" }).click();
 
   await expect(page.locator(".status-message")).toHaveText("Playback running");
+  await expect(page.getByRole("button", { name: "Record" })).toBeDisabled();
   await expect(page.locator(".status-message")).toHaveText("Playback idle", { timeout: 2_000 });
+  await expect(page.getByRole("button", { name: "Record" })).toBeEnabled();
 });
 
 test("prevents playback while recording is active", async ({ page }) => {
