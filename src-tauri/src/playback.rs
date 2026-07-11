@@ -58,21 +58,24 @@ impl PlaybackRuntime {
             macro_id: Some(profile.id.clone()),
         };
 
-        {
-            let mut inner = self.inner.lock();
-            if matches!(
-                inner.status.state,
-                PlaybackState::Running | PlaybackState::Paused | PlaybackState::Stopping
-            ) {
-                return Err("another macro is already running".into());
-            }
+        let status = self.try_transition_with_emitter(
+            |inner| {
+                if matches!(
+                    inner.status.state,
+                    PlaybackState::Running | PlaybackState::Paused | PlaybackState::Stopping
+                ) {
+                    return Err("another macro is already running".into());
+                }
 
-            inner.status = status.clone();
-            inner.cancel = Some(cancel.clone());
-            inner.paused = Some(paused.clone());
-        }
-
-        let _ = app.emit("playback:state", status.clone());
+                inner.status = status.clone();
+                inner.cancel = Some(cancel.clone());
+                inner.paused = Some(paused.clone());
+                Ok(status.clone())
+            },
+            |status| {
+                let _ = app.emit("playback:state", status);
+            },
+        )?;
 
         let runtime = self.clone();
         thread::spawn(move || {
@@ -87,59 +90,104 @@ impl PlaybackRuntime {
     }
 
     pub fn toggle_pause(&self, app: &AppHandle) -> PlaybackStatus {
-        let status = {
-            let mut inner = self.inner.lock();
-            match inner.status.state {
-                PlaybackState::Running => {
-                    if let Some(paused) = &inner.paused {
-                        paused.store(true, Ordering::SeqCst);
+        self.toggle_pause_with_emitter(|status| {
+            let _ = app.emit("playback:state", status);
+        })
+    }
+
+    fn toggle_pause_with_emitter(&self, emit: impl FnMut(PlaybackStatus)) -> PlaybackStatus {
+        self.transition_with_emitter(
+            |inner| {
+                match inner.status.state {
+                    PlaybackState::Running => {
+                        if let Some(paused) = &inner.paused {
+                            paused.store(true, Ordering::SeqCst);
+                        }
+                        inner.status.state = PlaybackState::Paused;
                     }
-                    inner.status.state = PlaybackState::Paused;
-                }
-                PlaybackState::Paused => {
-                    if let Some(paused) = &inner.paused {
-                        paused.store(false, Ordering::SeqCst);
+                    PlaybackState::Paused => {
+                        if let Some(paused) = &inner.paused {
+                            paused.store(false, Ordering::SeqCst);
+                        }
+                        inner.status.state = PlaybackState::Running;
                     }
-                    inner.status.state = PlaybackState::Running;
+                    _ => {}
                 }
-                _ => {}
-            }
-            inner.status.clone()
-        };
-        let _ = app.emit("playback:state", status.clone());
-        status
+                inner.status.clone()
+            },
+            emit,
+        )
     }
 
     pub fn stop(&self, app: &AppHandle) -> PlaybackStatus {
-        let status = {
-            let mut inner = self.inner.lock();
-            if let Some(cancel) = &inner.cancel {
-                cancel.store(true, Ordering::SeqCst);
-            }
-            if matches!(
-                inner.status.state,
-                PlaybackState::Running | PlaybackState::Paused
-            ) {
-                inner.status.state = PlaybackState::Stopping;
-            }
-            inner.status.clone()
-        };
-        let _ = app.emit("playback:state", status.clone());
-        status
+        self.stop_with_emitter(|status| {
+            let _ = app.emit("playback:state", status);
+        })
+    }
+
+    fn stop_with_emitter(&self, emit: impl FnMut(PlaybackStatus)) -> PlaybackStatus {
+        self.transition_with_emitter(
+            |inner| {
+                if let Some(cancel) = &inner.cancel {
+                    cancel.store(true, Ordering::SeqCst);
+                }
+                if matches!(
+                    inner.status.state,
+                    PlaybackState::Running | PlaybackState::Paused
+                ) {
+                    inner.status.state = PlaybackState::Stopping;
+                }
+                inner.status.clone()
+            },
+            emit,
+        )
     }
 
     fn finish(&self, app: AppHandle) {
-        let status = {
-            let mut inner = self.inner.lock();
-            inner.cancel = None;
-            inner.paused = None;
-            inner.status = PlaybackStatus {
-                state: PlaybackState::Idle,
-                macro_id: None,
-            };
-            inner.status.clone()
-        };
-        let _ = app.emit("playback:state", status);
+        self.finish_with_emitter(|status| {
+            let _ = app.emit("playback:state", status);
+        });
+    }
+
+    fn finish_with_emitter(&self, emit: impl FnMut(PlaybackStatus)) -> PlaybackStatus {
+        self.transition_with_emitter(
+            |inner| {
+                inner.cancel = None;
+                inner.paused = None;
+                inner.status = PlaybackStatus {
+                    state: PlaybackState::Idle,
+                    macro_id: None,
+                };
+                inner.status.clone()
+            },
+            emit,
+        )
+    }
+
+    fn try_transition_with_emitter(
+        &self,
+        update: impl FnOnce(&mut PlaybackInner) -> Result<PlaybackStatus, String>,
+        mut emit: impl FnMut(PlaybackStatus),
+    ) -> Result<PlaybackStatus, String> {
+        // Keep state changes and their UI event emission under the same lock.
+        // Otherwise a racing finish can emit Idle before an older transition
+        // emits, leaving the frontend stuck on stale playback state.
+        let mut inner = self.inner.lock();
+        let status = update(&mut inner)?;
+        emit(status.clone());
+        Ok(status)
+    }
+
+    fn transition_with_emitter(
+        &self,
+        update: impl FnOnce(&mut PlaybackInner) -> PlaybackStatus,
+        mut emit: impl FnMut(PlaybackStatus),
+    ) -> PlaybackStatus {
+        // See try_transition_with_emitter for why emission stays lock-ordered.
+        let mut inner = self.inner.lock();
+        let status = update(&mut inner);
+        emit(status.clone());
+        status
     }
 }
 
@@ -274,6 +322,8 @@ pub(crate) fn repeat_limit(config: &PlaybackConfig) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{mpsc, Barrier};
+
     use crate::model::{new_step_id, InputStep};
 
     use super::*;
@@ -324,5 +374,105 @@ mod tests {
         };
 
         assert_eq!(repeat_limit(&config), 1);
+    }
+
+    #[test]
+    fn stop_event_cannot_be_emitted_after_finish_event() {
+        assert_transition_event_precedes_finish(
+            PlaybackState::Running,
+            PlaybackState::Stopping,
+            |runtime, emit| {
+                runtime.stop_with_emitter(emit);
+            },
+        );
+    }
+
+    #[test]
+    fn pause_event_cannot_be_emitted_after_finish_event() {
+        assert_transition_event_precedes_finish(
+            PlaybackState::Running,
+            PlaybackState::Paused,
+            |runtime, emit| {
+                runtime.toggle_pause_with_emitter(emit);
+            },
+        );
+    }
+
+    #[test]
+    fn resume_event_cannot_be_emitted_after_finish_event() {
+        assert_transition_event_precedes_finish(
+            PlaybackState::Paused,
+            PlaybackState::Running,
+            |runtime, emit| {
+                runtime.toggle_pause_with_emitter(emit);
+            },
+        );
+    }
+
+    fn assert_transition_event_precedes_finish<F>(
+        initial_state: PlaybackState,
+        expected_transition_state: PlaybackState,
+        transition: F,
+    ) where
+        F: FnOnce(PlaybackRuntime, Box<dyn FnMut(PlaybackStatus) + Send>) + Send + 'static,
+    {
+        let runtime = PlaybackRuntime::new();
+        seed_playback(&runtime, initial_state);
+
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let transition_emit_started = Arc::new(Barrier::new(2));
+        let (finish_started_tx, finish_started_rx) = mpsc::channel();
+
+        let transition_runtime = runtime.clone();
+        let transition_events = events.clone();
+        let transition_barrier = transition_emit_started.clone();
+        let transition_thread = thread::spawn(move || {
+            transition(
+                transition_runtime,
+                Box::new(move |status| {
+                    transition_barrier.wait();
+                    finish_started_rx
+                        .recv_timeout(Duration::from_secs(1))
+                        .expect("finish thread should start while transition is emitting");
+                    thread::sleep(Duration::from_millis(50));
+                    transition_events.lock().push(status.state);
+                }),
+            );
+        });
+
+        transition_emit_started.wait();
+
+        let finish_runtime = runtime.clone();
+        let finish_events = events.clone();
+        let finish_thread = thread::spawn(move || {
+            finish_started_tx
+                .send(())
+                .expect("transition thread should still be waiting");
+            finish_runtime.finish_with_emitter(|status| {
+                finish_events.lock().push(status.state);
+            });
+        });
+
+        transition_thread
+            .join()
+            .expect("transition thread should not panic");
+        finish_thread
+            .join()
+            .expect("finish thread should not panic");
+
+        assert_eq!(
+            *events.lock(),
+            vec![expected_transition_state, PlaybackState::Idle]
+        );
+    }
+
+    fn seed_playback(runtime: &PlaybackRuntime, state: PlaybackState) {
+        let mut inner = runtime.inner.lock();
+        inner.status = PlaybackStatus {
+            state,
+            macro_id: Some("macro-1".into()),
+        };
+        inner.cancel = Some(Arc::new(AtomicBool::new(false)));
+        inner.paused = Some(Arc::new(AtomicBool::new(false)));
     }
 }

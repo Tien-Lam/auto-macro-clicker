@@ -103,6 +103,43 @@ test("switches trigger modes and persists gamepad payload shape", async ({ page 
   await expect(page.locator(".macro-item.selected .macro-meta")).toContainText("Manual");
 });
 
+test("keeps playback idle when stop response is stale", async ({ page }) => {
+  await page.goto("/");
+
+  await page.getByRole("button", { name: "Run" }).click();
+  await expect(page.locator(".status-bar")).toContainText("Playback: running");
+
+  await page.getByTitle("Stop playback").click();
+
+  await expect(page.locator(".status-bar")).toContainText("Playback: idle");
+  await expect(page.getByRole("button", { name: "Run" })).toBeEnabled();
+});
+
+test("keeps playback idle when startup status snapshot is stale", async ({ page }) => {
+  await page.goto("/?mockStalePlaybackHydration=1");
+
+  await expect(page.getByRole("heading", { name: "Demo text click" })).toBeVisible();
+  await expect(page.locator(".status-message")).toHaveText("Playback idle");
+  await expect(page.locator(".status-bar")).toContainText("Playback: idle");
+  await expect(page.getByRole("button", { name: "Run" })).toBeEnabled();
+});
+
+test("ignores stale mock auto-idle from an older run", async ({ page }) => {
+  await page.goto("/");
+
+  await page.getByRole("button", { name: "Run" }).click();
+  await expect(page.locator(".status-bar")).toContainText("Playback: running");
+
+  await page.getByTitle("Stop playback").click();
+  await expect(page.locator(".status-bar")).toContainText("Playback: idle");
+
+  await page.getByRole("button", { name: "Run" }).click();
+  await expect(page.locator(".status-bar")).toContainText("Playback: running");
+
+  await page.waitForTimeout(650);
+  await expect(page.locator(".status-bar")).toContainText("Playback: running");
+});
+
 test("reports invalid imported macro JSON", async ({ page }) => {
   await page.goto("/");
 

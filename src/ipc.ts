@@ -68,6 +68,9 @@ let mockMacros: MacroProfile[] = [
 ];
 let mockRecording = false;
 let mockPlayback: PlaybackStatus = { state: "idle", macroId: null };
+let mockPlaybackRunId = 0;
+let mockPlaybackIdleTimer: number | null = null;
+const mockListeners = new Map<string, Set<EventCallback<unknown>>>();
 
 export async function invoke<T>(command: string, args?: CommandArgs): Promise<T> {
   if (isTauri) {
@@ -83,8 +86,15 @@ export async function listen<T>(
   if (isTauri) {
     return tauriListen(event, callback);
   }
-  console.debug(`[mock event listener] ${event}`);
-  return () => undefined;
+  const callbacks = mockListeners.get(event) ?? new Set<EventCallback<unknown>>();
+  callbacks.add(callback as EventCallback<unknown>);
+  mockListeners.set(event, callbacks);
+  return () => {
+    callbacks.delete(callback as EventCallback<unknown>);
+    if (callbacks.size === 0) {
+      mockListeners.delete(event);
+    }
+  };
 }
 
 async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
@@ -122,21 +132,49 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
     case "recording_status":
       return { active: mockRecording } as RecordingStatus as T;
     case "play_macro":
+      clearMockPlaybackIdleTimer();
+      mockPlaybackRunId += 1;
+      {
+        const runId = mockPlaybackRunId;
+        mockPlaybackIdleTimer = window.setTimeout(() => {
+          if (runId !== mockPlaybackRunId) return;
+          mockPlayback = { state: "idle", macroId: null };
+          emitMock("playback:state", mockPlayback);
+          mockPlaybackIdleTimer = null;
+        }, 900);
+      }
       mockPlayback = { state: "running", macroId: args?.id as string };
-      window.setTimeout(() => {
-        mockPlayback = { state: "idle", macroId: null };
-      }, 900);
+      emitMock("playback:state", mockPlayback);
       return mockPlayback as T;
     case "pause_macro":
       mockPlayback = {
         ...mockPlayback,
         state: mockPlayback.state === "paused" ? "running" : "paused",
       };
+      emitMock("playback:state", mockPlayback);
       return mockPlayback as T;
     case "stop_macro":
-      mockPlayback = { state: "idle", macroId: null };
-      return mockPlayback as T;
+      {
+        clearMockPlaybackIdleTimer();
+        mockPlaybackRunId += 1;
+        const staleStoppingResponse: PlaybackStatus = {
+          state: "stopping",
+          macroId: mockPlayback.macroId,
+        };
+        mockPlayback = { state: "idle", macroId: null };
+        emitMock("playback:state", mockPlayback);
+        return staleStoppingResponse as T;
+      }
     case "playback_status":
+      if (mockStalePlaybackHydrationEnabled()) {
+        const staleStoppingResponse: PlaybackStatus = {
+          state: "stopping",
+          macroId: mockMacros[0]?.id ?? "macro-1",
+        };
+        mockPlayback = { state: "idle", macroId: null };
+        emitMock("playback:state", mockPlayback);
+        return staleStoppingResponse as T;
+      }
       return mockPlayback as T;
     case "list_targets":
     case "refresh_targets":
@@ -175,6 +213,27 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       ] as GamepadInfo[] as T;
     default:
       throw new Error(`Unknown command: ${command}`);
+  }
+}
+
+function emitMock<T>(event: string, payload: T) {
+  for (const callback of mockListeners.get(event) ?? []) {
+    callback({
+      event,
+      id: Date.now(),
+      payload,
+    });
+  }
+}
+
+function mockStalePlaybackHydrationEnabled(): boolean {
+  return new URLSearchParams(window.location.search).has("mockStalePlaybackHydration");
+}
+
+function clearMockPlaybackIdleTimer() {
+  if (mockPlaybackIdleTimer !== null) {
+    window.clearTimeout(mockPlaybackIdleTimer);
+    mockPlaybackIdleTimer = null;
   }
 }
 

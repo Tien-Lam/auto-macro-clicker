@@ -70,6 +70,7 @@ export default function App() {
   });
   const [status, setStatus] = useState("Ready");
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const playbackEventVersion = useRef(0);
 
   const selected = useMemo(
     () => macros.find((item) => item.id === selectedId) ?? macros[0] ?? null,
@@ -121,6 +122,7 @@ export default function App() {
   }, []);
 
   const load = useCallback(async () => {
+    const playbackVersionBeforeLoad = playbackEventVersion.current;
     const [loadedMacros, loadedTargets, loadedGamepads, loadedPlayback] =
       await Promise.all([
         invoke<MacroProfile[]>("list_macros"),
@@ -132,40 +134,54 @@ export default function App() {
     setSelectedId((current) => current ?? loadedMacros[0]?.id ?? null);
     setTargets(loadedTargets);
     setGamepads(loadedGamepads);
-    setPlayback(loadedPlayback);
+    if (playbackEventVersion.current === playbackVersionBeforeLoad) {
+      setPlayback(loadedPlayback);
+    }
   }, []);
 
   useEffect(() => {
-    load().catch((error) => setStatus(String(error)));
-  }, [load]);
-
-  useEffect(() => {
+    let disposed = false;
     const unlisteners: Array<() => void> = [];
-    listen<InputStep>("recording:event", (event) => {
-      setRecordedPreview((items) => [...items, event.payload]);
-    }).then((unlisten) => unlisteners.push(unlisten));
-    listen<PlaybackStatus>("playback:state", (event) => {
-      setPlayback(event.payload);
-      setStatus(`Playback ${event.payload.state}`);
-    }).then((unlisten) => unlisteners.push(unlisten));
-    listen<TriggerFired>("trigger:fired", async (event) => {
-      setStatus(`Trigger fired from ${event.payload.source}`);
-      try {
-        const next = await invoke<PlaybackStatus>("play_macro", {
-          id: event.payload.macroId,
-        });
-        setPlayback(next);
-      } catch (error) {
-        setStatus(String(error));
-      }
-    }).then((unlisten) => unlisteners.push(unlisten));
-    listen<string>("error", (event) => setStatus(event.payload)).then((unlisten) =>
-      unlisteners.push(unlisten),
-    );
+
+    Promise.all([
+      listen<InputStep>("recording:event", (event) => {
+        setRecordedPreview((items) => [...items, event.payload]);
+      }),
+      listen<PlaybackStatus>("playback:state", (event) => {
+        playbackEventVersion.current += 1;
+        setPlayback(event.payload);
+        setStatus(`Playback ${event.payload.state}`);
+      }),
+      listen<TriggerFired>("trigger:fired", async (event) => {
+        setStatus(`Trigger fired from ${event.payload.source}`);
+        try {
+          await invoke<PlaybackStatus>("play_macro", {
+            id: event.payload.macroId,
+          });
+        } catch (error) {
+          setStatus(String(error));
+        }
+      }),
+      listen<string>("error", (event) => setStatus(event.payload)),
+    ])
+      .then((nextUnlisteners) => {
+        if (disposed) {
+          for (const unlisten of nextUnlisteners) unlisten();
+          return;
+        }
+
+        unlisteners.push(...nextUnlisteners);
+        load().catch((error) => setStatus(String(error)));
+      })
+      .catch((error) => {
+        if (!disposed) setStatus(String(error));
+      });
+
     return () => {
+      disposed = true;
       for (const unlisten of unlisteners) unlisten();
     };
-  }, []);
+  }, [load]);
 
   const persistMacro = useCallback(
     async (macro: MacroProfile) => {
@@ -227,19 +243,15 @@ export default function App() {
   const playSelected = async () => {
     if (!selected) return;
     const saved = await persistMacro(selected);
-    const next = await invoke<PlaybackStatus>("play_macro", { id: saved.id });
-    setPlayback(next);
-    setStatus("Playback running");
+    await invoke<PlaybackStatus>("play_macro", { id: saved.id });
   };
 
   const pausePlayback = async () => {
-    const next = await invoke<PlaybackStatus>("pause_macro");
-    setPlayback(next);
+    await invoke<PlaybackStatus>("pause_macro");
   };
 
   const stopPlayback = async () => {
-    const next = await invoke<PlaybackStatus>("stop_macro");
-    setPlayback(next);
+    await invoke<PlaybackStatus>("stop_macro");
   };
 
   const updatePlayback = (patch: Partial<PlaybackConfig>) => {
