@@ -6,3 +6,5 @@ src-tauri/gen/
 *.tmp
 test-results/
 playwright-report/
+!src-tauri/icons/
+!src-tauri/icons/**
