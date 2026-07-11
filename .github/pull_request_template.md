@@ -12,6 +12,7 @@
 - [ ] `cargo test --manifest-path src-tauri/Cargo.toml`
 - [ ] Native input acceptance, when the change touches recording, playback, targets, hotkeys, gamepads, or stop behavior
 - [ ] Clean-context adversarial review, when the change is broad, native-input, security-sensitive, or release-candidate work
+- [ ] Runtime-state race coverage, when the change touches playback, recording, triggers, emergency stop, or startup hydration
 
 ## Linear
 

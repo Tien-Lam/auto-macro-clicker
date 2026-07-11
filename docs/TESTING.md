@@ -17,6 +17,7 @@ Expected scope:
 - Rust model serialization, persistence helpers, playback timing, repeat and cancellation scheduling.
 - On Windows, recording hook conversion for keyboard and mouse events, including suppression of injected playback output.
 - TypeScript formatting, validation, and UI helper functions.
+- Runtime-state policy checks that prevent command-response snapshots from overwriting newer ordered events.
 
 ## Integration Tests
 
@@ -70,10 +71,17 @@ Current scope:
 
 - Playwright tests under `tests/e2e/`.
 - Browser mock IPC flows for initial load, macro creation, timeline wait-step editing, target selection, and hotkey binding.
+- Regression coverage for stale playback command responses, stale startup snapshots, old-run timer events, and emergency-stop races against pending recording commands.
 
 Planned expansion:
 
 - Broader CRUD coverage, import/export, gamepad trigger settings, playback validation states, and error handling.
+
+## Runtime State Races
+
+Playback state is event-authoritative in the frontend. `play_macro`, `pause_macro`, and `stop_macro` command results are treated as completion snapshots and must not directly call `setPlayback`; the `playback:state` event listener owns that UI state. Startup snapshots from `playback_status` may hydrate playback state only if no playback event arrived while loading.
+
+Recording state has a command-version guard so emergency stop events and newer recording commands cannot be overwritten by late `start_recording`, `stop_recording`, or `discard_recording` completions.
 
 ## Native Input Acceptance
 

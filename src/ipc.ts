@@ -74,6 +74,8 @@ let mockMacros: MacroProfile[] = [
 ];
 let mockRecording = false;
 let mockPlayback: PlaybackStatus = { state: "idle", macroId: null };
+let mockPlaybackRunId = 0;
+let mockPlaybackIdleTimer: number | null = null;
 const mockListeners = new Map<string, Set<EventCallback<unknown>>>();
 
 export async function invoke<T>(command: string, args?: CommandArgs): Promise<T> {
@@ -90,16 +92,32 @@ export async function listen<T>(
   if (isTauri) {
     return tauriListen(event, callback);
   }
-  console.debug(`[mock event listener] ${event}`);
-  const listeners = mockListeners.get(event) ?? new Set<EventCallback<unknown>>();
-  listeners.add(callback as EventCallback<unknown>);
-  mockListeners.set(event, listeners);
+  const callbacks = mockListeners.get(event) ?? new Set<EventCallback<unknown>>();
+  callbacks.add(callback as EventCallback<unknown>);
+  mockListeners.set(event, callbacks);
   return () => {
-    listeners.delete(callback as EventCallback<unknown>);
+    callbacks.delete(callback as EventCallback<unknown>);
+    if (callbacks.size === 0) {
+      mockListeners.delete(event);
+    }
   };
 }
 
 async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
+  const emergencyStopDuringStartRecording =
+    command === "start_recording" && mockEmergencyStopDuringStartRecordingEnabled();
+
+  if (emergencyStopDuringStartRecording) {
+    window.setTimeout(() => {
+      mockRecording = false;
+      emitMock("emergency-stop:fired", {
+        hotkey: emergencyStopHotkey,
+        recordingStopped: true,
+        playback: mockPlayback,
+      });
+    }, 40);
+  }
+
   await new Promise((resolve) => window.setTimeout(resolve, 120));
 
   switch (command) {
@@ -124,7 +142,9 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       return (mockMacros.length !== before) as T;
     }
     case "start_recording":
-      mockRecording = true;
+      if (!emergencyStopDuringStartRecording) {
+        mockRecording = true;
+      }
       return { active: true } as RecordingStatus as T;
     case "stop_recording":
       mockRecording = false;
@@ -134,36 +154,64 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       return { active: false } as RecordingStatus as T;
     case "recording_status":
       return { active: mockRecording } as RecordingStatus as T;
-    case "play_macro":
+    case "play_macro": {
+      clearMockPlaybackIdleTimer();
+      mockPlaybackRunId += 1;
+      const runId = mockPlaybackRunId;
+      mockPlayback = { state: "running", macroId: args?.id as string };
+      emitMock("playback:state", mockPlayback);
+
       if (mockShouldFailPlayback(args?.id as string)) {
-        mockPlayback = { state: "running", macroId: args?.id as string };
         emitMock(
           "error",
           "Target focus failed for Elevated Admin Tool (admin-tool.exe): Windows did not allow focus transfer. Windows may block focus changes for elevated, secure-desktop, or inactive apps. Bring the target to the foreground manually, run Auto Macro Clicker at the same privilege level as the target, or use Global target.",
         );
-        window.setTimeout(() => {
+        mockPlaybackIdleTimer = window.setTimeout(() => {
+          if (runId !== mockPlaybackRunId) return;
           mockPlayback = { state: "idle", macroId: null };
           emitMock("playback:state", mockPlayback);
+          mockPlaybackIdleTimer = null;
         }, 80);
         return mockPlayback as T;
       }
-      mockPlayback = { state: "running", macroId: args?.id as string };
-      emitMock("playback:state", mockPlayback);
-      window.setTimeout(() => {
+
+      mockPlaybackIdleTimer = window.setTimeout(() => {
+        if (runId !== mockPlaybackRunId) return;
         mockPlayback = { state: "idle", macroId: null };
         emitMock("playback:state", mockPlayback);
+        mockPlaybackIdleTimer = null;
       }, 900);
       return mockPlayback as T;
+    }
     case "pause_macro":
       mockPlayback = {
         ...mockPlayback,
         state: mockPlayback.state === "paused" ? "running" : "paused",
       };
+      emitMock("playback:state", mockPlayback);
       return mockPlayback as T;
     case "stop_macro":
-      mockPlayback = { state: "idle", macroId: null };
-      return mockPlayback as T;
+      {
+        clearMockPlaybackIdleTimer();
+        mockPlaybackRunId += 1;
+        const staleStoppingResponse: PlaybackStatus = {
+          state: "stopping",
+          macroId: mockPlayback.macroId,
+        };
+        mockPlayback = { state: "idle", macroId: null };
+        emitMock("playback:state", mockPlayback);
+        return staleStoppingResponse as T;
+      }
     case "playback_status":
+      if (mockStalePlaybackHydrationEnabled()) {
+        const staleStoppingResponse: PlaybackStatus = {
+          state: "stopping",
+          macroId: mockMacros[0]?.id ?? "macro-1",
+        };
+        mockPlayback = { state: "idle", macroId: null };
+        emitMock("playback:state", mockPlayback);
+        return staleStoppingResponse as T;
+      }
       return mockPlayback as T;
     case "emergency_stop_hotkey":
       return emergencyStopHotkeyStatus as T;
@@ -219,10 +267,28 @@ function mockShouldFailPlayback(id: string): boolean {
   return macro?.target.kind === "window" && macro.target.hwnd === 9001;
 }
 
-function emitMock<T>(event: string, payload: T): void {
-  const envelope = { event, id: Date.now(), payload };
+function emitMock<T>(event: string, payload: T) {
   for (const callback of mockListeners.get(event) ?? []) {
-    callback(envelope);
+    callback({
+      event,
+      id: Date.now(),
+      payload,
+    });
+  }
+}
+
+function mockStalePlaybackHydrationEnabled(): boolean {
+  return new URLSearchParams(window.location.search).has("mockStalePlaybackHydration");
+}
+
+function mockEmergencyStopDuringStartRecordingEnabled(): boolean {
+  return new URLSearchParams(window.location.search).has("mockEmergencyStopDuringStartRecording");
+}
+
+function clearMockPlaybackIdleTimer() {
+  if (mockPlaybackIdleTimer !== null) {
+    window.clearTimeout(mockPlaybackIdleTimer);
+    mockPlaybackIdleTimer = null;
   }
 }
 

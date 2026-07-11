@@ -81,6 +81,8 @@ export default function App() {
   const [statusKind, setStatusKind] = useState<StatusKind>("info");
   const statusKindRef = useRef<StatusKind>("info");
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const playbackEventVersion = useRef(0);
+  const recordingMutationVersion = useRef(0);
 
   const showStatus = useCallback((message: string) => {
     statusKindRef.current = "info";
@@ -144,70 +146,91 @@ export default function App() {
   }, []);
 
   const load = useCallback(async () => {
-    const [loadedMacros, loadedTargets, loadedGamepads, loadedPlayback, loadedEmergencyHotkey] =
-      await Promise.all([
-        invoke<MacroProfile[]>("list_macros"),
-        invoke<TargetWindow[]>("list_targets"),
-        invoke<GamepadInfo[]>("list_gamepads"),
-        invoke<PlaybackStatus>("playback_status"),
-        invoke<EmergencyStopHotkeyStatus>("emergency_stop_hotkey"),
-      ]);
+    const playbackVersionBeforeLoad = playbackEventVersion.current;
+    const [
+      loadedMacros,
+      loadedTargets,
+      loadedGamepads,
+      loadedPlayback,
+      loadedEmergencyHotkey,
+    ] = await Promise.all([
+      invoke<MacroProfile[]>("list_macros"),
+      invoke<TargetWindow[]>("list_targets"),
+      invoke<GamepadInfo[]>("list_gamepads"),
+      invoke<PlaybackStatus>("playback_status"),
+      invoke<EmergencyStopHotkeyStatus>("emergency_stop_hotkey"),
+    ]);
     setMacros(loadedMacros);
     setSelectedId((current) => current ?? loadedMacros[0]?.id ?? null);
     setTargets(loadedTargets);
     setGamepads(loadedGamepads);
-    setPlayback(loadedPlayback);
+    if (playbackEventVersion.current === playbackVersionBeforeLoad) {
+      setPlayback(loadedPlayback);
+    }
     setEmergencyHotkey(loadedEmergencyHotkey);
   }, []);
 
   useEffect(() => {
-    load().catch(showError);
-  }, [load, showError]);
-
-  useEffect(() => {
+    let disposed = false;
     const unlisteners: Array<() => void> = [];
-    listen<InputStep>("recording:event", (event) => {
-      setRecordedPreview((items) => [...items, event.payload]);
-    }).then((unlisten) => unlisteners.push(unlisten));
-    listen<PlaybackStatus>("playback:state", (event) => {
-      setPlayback(event.payload);
-      if (event.payload.state !== "idle" || statusKindRef.current !== "error") {
-        showStatus(`Playback ${event.payload.state}`);
-      }
-    }).then((unlisten) => unlisteners.push(unlisten));
-    listen<TriggerFired>("trigger:fired", async (event) => {
-      showStatus(`Trigger fired from ${event.payload.source}`);
-      try {
-        const next = await invoke<PlaybackStatus>("play_macro", {
-          id: event.payload.macroId,
-        });
-        setPlayback(next);
-      } catch (error) {
-        showError(error);
-      }
-    }).then((unlisten) => unlisteners.push(unlisten));
-    listen<EmergencyStopStatus>("emergency-stop:fired", (event) => {
-      setRecording(false);
-      setRecordedPreview([]);
-      showStatus(
-        event.payload.recordingStopped
-          ? `Emergency stop: recording discarded (${event.payload.hotkey})`
-          : `Emergency stop (${event.payload.hotkey})`,
-      );
-    }).then((unlisten) => unlisteners.push(unlisten));
-    listen<EmergencyStopHotkeyStatus>("emergency-stop:status", (event) => {
-      setEmergencyHotkey(event.payload);
-      if (!event.payload.registered) {
-        showError(`Emergency stop unavailable: ${event.payload.error ?? event.payload.hotkey}`);
-      }
-    }).then((unlisten) => unlisteners.push(unlisten));
-    listen<string>("error", (event) => showError(event.payload)).then((unlisten) =>
-      unlisteners.push(unlisten),
-    );
+
+    Promise.all([
+      listen<InputStep>("recording:event", (event) => {
+        setRecordedPreview((items) => [...items, event.payload]);
+      }),
+      listen<PlaybackStatus>("playback:state", (event) => {
+        playbackEventVersion.current += 1;
+        setPlayback(event.payload);
+        if (event.payload.state !== "idle" || statusKindRef.current !== "error") {
+          showStatus(`Playback ${event.payload.state}`);
+        }
+      }),
+      listen<TriggerFired>("trigger:fired", async (event) => {
+        showStatus(`Trigger fired from ${event.payload.source}`);
+        try {
+          await invoke<PlaybackStatus>("play_macro", {
+            id: event.payload.macroId,
+          });
+        } catch (error) {
+          showError(error);
+        }
+      }),
+      listen<EmergencyStopStatus>("emergency-stop:fired", (event) => {
+        recordingMutationVersion.current += 1;
+        setRecording(false);
+        setRecordedPreview([]);
+        showStatus(
+          event.payload.recordingStopped
+            ? `Emergency stop: recording discarded (${event.payload.hotkey})`
+            : `Emergency stop (${event.payload.hotkey})`,
+        );
+      }),
+      listen<EmergencyStopHotkeyStatus>("emergency-stop:status", (event) => {
+        setEmergencyHotkey(event.payload);
+        if (!event.payload.registered) {
+          showError(`Emergency stop unavailable: ${event.payload.error ?? event.payload.hotkey}`);
+        }
+      }),
+      listen<string>("error", (event) => showError(event.payload)),
+    ])
+      .then((nextUnlisteners) => {
+        if (disposed) {
+          for (const unlisten of nextUnlisteners) unlisten();
+          return;
+        }
+
+        unlisteners.push(...nextUnlisteners);
+        load().catch(showError);
+      })
+      .catch((error) => {
+        if (!disposed) showError(error);
+      });
+
     return () => {
+      disposed = true;
       for (const unlisten of unlisteners) unlisten();
     };
-  }, [showError, showStatus]);
+  }, [load, showError, showStatus]);
 
   const persistMacro = useCallback(
     async (macro: MacroProfile) => {
@@ -245,13 +268,17 @@ export default function App() {
 
     if (!recording) {
       setRecordedPreview([]);
+      const mutation = ++recordingMutationVersion.current;
       await invoke("start_recording");
+      if (recordingMutationVersion.current !== mutation) return;
       setRecording(true);
       showStatus("Recording");
       return;
     }
 
+    const mutation = ++recordingMutationVersion.current;
     const steps = await invoke<InputStep[]>("stop_recording");
+    if (recordingMutationVersion.current !== mutation) return;
     setRecording(false);
     setRecordedPreview([]);
     const next = { ...selected, steps, updatedAt: new Date().toISOString() };
@@ -260,7 +287,9 @@ export default function App() {
   };
 
   const discardRecording = async () => {
+    const mutation = ++recordingMutationVersion.current;
     await invoke("discard_recording");
+    if (recordingMutationVersion.current !== mutation) return;
     setRecording(false);
     setRecordedPreview([]);
     showStatus("Recording discarded");
@@ -269,18 +298,15 @@ export default function App() {
   const playSelected = async () => {
     if (!selected) return;
     const saved = await persistMacro(selected);
-    const next = await invoke<PlaybackStatus>("play_macro", { id: saved.id });
-    setPlayback(next);
+    await invoke<PlaybackStatus>("play_macro", { id: saved.id });
   };
 
   const pausePlayback = async () => {
-    const next = await invoke<PlaybackStatus>("pause_macro");
-    setPlayback(next);
+    await invoke<PlaybackStatus>("pause_macro");
   };
 
   const stopPlayback = async () => {
-    const next = await invoke<PlaybackStatus>("stop_macro");
-    setPlayback(next);
+    await invoke<PlaybackStatus>("stop_macro");
   };
 
   const updatePlayback = (patch: Partial<PlaybackConfig>) => {
