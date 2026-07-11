@@ -15,6 +15,7 @@ bun run test:unit
 Expected scope:
 
 - Rust model serialization, persistence helpers, playback timing, repeat and cancellation scheduling.
+- On Windows, recording hook conversion for keyboard and mouse events, including suppression of injected playback output.
 - TypeScript formatting, validation, and UI helper functions.
 
 ## Integration Tests
@@ -41,12 +42,14 @@ cargo test --manifest-path src-tauri/Cargo.toml --features native-test-harness -
 Remove-Item Env:\AMC_NATIVE_INTEGRATION
 ```
 
-The native harness opens a disposable Win32 target window, focuses it, checks that it is still foreground before each input step, and injects keyboard input into it. Run it only on an interactive Windows desktop when you can tolerate brief focus changes. The tests are ignored by default and require the `native-test-harness` Cargo feature plus `AMC_NATIVE_INTEGRATION=1` so normal unit, integration, E2E, and CI runs do not take over user input.
+The native harness opens a disposable Win32 target window, focuses it, checks that it is still foreground before each input step, and injects keyboard/mouse input into it. Run it only on an interactive Windows desktop when you can tolerate brief focus changes. The tests are ignored by default and require the `native-test-harness` Cargo feature plus `AMC_NATIVE_INTEGRATION=1` so normal unit, integration, E2E, and CI runs do not take over user input.
 
 Current native harness scope:
 
 - Verifies replay by sending keyboard input to a known disposable target window and reading captured target-window key messages plus low-level injected key hook output.
+- Verifies replay by sending mouse move, left-click, and wheel input to a known disposable target window and reading captured target-window mouse messages plus low-level injected mouse hook output.
 - Verifies cancellation by stopping a long-running macro before the next input step can be injected or delivered.
+- Verifies foreground-loss protection by stealing focus with another controlled window during a wait step and proving the next input step is refused before injection.
 
 Planned expansion:
 
