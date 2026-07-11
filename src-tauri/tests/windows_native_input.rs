@@ -4,6 +4,7 @@ use std::{
     env,
     fs::{self, OpenOptions},
     io::Write,
+    mem::size_of,
     path::{Path, PathBuf},
     process::{Child, Command},
     ptr::{null, null_mut},
@@ -23,15 +24,21 @@ use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::Gdi::ClientToScreen,
     System::LibraryLoader::GetModuleHandleW,
-    UI::HiDpi::LogicalToPhysicalPointForPerMonitorDPI,
-    UI::WindowsAndMessaging::{
-        CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-        GetClientRect, GetForegroundWindow, GetMessageW, PostMessageW, PostQuitMessage,
-        RegisterClassW, SetForegroundWindow, SetWindowsHookExW, ShowWindow, TranslateMessage,
-        UnhookWindowsHookEx, CW_USEDEFAULT, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
-        LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, SW_SHOW, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_CHAR,
-        WM_CLOSE, WM_DESTROY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-        WM_MOUSEWHEEL, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    UI::{
+        HiDpi::LogicalToPhysicalPointForPerMonitorDPI,
+        Input::KeyboardAndMouse::{
+            SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
+            MOUSEEVENTF_LEFTUP, MOUSEINPUT,
+        },
+        WindowsAndMessaging::{
+            CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+            GetClientRect, GetForegroundWindow, GetMessageW, PostMessageW, PostQuitMessage,
+            RegisterClassW, SetForegroundWindow, SetWindowsHookExW, ShowWindow, TranslateMessage,
+            UnhookWindowsHookEx, CW_USEDEFAULT, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
+            LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, SW_SHOW, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_CHAR,
+            WM_CLOSE, WM_DESTROY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+            WM_MOUSEWHEEL, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        },
     },
 };
 
@@ -179,6 +186,133 @@ fn native_harness_cancels_long_running_macro_before_next_input() {
     assert!(
         !output_contains_any_a_input(&output),
         "cancelled playback should not inject or deliver the key after the wait step, got: {output:?}"
+    );
+}
+
+#[test]
+#[ignore = "requires an interactive Windows desktop and AMC_NATIVE_INTEGRATION=1"]
+fn native_harness_releases_held_key_after_cancellation() {
+    let _guard = native_test_lock();
+    require_native_integration();
+
+    let target = HarnessTarget::spawn();
+    let profile = target.profile(
+        "Native held key cancellation",
+        vec![
+            key_down_a(),
+            InputStep::Wait {
+                id: new_step_id(),
+                enabled: true,
+                delay_ms: 0,
+                duration_ms: 1_500,
+            },
+            key_up_a(),
+        ],
+    );
+    let cancel = Arc::new(AtomicBool::new(false));
+    let paused = Arc::new(AtomicBool::new(false));
+    let playback_cancel = cancel.clone();
+    let playback_paused = paused.clone();
+    let target_hwnd = target.hwnd;
+
+    let join = thread::spawn(move || {
+        run_profile_against_target(profile, target_hwnd, playback_cancel, playback_paused)
+    });
+    let mut cleanup = NativeHeldInputCleanup::key(0x41);
+
+    assert!(
+        wait_for_output(&target.output_path, Duration::from_secs(2), |output| {
+            output_contains_key_down(output, 65)
+        }),
+        "expected the disposable target to observe A key down before cancellation"
+    );
+    cancel.store(true, Ordering::SeqCst);
+
+    join.join()
+        .expect("native playback thread should not panic")
+        .expect("native playback should release the held key after cancellation");
+
+    let matched = wait_for_output(&target.output_path, Duration::from_secs(2), |output| {
+        output_contains_key_down_and_up(output, 65)
+    });
+    if matched {
+        cleanup.disarm();
+    }
+    let output = read_output(&target.output_path);
+    assert!(
+        matched,
+        "expected cancellation cleanup to release the held A key, got: {output:?}"
+    );
+}
+
+#[test]
+#[ignore = "requires an interactive Windows desktop and AMC_NATIVE_INTEGRATION=1"]
+fn native_harness_releases_held_mouse_button_after_cancellation() {
+    let _guard = native_test_lock();
+    require_native_integration();
+
+    let target = HarnessTarget::spawn();
+    let action_point = target.client_point(2, 2);
+    let profile = target.profile(
+        "Native held mouse cancellation",
+        vec![
+            InputStep::MouseDown {
+                id: new_step_id(),
+                enabled: true,
+                delay_ms: 0,
+                button: MouseButton::Left,
+                x: action_point.screen_x,
+                y: action_point.screen_y,
+            },
+            InputStep::Wait {
+                id: new_step_id(),
+                enabled: true,
+                delay_ms: 0,
+                duration_ms: 1_500,
+            },
+            InputStep::MouseUp {
+                id: new_step_id(),
+                enabled: true,
+                delay_ms: 0,
+                button: MouseButton::Left,
+                x: action_point.screen_x,
+                y: action_point.screen_y,
+            },
+        ],
+    );
+    let cancel = Arc::new(AtomicBool::new(false));
+    let paused = Arc::new(AtomicBool::new(false));
+    let playback_cancel = cancel.clone();
+    let playback_paused = paused.clone();
+    let target_hwnd = target.hwnd;
+
+    let join = thread::spawn(move || {
+        run_profile_against_target(profile, target_hwnd, playback_cancel, playback_paused)
+    });
+    let mut cleanup = NativeHeldInputCleanup::left_mouse_button();
+
+    assert!(
+        wait_for_output(&target.output_path, Duration::from_secs(2), |output| {
+            output_contains_mouse_down(output, action_point)
+        }),
+        "expected the disposable target to observe left mouse down before cancellation"
+    );
+    cancel.store(true, Ordering::SeqCst);
+
+    join.join()
+        .expect("native playback thread should not panic")
+        .expect("native playback should release the held mouse button after cancellation");
+
+    let matched = wait_for_output(&target.output_path, Duration::from_secs(2), |output| {
+        output_contains_mouse_down_and_up(output, action_point)
+    });
+    if matched {
+        cleanup.disarm();
+    }
+    let output = read_output(&target.output_path);
+    assert!(
+        matched,
+        "expected cancellation cleanup to release the held left mouse button, got: {output:?}"
     );
 }
 
@@ -419,6 +553,82 @@ struct ReadyInfo {
     title: String,
 }
 
+enum NativeHeldInputRelease {
+    Key { vk: u16 },
+    LeftMouseButton,
+}
+
+struct NativeHeldInputCleanup {
+    release: Option<NativeHeldInputRelease>,
+}
+
+impl NativeHeldInputCleanup {
+    fn key(vk: u16) -> Self {
+        Self {
+            release: Some(NativeHeldInputRelease::Key { vk }),
+        }
+    }
+
+    fn left_mouse_button() -> Self {
+        Self {
+            release: Some(NativeHeldInputRelease::LeftMouseButton),
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.release = None;
+    }
+}
+
+impl Drop for NativeHeldInputCleanup {
+    fn drop(&mut self) {
+        match self.release.take() {
+            Some(NativeHeldInputRelease::Key { vk }) => release_key_best_effort(vk),
+            Some(NativeHeldInputRelease::LeftMouseButton) => release_left_mouse_best_effort(),
+            None => {}
+        }
+    }
+}
+
+fn release_key_best_effort(vk: u16) {
+    let input = INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                wScan: 0,
+                dwFlags: KEYEVENTF_KEYUP,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    send_input_best_effort(input);
+}
+
+fn release_left_mouse_best_effort() {
+    let input = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx: 0,
+                dy: 0,
+                mouseData: 0,
+                dwFlags: MOUSEEVENTF_LEFTUP,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    send_input_best_effort(input);
+}
+
+fn send_input_best_effort(input: INPUT) {
+    unsafe {
+        let _ = SendInput(1, &input, size_of::<INPUT>() as i32);
+    }
+}
+
 fn require_native_integration() {
     assert_eq!(
         env::var("AMC_NATIVE_INTEGRATION").ok().as_deref(),
@@ -562,6 +772,16 @@ fn output_contains_any_a_input(output: &str) -> bool {
     output_contains_any_key_input(output, 65, 'a')
 }
 
+fn output_contains_key_down(output: &str, vk: u32) -> bool {
+    output.contains(&format!("hook:down:{vk}")) && output.contains(&format!("target:down:{vk}"))
+}
+
+fn output_contains_key_down_and_up(output: &str, vk: u32) -> bool {
+    output_contains_key_down(output, vk)
+        && output.contains(&format!("hook:up:{vk}"))
+        && output.contains(&format!("target:up:{vk}"))
+}
+
 fn output_contains_complete_mouse_sequence(
     output: &str,
     move_point: MousePoint,
@@ -569,6 +789,44 @@ fn output_contains_complete_mouse_sequence(
 ) -> bool {
     output_contains_target_mouse_sequence(output, move_point, action_point)
         && output_contains_hook_mouse_sequence(output, move_point, action_point)
+}
+
+fn output_contains_mouse_down(output: &str, action_point: MousePoint) -> bool {
+    output.lines().any(|line| {
+        mouse_point_line_matches(
+            line,
+            "target:left_down",
+            action_point.client_x,
+            action_point.client_y,
+        )
+    }) && output.lines().any(|line| {
+        mouse_point_line_matches(
+            line,
+            "hook:left_down",
+            action_point.hook_x,
+            action_point.hook_y,
+        )
+    })
+}
+
+fn output_contains_mouse_down_and_up(output: &str, action_point: MousePoint) -> bool {
+    output_contains_mouse_down(output, action_point)
+        && output.lines().any(|line| {
+            mouse_point_line_matches(
+                line,
+                "target:left_up",
+                action_point.client_x,
+                action_point.client_y,
+            )
+        })
+        && output.lines().any(|line| {
+            mouse_point_line_matches(
+                line,
+                "hook:left_up",
+                action_point.hook_x,
+                action_point.hook_y,
+            )
+        })
 }
 
 fn output_contains_target_mouse_sequence(
