@@ -52,6 +52,10 @@ mod fallback {
         Ok(())
     }
 
+    pub fn before_play_step(_target: &TargetSpec, _step: &InputStep) -> Result<(), String> {
+        Ok(())
+    }
+
     pub fn play_step(_step: &InputStep) -> Result<(), String> {
         Err("input replay is only implemented on Windows in v1".into())
     }

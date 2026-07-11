@@ -837,24 +837,11 @@ fn ensure_native_harness_dpi_awareness() {
 
 fn run_profile_against_target(
     profile: MacroProfile,
-    target_hwnd: isize,
+    _target_hwnd: isize,
     cancel: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
 ) -> Result<(), String> {
-    native_test::run_profile_with_input_guard(profile, cancel, paused, move |step| {
-        ensure_target_foreground(target_hwnd, step)
-    })
-}
-
-fn ensure_target_foreground(target_hwnd: isize, step: &InputStep) -> Result<(), String> {
-    let foreground = unsafe { GetForegroundWindow() } as isize;
-    if foreground == target_hwnd {
-        return Ok(());
-    }
-
-    Err(format!(
-        "refusing to inject {step:?}: disposable target hwnd {target_hwnd} is not foreground, current foreground hwnd is {foreground}"
-    ))
+    native_test::run_profile(profile, cancel, paused)
 }
 
 fn wait_for_foreground(hwnd: isize, timeout: Duration) -> Result<(), String> {

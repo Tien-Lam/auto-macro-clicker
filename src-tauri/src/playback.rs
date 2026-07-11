@@ -199,7 +199,10 @@ fn run_profile(
     cancel: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
 ) -> Result<(), String> {
-    run_profile_with_input_guard(profile, cancel, paused, |_| Ok(()))
+    let target = profile.target.clone();
+    run_profile_with_input_guard(profile, cancel, paused, move |step| {
+        platform::before_play_step(&target, step)
+    })
 }
 
 fn run_profile_with_input_guard(
@@ -481,6 +484,15 @@ fn release_held_inputs(held_inputs: &mut Vec<HeldInput>) -> Result<(), String> {
 
 #[cfg(feature = "native-test-harness")]
 pub(crate) fn run_profile_for_native_test(
+    profile: MacroProfile,
+    cancel: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
+) -> Result<(), String> {
+    run_profile(profile, cancel, paused)
+}
+
+#[cfg(feature = "native-test-harness")]
+pub(crate) fn run_profile_with_input_guard_for_native_test(
     profile: MacroProfile,
     cancel: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,

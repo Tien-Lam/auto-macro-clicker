@@ -61,6 +61,18 @@ test("reports normal mock playback state changes", async ({ page }) => {
   await expect(page.locator(".status-message")).toHaveText("Playback idle", { timeout: 2_000 });
 });
 
+test("prevents playback while recording is active", async ({ page }) => {
+  await page.goto("/");
+
+  await page.getByRole("button", { name: "Record" }).click();
+
+  await expect(page.locator(".status-message")).toHaveText("Recording");
+  await expect(page.getByRole("button", { name: "Run" })).toBeDisabled();
+
+  await page.getByRole("button", { name: "Stop Rec" }).click();
+  await expect(page.getByRole("button", { name: "Run" })).toBeEnabled();
+});
+
 test("toggles wait steps on and off", async ({ page }) => {
   await page.goto("/");
   await page.getByTitle("Create macro").click();

@@ -16,13 +16,26 @@ pub mod native_test {
         playback,
     };
 
+    pub fn run_profile(
+        profile: MacroProfile,
+        cancel: Arc<AtomicBool>,
+        paused: Arc<AtomicBool>,
+    ) -> Result<(), String> {
+        playback::run_profile_for_native_test(profile, cancel, paused)
+    }
+
     pub fn run_profile_with_input_guard(
         profile: MacroProfile,
         cancel: Arc<AtomicBool>,
         paused: Arc<AtomicBool>,
         before_input: impl FnMut(&InputStep) -> Result<(), String>,
     ) -> Result<(), String> {
-        playback::run_profile_for_native_test(profile, cancel, paused, before_input)
+        playback::run_profile_with_input_guard_for_native_test(
+            profile,
+            cancel,
+            paused,
+            before_input,
+        )
     }
 }
 
@@ -107,6 +120,10 @@ fn play_macro(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<PlaybackStatus, String> {
+    if state.recorder.is_active() {
+        return Err("stop or discard the active recording before playback".into());
+    }
+
     let profile = state
         .store
         .get(&id)
@@ -236,11 +253,12 @@ fn spawn_emergency_stop_thread(
     thread::spawn(move || {
         while rx.recv().is_ok() {
             let recording_stopped = recorder.is_active();
+            let playback_status = playback.stop(&app);
+
             if let Err(error) = recorder.discard() {
                 let _ = app.emit("error", error);
             }
 
-            let playback_status = playback.stop(&app);
             let _ = app.emit(
                 "emergency-stop:fired",
                 EmergencyStopStatus {

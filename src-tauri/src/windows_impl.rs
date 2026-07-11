@@ -2,7 +2,10 @@ use std::{
     mem::{size_of, zeroed},
     path::Path,
     ptr::null_mut,
-    sync::{mpsc, Arc, OnceLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc, OnceLock,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -39,6 +42,11 @@ struct HookThread {
     join: Option<thread::JoinHandle<()>>,
 }
 
+enum HookThreadStart {
+    Ready(u32),
+    Installed(Result<(), String>),
+}
+
 struct RecordingContext {
     app: AppHandle,
     last_event: Instant,
@@ -64,18 +72,16 @@ impl Recorder {
             steps: Vec::new(),
         });
 
+        let startup_cancel = Arc::new(AtomicBool::new(false));
+        let hook_startup_cancel = startup_cancel.clone();
         let (tx, rx) = mpsc::channel();
-        let join = thread::spawn(move || run_hook_thread(tx));
-        let thread_id = match rx.recv_timeout(Duration::from_secs(2)) {
-            Ok(Ok(thread_id)) => thread_id,
-            Ok(Err(error)) => {
+        let join = thread::spawn(move || run_hook_thread(tx, hook_startup_cancel));
+        let thread_id = match wait_for_hook_thread_start(&rx, &startup_cancel) {
+            Ok(thread_id) => thread_id,
+            Err(error) => {
                 *recording_context().lock() = None;
                 let _ = join.join();
                 return Err(error);
-            }
-            Err(_) => {
-                *recording_context().lock() = None;
-                return Err("timed out while installing Windows input hooks".into());
             }
         };
 
@@ -129,26 +135,97 @@ impl Recorder {
     }
 }
 
-fn run_hook_thread(started_tx: mpsc::Sender<Result<u32, String>>) {
+fn wait_for_hook_thread_start(
+    rx: &mpsc::Receiver<HookThreadStart>,
+    startup_cancel: &AtomicBool,
+) -> Result<u32, String> {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut thread_id = None;
+
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return cancel_hook_startup(thread_id, startup_cancel);
+        }
+
+        match rx.recv_timeout(remaining) {
+            Ok(HookThreadStart::Ready(id)) => thread_id = Some(id),
+            Ok(HookThreadStart::Installed(Ok(()))) => {
+                return thread_id.ok_or_else(|| {
+                    "Windows input hook thread installed hooks before reporting its thread id"
+                        .into()
+                });
+            }
+            Ok(HookThreadStart::Installed(Err(error))) => {
+                return Err(error);
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                return cancel_hook_startup(thread_id, startup_cancel);
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err("Windows input hook thread exited during startup".into());
+            }
+        }
+    }
+}
+
+fn cancel_hook_startup(thread_id: Option<u32>, startup_cancel: &AtomicBool) -> Result<u32, String> {
+    startup_cancel.store(true, Ordering::SeqCst);
+    if let Some(thread_id) = thread_id {
+        unsafe {
+            PostThreadMessageW(thread_id, WM_QUIT, 0, 0);
+        }
+    }
+
+    Err("timed out while installing Windows input hooks".into())
+}
+
+fn run_hook_thread(started_tx: mpsc::Sender<HookThreadStart>, startup_cancel: Arc<AtomicBool>) {
     unsafe {
         let thread_id = GetCurrentThreadId();
         let mut queue_msg = zeroed::<MSG>();
         PeekMessageW(&mut queue_msg, null_mut(), WM_USER, WM_USER, PM_NOREMOVE);
+        let _ = started_tx.send(HookThreadStart::Ready(thread_id));
+
+        if startup_cancel.load(Ordering::SeqCst) {
+            return;
+        }
 
         let keyboard_hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), null_mut(), 0);
         if keyboard_hook.is_null() {
-            let _ = started_tx.send(Err(last_os_error("SetWindowsHookExW keyboard")));
+            let _ = started_tx.send(HookThreadStart::Installed(Err(last_os_error(
+                "SetWindowsHookExW keyboard",
+            ))));
+            return;
+        }
+
+        if startup_cancel.load(Ordering::SeqCst) {
+            UnhookWindowsHookEx(keyboard_hook);
+            let _ = started_tx.send(HookThreadStart::Installed(Err(
+                "Windows input hook startup was cancelled".into(),
+            )));
             return;
         }
 
         let mouse_hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), null_mut(), 0);
         if mouse_hook.is_null() {
             UnhookWindowsHookEx(keyboard_hook);
-            let _ = started_tx.send(Err(last_os_error("SetWindowsHookExW mouse")));
+            let _ = started_tx.send(HookThreadStart::Installed(Err(last_os_error(
+                "SetWindowsHookExW mouse",
+            ))));
             return;
         }
 
-        let _ = started_tx.send(Ok(thread_id));
+        if startup_cancel.load(Ordering::SeqCst) {
+            UnhookWindowsHookEx(keyboard_hook);
+            UnhookWindowsHookEx(mouse_hook);
+            let _ = started_tx.send(HookThreadStart::Installed(Err(
+                "Windows input hook startup was cancelled".into(),
+            )));
+            return;
+        }
+
+        let _ = started_tx.send(HookThreadStart::Installed(Ok(())));
 
         let mut msg = zeroed::<MSG>();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
@@ -459,6 +536,50 @@ pub fn focus_target(target: &TargetSpec) -> Result<(), String> {
         }
         if GetForegroundWindow() != hwnd {
             return Err(target_focus_mismatch_message(title, exe_name));
+        }
+    }
+
+    Ok(())
+}
+
+pub fn before_play_step(target: &TargetSpec, step: &InputStep) -> Result<(), String> {
+    let TargetSpec::Window {
+        hwnd,
+        process_id,
+        exe_name,
+        title,
+        ..
+    } = target
+    else {
+        return Ok(());
+    };
+
+    unsafe {
+        let hwnd = *hwnd as HWND;
+        if hwnd.is_null() || IsWindow(hwnd) == 0 {
+            return Err(target_unavailable_message(title, exe_name));
+        }
+
+        let mut current_process_id = 0;
+        let thread_id = GetWindowThreadProcessId(hwnd, &mut current_process_id);
+        if thread_id == 0 || current_process_id == 0 {
+            return Err(target_unavailable_message(title, exe_name));
+        }
+        if current_process_id != *process_id {
+            return Err(target_changed_message(
+                title,
+                exe_name,
+                *process_id,
+                current_process_id,
+            ));
+        }
+
+        let foreground = GetForegroundWindow();
+        if foreground != hwnd {
+            return Err(format!(
+                "refusing to inject {step:?}: target '{title}' ({exe_name}) is not foreground; current foreground hwnd is {}",
+                foreground as isize
+            ));
         }
     }
 

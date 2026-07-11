@@ -513,7 +513,9 @@ export default function App() {
               <button
                 className="primary-button"
                 onClick={() => playSelected().catch(showError)}
-                disabled={!selected || visibleSteps.length === 0 || playback.state !== "idle"}
+                disabled={
+                  !selected || visibleSteps.length === 0 || playback.state !== "idle" || recording
+                }
               >
                 <Play size={16} />
                 Run
