@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="128" y1="96" x2="896" y2="928" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#0f172a"/>
+      <stop offset="0.55" stop-color="#164e63"/>
+      <stop offset="1" stop-color="#14b8a6"/>
+    </linearGradient>
+    <linearGradient id="panel" x1="272" y1="252" x2="760" y2="772" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#f8fafc"/>
+      <stop offset="1" stop-color="#cbd5e1"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="28" stdDeviation="28" flood-color="#020617" flood-opacity="0.35"/>
+    </filter>
+  </defs>
+  <rect width="1024" height="1024" rx="228" fill="url(#bg)"/>
+  <g opacity="0.22" stroke="#ccfbf1" stroke-width="10">
+    <path d="M196 332h632"/>
+    <path d="M196 512h632"/>
+    <path d="M196 692h632"/>
+    <path d="M332 196v632"/>
+    <path d="M512 196v632"/>
+    <path d="M692 196v632"/>
+  </g>
+  <g filter="url(#shadow)">
+    <path
+      d="M304 260c0-35 29-64 64-64h288c35 0 64 29 64 64v184c0 35-29 64-64 64H368c-35 0-64-29-64-64V260z"
+      fill="url(#panel)"/>
+    <path
+      d="M368 240h288c11 0 20 9 20 20v184c0 11-9 20-20 20H368c-11 0-20-9-20-20V260c0-11 9-20 20-20z"
+      fill="#0f172a"/>
+    <path d="M424 320h176" stroke="#5eead4" stroke-width="38" stroke-linecap="round"/>
+    <path d="M424 398h112" stroke="#93c5fd" stroke-width="38" stroke-linecap="round"/>
+  </g>
+  <path
+    d="M390 462c-22-15-51 6-43 32l126 386c9 28 48 30 61 4l65-129 130 132c20 20 54 12 63-15l47-142c7-22-5-45-27-52l-178-58 62-124c13-26-14-54-40-38L534 535 390 462z"
+    fill="#f8fafc"
+    filter="url(#shadow)"/>
+  <path
+    d="M431 535l93 295 53-106c6-12 18-21 32-23 14-2 28 3 38 13l104 106 22-67-185-61c-12-4-22-13-28-25-5-12-5-26 1-38l52-104-81 52c-13 8-29 8-42 1l-59-43z"
+    fill="#0f172a"/>
+  <circle cx="694" cy="346" r="38" fill="#22c55e"/>
+  <circle cx="806" cy="512" r="28" fill="#f59e0b"/>
+  <circle cx="294" cy="668" r="34" fill="#38bdf8"/>
+</svg>
