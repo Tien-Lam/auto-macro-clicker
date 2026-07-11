@@ -43,6 +43,7 @@ use model::{
     EmergencyStopHotkeyStatus, EmergencyStopStatus, GamepadInfo, InputStep, MacroProfile,
     PlaybackState, PlaybackStatus, RecordingStatus, TargetWindow, TriggerSpec,
 };
+use parking_lot::Mutex;
 use platform::Recorder;
 use playback::PlaybackRuntime;
 use storage::MacroStore;
@@ -54,6 +55,7 @@ pub struct AppState {
     recorder: Recorder,
     playback: PlaybackRuntime,
     triggers: TriggerRuntime,
+    record_play_gate: Mutex<()>,
 }
 
 impl AppState {
@@ -73,6 +75,7 @@ impl AppState {
             recorder,
             playback,
             triggers: TriggerRuntime::new(app, emergency_stop_tx),
+            record_play_gate: Mutex::new(()),
         }
     }
 }
@@ -99,6 +102,7 @@ fn delete_macro(state: State<'_, AppState>, id: String) -> Result<bool, String> 
 
 #[tauri::command]
 fn start_recording(app: AppHandle, state: State<'_, AppState>) -> Result<RecordingStatus, String> {
+    let _gate = state.record_play_gate.lock();
     if state.playback.status().state != PlaybackState::Idle {
         return Err("stop playback before recording".into());
     }
@@ -124,6 +128,7 @@ fn play_macro(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<PlaybackStatus, String> {
+    let _gate = state.record_play_gate.lock();
     if state.recorder.is_active() {
         return Err("stop or discard the active recording before playback".into());
     }

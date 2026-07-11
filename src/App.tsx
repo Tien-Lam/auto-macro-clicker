@@ -67,6 +67,7 @@ export default function App() {
   const [gamepads, setGamepads] = useState<GamepadInfo[]>([]);
   const [query, setQuery] = useState("");
   const [recording, setRecording] = useState(false);
+  const [recordingPending, setRecordingPending] = useState(false);
   const [recordedPreview, setRecordedPreview] = useState<InputStep[]>([]);
   const [playback, setPlayback] = useState<PlaybackStatus>({
     state: "idle",
@@ -198,6 +199,7 @@ export default function App() {
       listen<EmergencyStopStatus>("emergency-stop:fired", (event) => {
         recordingMutationVersion.current += 1;
         setRecording(false);
+        setRecordingPending(false);
         setRecordedPreview([]);
         showStatus(
           event.payload.recordingStopped
@@ -266,33 +268,46 @@ export default function App() {
       return;
     }
 
-    if (!recording) {
-      setRecordedPreview([]);
-      const mutation = ++recordingMutationVersion.current;
-      await invoke("start_recording");
-      if (recordingMutationVersion.current !== mutation) return;
-      setRecording(true);
-      showStatus("Recording");
-      return;
-    }
-
     const mutation = ++recordingMutationVersion.current;
-    const steps = await invoke<InputStep[]>("stop_recording");
-    if (recordingMutationVersion.current !== mutation) return;
-    setRecording(false);
-    setRecordedPreview([]);
-    const next = { ...selected, steps, updatedAt: new Date().toISOString() };
-    await persistMacro(next);
-    showStatus(`Recorded ${steps.length} events`);
+    setRecordingPending(true);
+    try {
+      if (!recording) {
+        setRecordedPreview([]);
+        await invoke("start_recording");
+        if (recordingMutationVersion.current !== mutation) return;
+        setRecording(true);
+        showStatus("Recording");
+        return;
+      }
+
+      const steps = await invoke<InputStep[]>("stop_recording");
+      if (recordingMutationVersion.current !== mutation) return;
+      setRecording(false);
+      setRecordedPreview([]);
+      const next = { ...selected, steps, updatedAt: new Date().toISOString() };
+      await persistMacro(next);
+      showStatus(`Recorded ${steps.length} events`);
+    } finally {
+      if (recordingMutationVersion.current === mutation) {
+        setRecordingPending(false);
+      }
+    }
   };
 
   const discardRecording = async () => {
     const mutation = ++recordingMutationVersion.current;
-    await invoke("discard_recording");
-    if (recordingMutationVersion.current !== mutation) return;
-    setRecording(false);
-    setRecordedPreview([]);
-    showStatus("Recording discarded");
+    setRecordingPending(true);
+    try {
+      await invoke("discard_recording");
+      if (recordingMutationVersion.current !== mutation) return;
+      setRecording(false);
+      setRecordedPreview([]);
+      showStatus("Recording discarded");
+    } finally {
+      if (recordingMutationVersion.current === mutation) {
+        setRecordingPending(false);
+      }
+    }
   };
 
   const playSelected = async () => {
@@ -499,13 +514,19 @@ export default function App() {
               <button
                 className={`record-button ${recording ? "active" : ""}`}
                 onClick={() => toggleRecording().catch(showError)}
-                disabled={playback.state !== "idle" || (!selected && recording)}
+                disabled={
+                  recordingPending || playback.state !== "idle" || (!selected && recording)
+                }
               >
                 {recording ? <Square size={16} /> : <Circle size={16} />}
                 {recording ? "Stop Rec" : "Record"}
               </button>
               {recording && (
-                <button className="secondary-button" onClick={discardRecording}>
+                <button
+                  className="secondary-button"
+                  onClick={discardRecording}
+                  disabled={recordingPending}
+                >
                   <Ban size={16} />
                   Discard
                 </button>
@@ -514,7 +535,11 @@ export default function App() {
                 className="primary-button"
                 onClick={() => playSelected().catch(showError)}
                 disabled={
-                  !selected || visibleSteps.length === 0 || playback.state !== "idle" || recording
+                  !selected ||
+                  visibleSteps.length === 0 ||
+                  playback.state !== "idle" ||
+                  recording ||
+                  recordingPending
                 }
               >
                 <Play size={16} />

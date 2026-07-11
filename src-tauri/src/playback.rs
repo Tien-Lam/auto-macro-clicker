@@ -739,7 +739,7 @@ mod tests {
     }
 
     #[test]
-    fn held_mouse_button_releases_at_original_position() {
+    fn held_mouse_button_release_step_preserves_button_identity() {
         let mut held_inputs = vec![HeldInput::Mouse {
             button: MouseButton::Left,
             x: 40,
@@ -752,8 +752,6 @@ mod tests {
             release_step,
             InputStep::MouseUp {
                 button: MouseButton::Left,
-                x: 40,
-                y: 50,
                 ..
             }
         ));

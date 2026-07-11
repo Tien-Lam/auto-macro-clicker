@@ -155,6 +155,43 @@ fn native_harness_replays_mouse_into_disposable_window() {
 
 #[test]
 #[ignore = "requires an interactive Windows desktop and AMC_NATIVE_INTEGRATION=1"]
+fn native_harness_refuses_window_target_mouse_point_outside_target() {
+    let _guard = native_test_lock();
+    require_native_integration();
+
+    let target = HarnessTarget::spawn();
+    let profile = target.profile(
+        "Native mouse route guard",
+        vec![InputStep::MouseDown {
+            id: new_step_id(),
+            enabled: true,
+            delay_ms: 0,
+            button: MouseButton::Left,
+            x: 0,
+            y: 0,
+        }],
+    );
+    let cancel = Arc::new(AtomicBool::new(false));
+    let paused = Arc::new(AtomicBool::new(false));
+
+    let error = run_profile_against_target(profile, target.hwnd, cancel, paused)
+        .expect_err("mouse step outside the selected target should be refused");
+
+    assert!(
+        error.contains("refusing to inject") && error.contains("mouse point 0,0 is outside target"),
+        "route-guard error should explain that the mouse point is outside the target, got: {error}"
+    );
+
+    thread::sleep(Duration::from_millis(250));
+    let output = read_output(&target.output_path);
+    assert!(
+        !output_contains_hook_mouse_down(&output) && !output.contains("target:left_down:"),
+        "route-guarded mouse step should not reach SendInput or the target, got: {output:?}"
+    );
+}
+
+#[test]
+#[ignore = "requires an interactive Windows desktop and AMC_NATIVE_INTEGRATION=1"]
 fn native_harness_cancels_long_running_macro_before_next_input() {
     let _guard = native_test_lock();
     require_native_integration();

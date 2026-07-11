@@ -13,7 +13,7 @@ use std::{
 use parking_lot::Mutex;
 use tauri::{AppHandle, Emitter};
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, BOOL, HWND, LPARAM, LRESULT, TRUE, WPARAM},
+    Foundation::{CloseHandle, BOOL, HWND, LPARAM, LRESULT, POINT, TRUE, WPARAM},
     System::Threading::{
         GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW,
         PROCESS_QUERY_LIMITED_INFORMATION,
@@ -581,9 +581,47 @@ pub fn before_play_step(target: &TargetSpec, step: &InputStep) -> Result<(), Str
                 foreground as isize
             ));
         }
+
+        ensure_mouse_point_targets_window(hwnd, title, exe_name, step)?;
     }
 
     Ok(())
+}
+
+fn ensure_mouse_point_targets_window(
+    hwnd: HWND,
+    title: &str,
+    exe_name: &str,
+    step: &InputStep,
+) -> Result<(), String> {
+    let Some((x, y)) = mouse_point_for_step(step) else {
+        return Ok(());
+    };
+
+    unsafe {
+        let point = POINT { x, y };
+        let window_at_point = WindowFromPoint(point);
+        let root_at_point = GetAncestor(window_at_point, GA_ROOT);
+
+        if window_at_point == hwnd || root_at_point == hwnd {
+            return Ok(());
+        }
+
+        Err(format!(
+            "refusing to inject {step:?}: mouse point {x},{y} is outside target '{title}' ({exe_name}); window at point is hwnd {}",
+            window_at_point as isize
+        ))
+    }
+}
+
+fn mouse_point_for_step(step: &InputStep) -> Option<(i32, i32)> {
+    match step {
+        InputStep::MouseMove { x, y, .. }
+        | InputStep::MouseDown { x, y, .. }
+        | InputStep::MouseUp { x, y, .. }
+        | InputStep::Wheel { x, y, .. } => Some((*x, *y)),
+        InputStep::KeyDown { .. } | InputStep::KeyUp { .. } | InputStep::Wait { .. } => None,
+    }
 }
 
 pub fn play_step(step: &InputStep) -> Result<(), String> {

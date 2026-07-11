@@ -65,14 +65,18 @@ test("reports normal mock playback state changes", async ({ page }) => {
 
 test("prevents playback while recording is active", async ({ page }) => {
   await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Demo text click" })).toBeVisible();
+
+  const run = page.getByRole("button", { name: "Run" });
 
   await page.getByRole("button", { name: "Record" }).click();
 
+  await expect(run).toBeDisabled();
   await expect(page.locator(".status-message")).toHaveText("Recording");
-  await expect(page.getByRole("button", { name: "Run" })).toBeDisabled();
+  await expect(run).toBeDisabled();
 
   await page.getByRole("button", { name: "Stop Rec" }).click();
-  await expect(page.getByRole("button", { name: "Run" })).toBeEnabled();
+  await expect(run).toBeEnabled();
 });
 
 test("toggles wait steps on and off", async ({ page }) => {
