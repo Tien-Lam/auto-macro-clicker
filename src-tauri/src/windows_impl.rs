@@ -2,7 +2,7 @@ use std::{
     mem::{size_of, zeroed},
     path::Path,
     ptr::null_mut,
-    sync::{mpsc, OnceLock},
+    sync::{mpsc, Arc, OnceLock},
     thread,
     time::{Duration, Instant},
 };
@@ -29,9 +29,9 @@ fn recording_context() -> &'static Mutex<Option<RecordingContext>> {
     RECORDING_CONTEXT.get_or_init(|| Mutex::new(None))
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Recorder {
-    handle: Mutex<Option<HookThread>>,
+    handle: Arc<Mutex<Option<HookThread>>>,
 }
 
 struct HookThread {

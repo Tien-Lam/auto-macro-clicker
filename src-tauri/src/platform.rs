@@ -14,7 +14,7 @@ mod fallback {
 
     use crate::model::{InputStep, TargetSpec, TargetWindow};
 
-    #[derive(Default)]
+    #[derive(Clone, Default)]
     pub struct Recorder {
         active: Arc<Mutex<bool>>,
     }

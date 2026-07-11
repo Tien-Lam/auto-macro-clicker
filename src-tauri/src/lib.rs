@@ -4,6 +4,8 @@ mod playback;
 mod storage;
 mod triggers;
 
+use std::{sync::mpsc, thread};
+
 #[cfg(feature = "native-test-harness")]
 #[doc(hidden)]
 pub mod native_test {
@@ -25,14 +27,14 @@ pub mod native_test {
 }
 
 use model::{
-    GamepadInfo, InputStep, MacroProfile, PlaybackStatus, RecordingStatus, TargetWindow,
-    TriggerSpec,
+    EmergencyStopHotkeyStatus, EmergencyStopStatus, GamepadInfo, InputStep, MacroProfile,
+    PlaybackStatus, RecordingStatus, TargetWindow, TriggerSpec,
 };
 use platform::Recorder;
 use playback::PlaybackRuntime;
 use storage::MacroStore;
 use tauri::{AppHandle, Emitter, Manager, State};
-use triggers::TriggerRuntime;
+use triggers::{TriggerRuntime, DEFAULT_EMERGENCY_STOP_HOTKEY};
 
 pub struct AppState {
     store: MacroStore,
@@ -43,11 +45,21 @@ pub struct AppState {
 
 impl AppState {
     fn new(store: MacroStore, app: AppHandle) -> Self {
+        let recorder = Recorder::new();
+        let playback = PlaybackRuntime::new();
+        let (emergency_stop_tx, emergency_stop_rx) = mpsc::channel();
+        spawn_emergency_stop_thread(
+            app.clone(),
+            recorder.clone(),
+            playback.clone(),
+            emergency_stop_rx,
+        );
+
         Self {
             store,
-            recorder: Recorder::new(),
-            playback: PlaybackRuntime::new(),
-            triggers: TriggerRuntime::new(app),
+            recorder,
+            playback,
+            triggers: TriggerRuntime::new(app, emergency_stop_tx),
         }
     }
 }
@@ -158,6 +170,11 @@ fn recording_status(state: State<'_, AppState>) -> Result<RecordingStatus, Strin
     })
 }
 
+#[tauri::command]
+fn emergency_stop_hotkey(state: State<'_, AppState>) -> Result<EmergencyStopHotkeyStatus, String> {
+    Ok(state.triggers.emergency_stop_hotkey_status())
+}
+
 fn refresh_triggers(state: &State<'_, AppState>) -> Result<(), String> {
     state.triggers.refresh(&state.store.list())
 }
@@ -172,6 +189,7 @@ fn save_macro_and_refresh_triggers(
             macro_profile.name, macro_profile.schema_version
         ));
     }
+    state.triggers.validate_profile(&macro_profile)?;
 
     let previous_macros = state.store.list();
     let candidate_macros = macro_list_after_save(&previous_macros, macro_profile.clone());
@@ -209,6 +227,32 @@ fn macro_list_after_save(
     next
 }
 
+fn spawn_emergency_stop_thread(
+    app: AppHandle,
+    recorder: Recorder,
+    playback: PlaybackRuntime,
+    rx: mpsc::Receiver<()>,
+) {
+    thread::spawn(move || {
+        while rx.recv().is_ok() {
+            let recording_stopped = recorder.is_active();
+            if let Err(error) = recorder.discard() {
+                let _ = app.emit("error", error);
+            }
+
+            let playback_status = playback.stop(&app);
+            let _ = app.emit(
+                "emergency-stop:fired",
+                EmergencyStopStatus {
+                    hotkey: DEFAULT_EMERGENCY_STOP_HOTKEY.to_string(),
+                    recording_stopped,
+                    playback: playback_status,
+                },
+            );
+        }
+    });
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
@@ -239,7 +283,8 @@ pub fn run() {
             unbind_trigger,
             list_gamepads,
             playback_status,
-            recording_status
+            recording_status,
+            emergency_stop_hotkey
         ])
         .run(tauri::generate_context!())
         .expect("error while running Auto Macro Clicker");

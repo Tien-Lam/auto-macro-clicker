@@ -31,6 +31,8 @@ import {
   triggerLabel,
 } from "./macro-utils";
 import type {
+  EmergencyStopHotkeyStatus,
+  EmergencyStopStatus,
   GamepadInfo,
   InputStep,
   MacroProfile,
@@ -69,6 +71,11 @@ export default function App() {
   const [playback, setPlayback] = useState<PlaybackStatus>({
     state: "idle",
     macroId: null,
+  });
+  const [emergencyHotkey, setEmergencyHotkey] = useState<EmergencyStopHotkeyStatus>({
+    hotkey: "Ctrl+Alt+Esc",
+    registered: false,
+    error: "not loaded",
   });
   const [status, setStatus] = useState("Ready");
   const [statusKind, setStatusKind] = useState<StatusKind>("info");
@@ -137,18 +144,20 @@ export default function App() {
   }, []);
 
   const load = useCallback(async () => {
-    const [loadedMacros, loadedTargets, loadedGamepads, loadedPlayback] =
+    const [loadedMacros, loadedTargets, loadedGamepads, loadedPlayback, loadedEmergencyHotkey] =
       await Promise.all([
         invoke<MacroProfile[]>("list_macros"),
         invoke<TargetWindow[]>("list_targets"),
         invoke<GamepadInfo[]>("list_gamepads"),
         invoke<PlaybackStatus>("playback_status"),
+        invoke<EmergencyStopHotkeyStatus>("emergency_stop_hotkey"),
       ]);
     setMacros(loadedMacros);
     setSelectedId((current) => current ?? loadedMacros[0]?.id ?? null);
     setTargets(loadedTargets);
     setGamepads(loadedGamepads);
     setPlayback(loadedPlayback);
+    setEmergencyHotkey(loadedEmergencyHotkey);
   }, []);
 
   useEffect(() => {
@@ -175,6 +184,21 @@ export default function App() {
         setPlayback(next);
       } catch (error) {
         showError(error);
+      }
+    }).then((unlisten) => unlisteners.push(unlisten));
+    listen<EmergencyStopStatus>("emergency-stop:fired", (event) => {
+      setRecording(false);
+      setRecordedPreview([]);
+      showStatus(
+        event.payload.recordingStopped
+          ? `Emergency stop: recording discarded (${event.payload.hotkey})`
+          : `Emergency stop (${event.payload.hotkey})`,
+      );
+    }).then((unlisten) => unlisteners.push(unlisten));
+    listen<EmergencyStopHotkeyStatus>("emergency-stop:status", (event) => {
+      setEmergencyHotkey(event.payload);
+      if (!event.payload.registered) {
+        showError(`Emergency stop unavailable: ${event.payload.error ?? event.payload.hotkey}`);
       }
     }).then((unlisten) => unlisteners.push(unlisten));
     listen<string>("error", (event) => showError(event.payload)).then((unlisten) =>
@@ -272,19 +296,27 @@ export default function App() {
 
   const bindTrigger = async () => {
     if (!selected) return;
-    const saved = await invoke<MacroProfile>("bind_trigger", {
-      id: selected.id,
-      trigger: selected.trigger,
-    });
-    setSelectedMacro(saved);
-    showStatus("Trigger bound");
+    try {
+      const saved = await invoke<MacroProfile>("bind_trigger", {
+        id: selected.id,
+        trigger: selected.trigger,
+      });
+      setSelectedMacro(saved);
+      showStatus("Trigger bound");
+    } catch (error) {
+      showError(error);
+    }
   };
 
   const unbindTrigger = async () => {
     if (!selected) return;
-    const saved = await invoke<MacroProfile>("unbind_trigger", { id: selected.id });
-    setSelectedMacro(saved);
-    showStatus("Trigger cleared");
+    try {
+      const saved = await invoke<MacroProfile>("unbind_trigger", { id: selected.id });
+      setSelectedMacro(saved);
+      showStatus("Trigger cleared");
+    } catch (error) {
+      showError(error);
+    }
   };
 
   const updateTarget = (value: string) => {
@@ -549,6 +581,9 @@ export default function App() {
         <span>Recording: {recording ? "active" : "idle"}</span>
         <span className="status-target" title={selected ? targetLabel(selected.target) : "None"}>
           Target: {selected ? targetLabel(selected.target) : "None"}
+        </span>
+        <span title={emergencyHotkey.error ?? undefined}>
+          Stop: {emergencyHotkey.registered ? emergencyHotkey.hotkey : "unavailable"}
         </span>
         <span>Gamepads: {gamepads.length}</span>
         <span
