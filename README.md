@@ -9,6 +9,8 @@ Windows-first desktop macro recorder built with Tauri 2, Rust, React, TypeScript
 - Workflow: [docs/WORKFLOW.md](docs/WORKFLOW.md)
 - Testing: [docs/TESTING.md](docs/TESTING.md)
 - Macro schema: [docs/macro-schema.md](docs/macro-schema.md)
+- Windows distribution: [docs/WINDOWS_DISTRIBUTION.md](docs/WINDOWS_DISTRIBUTION.md)
+- V1 release notes: [docs/RELEASE_NOTES_V1.md](docs/RELEASE_NOTES_V1.md)
 - Security: [SECURITY.md](SECURITY.md)
 
 ## Commands
@@ -23,6 +25,8 @@ bun run test:e2e
 bun run build
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
+
+`bun run build` produces the Windows release executable and configured NSIS installer under `src-tauri/target/release/`.
 
 ## V1 Scope
 
