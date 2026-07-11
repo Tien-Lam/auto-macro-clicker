@@ -210,7 +210,7 @@ fn run_profile_with_input_guard(
 ) -> Result<(), String> {
     let mut held_inputs = Vec::new();
     let result = run_profile_inner(profile, cancel, paused, &mut held_inputs, &mut before_input);
-    let release_result = release_held_inputs(&mut held_inputs, &mut before_input);
+    let release_result = release_held_inputs(&mut held_inputs);
 
     match (result, release_result) {
         (Ok(()), Ok(())) => Ok(()),
@@ -264,7 +264,9 @@ fn run_profile_inner(
                     return Ok(());
                 }
             } else {
-                before_input(step)?;
+                if !step_releases_held_input(held_inputs, step) {
+                    before_input(step)?;
+                }
                 play_step_with_tracking(step, held_inputs)?;
             }
         }
@@ -391,6 +393,35 @@ fn remember_or_forget_held_input(held_inputs: &mut Vec<HeldInput>, step: &InputS
     }
 }
 
+fn step_releases_held_input(held_inputs: &[HeldInput], step: &InputStep) -> bool {
+    match step {
+        InputStep::KeyUp { vk, scan_code, .. } => held_inputs.iter().any(|input| {
+            matches!(
+                input,
+                HeldInput::Key {
+                    vk: held_vk,
+                    scan_code: held_scan_code,
+                    ..
+                } if held_vk == vk && held_scan_code == scan_code
+            )
+        }),
+        InputStep::MouseUp { button, .. } => held_inputs.iter().any(|input| {
+            matches!(
+                input,
+                HeldInput::Mouse {
+                    button: held_button,
+                    ..
+                } if held_button == button
+            )
+        }),
+        InputStep::KeyDown { .. }
+        | InputStep::MouseMove { .. }
+        | InputStep::MouseDown { .. }
+        | InputStep::Wheel { .. }
+        | InputStep::Wait { .. } => false,
+    }
+}
+
 fn remove_held_input<F>(held_inputs: &mut Vec<HeldInput>, predicate: F)
 where
     F: Fn(&HeldInput) -> bool,
@@ -400,17 +431,14 @@ where
     }
 }
 
-fn release_held_inputs(
-    held_inputs: &mut Vec<HeldInput>,
-    before_input: &mut impl FnMut(&InputStep) -> Result<(), String>,
-) -> Result<(), String> {
+fn release_held_inputs(held_inputs: &mut Vec<HeldInput>) -> Result<(), String> {
     let mut errors = Vec::new();
 
     while let Some(input) = held_inputs.pop() {
         let release_step = input.release_step();
-        if let Err(error) =
-            before_input(&release_step).and_then(|_| platform::play_step(&release_step))
-        {
+        // Releasing held input is a safety cleanup, not a normal replay action.
+        // It must run even if target focus changed after the corresponding down event.
+        if let Err(error) = platform::play_step(&release_step) {
             errors.push(error);
         }
     }
@@ -689,6 +717,56 @@ mod tests {
                 x: 40,
                 y: 50,
                 ..
+            }
+        ));
+    }
+
+    #[test]
+    fn matching_up_steps_are_treated_as_held_releases() {
+        let held_inputs = vec![
+            HeldInput::Key {
+                vk: 65,
+                scan_code: 30,
+                label: "A".into(),
+            },
+            HeldInput::Mouse {
+                button: MouseButton::Left,
+                x: 40,
+                y: 50,
+            },
+        ];
+
+        assert!(step_releases_held_input(
+            &held_inputs,
+            &InputStep::KeyUp {
+                id: new_step_id(),
+                enabled: true,
+                delay_ms: 0,
+                vk: 65,
+                scan_code: 30,
+                label: "A".into(),
+            }
+        ));
+        assert!(step_releases_held_input(
+            &held_inputs,
+            &InputStep::MouseUp {
+                id: new_step_id(),
+                enabled: true,
+                delay_ms: 0,
+                button: MouseButton::Left,
+                x: 80,
+                y: 90,
+            }
+        ));
+        assert!(!step_releases_held_input(
+            &held_inputs,
+            &InputStep::KeyUp {
+                id: new_step_id(),
+                enabled: true,
+                delay_ms: 0,
+                vk: 66,
+                scan_code: 48,
+                label: "B".into(),
             }
         ));
     }

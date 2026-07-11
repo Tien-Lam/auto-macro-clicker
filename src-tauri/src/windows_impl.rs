@@ -448,12 +448,14 @@ pub fn focus_target(target: &TargetSpec) -> Result<(), String> {
         if IsIconic(hwnd) != 0 {
             ShowWindow(hwnd, SW_RESTORE);
         }
-        if SetForegroundWindow(hwnd) == 0 {
-            return Err(target_focus_error_message(
-                title,
-                exe_name,
-                &std::io::Error::last_os_error(),
-            ));
+        if GetForegroundWindow() != hwnd {
+            if SetForegroundWindow(hwnd) == 0 {
+                return Err(target_focus_error_message(
+                    title,
+                    exe_name,
+                    &std::io::Error::last_os_error(),
+                ));
+            }
         }
         if GetForegroundWindow() != hwnd {
             return Err(target_focus_mismatch_message(title, exe_name));
