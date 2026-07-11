@@ -58,6 +58,9 @@ const clampMs = (value: string): number => {
 const errorMessage = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
+const emergencyHotkeyUnavailableMessage = (status: EmergencyStopHotkeyStatus): string =>
+  `Emergency stop unavailable: ${status.error ?? status.hotkey}`;
+
 type StatusKind = "info" | "error";
 
 export default function App() {
@@ -169,7 +172,10 @@ export default function App() {
       setPlayback(loadedPlayback);
     }
     setEmergencyHotkey(loadedEmergencyHotkey);
-  }, []);
+    if (!loadedEmergencyHotkey.registered) {
+      showError(emergencyHotkeyUnavailableMessage(loadedEmergencyHotkey));
+    }
+  }, [showError]);
 
   useEffect(() => {
     let disposed = false;
@@ -210,7 +216,7 @@ export default function App() {
       listen<EmergencyStopHotkeyStatus>("emergency-stop:status", (event) => {
         setEmergencyHotkey(event.payload);
         if (!event.payload.registered) {
-          showError(`Emergency stop unavailable: ${event.payload.error ?? event.payload.hotkey}`);
+          showError(emergencyHotkeyUnavailableMessage(event.payload));
         }
       }),
       listen<string>("error", (event) => showError(event.payload)),

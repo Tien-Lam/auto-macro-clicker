@@ -262,11 +262,13 @@ fn spawn_emergency_stop_thread(
     thread::spawn(move || {
         while rx.recv().is_ok() {
             let playback_status = playback.stop(&app);
-            let recording_stopped = recorder.is_active();
-
-            if let Err(error) = recorder.discard() {
-                let _ = app.emit("error", error);
-            }
+            let recording_stopped = match recorder.discard_active() {
+                Ok(recording_stopped) => recording_stopped,
+                Err(error) => {
+                    let _ = app.emit("error", error);
+                    false
+                }
+            };
 
             let _ = app.emit(
                 "emergency-stop:fired",

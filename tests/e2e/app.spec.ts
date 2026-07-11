@@ -201,6 +201,33 @@ test("keeps recording idle when emergency stop wins a pending start command", as
   await expect(page.getByRole("button", { name: "Record" })).toBeEnabled();
 });
 
+test("does not save recording steps when emergency stop wins active stop", async ({ page }) => {
+  await page.goto("/?mockEmergencyStopDuringStopRecording=1");
+  await expect(page.getByRole("heading", { name: "Demo text click" })).toBeVisible();
+  await expect(page.locator(".timeline-row")).toHaveCount(5);
+
+  await page.getByRole("button", { name: "Record" }).click();
+  await expect(page.locator(".status-message")).toHaveText("Recording");
+
+  await page.getByRole("button", { name: "Stop Rec" }).click();
+
+  await expect(page.locator(".status-message")).toHaveText(
+    "Emergency stop: recording discarded (Ctrl+Alt+Esc)",
+  );
+  await expect(page.locator(".timeline-row")).toHaveCount(5);
+  await expect(page.getByRole("button", { name: "Run" })).toBeEnabled();
+});
+
+test("surfaces unavailable emergency stop from startup snapshot", async ({ page }) => {
+  await page.goto("/?mockEmergencyStopUnavailable=1");
+
+  const alert = page.getByRole("alert");
+  await expect(alert).toContainText(
+    "Emergency stop unavailable: Ctrl+Alt+Esc could not be registered: already in use",
+  );
+  await expect(page.locator(".status-bar")).toContainText("Stop: unavailable");
+});
+
 test("ignores stale mock auto-idle from an older run", async ({ page }) => {
   await page.goto("/");
 

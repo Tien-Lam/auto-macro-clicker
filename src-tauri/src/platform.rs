@@ -35,8 +35,14 @@ mod fallback {
         }
 
         pub fn discard(&self) -> Result<(), String> {
-            *self.active.lock() = false;
-            Ok(())
+            self.discard_active().map(|_| ())
+        }
+
+        pub fn discard_active(&self) -> Result<bool, String> {
+            let mut active = self.active.lock();
+            let was_active = *active;
+            *active = false;
+            Ok(was_active)
         }
 
         pub fn is_active(&self) -> bool {

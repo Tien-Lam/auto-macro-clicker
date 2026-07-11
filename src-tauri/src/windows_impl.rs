@@ -116,7 +116,12 @@ impl Recorder {
     }
 
     pub fn discard(&self) -> Result<(), String> {
+        self.discard_active().map(|_| ())
+    }
+
+    pub fn discard_active(&self) -> Result<bool, String> {
         let mut active = self.handle.lock();
+        let was_active = active.is_some();
         if let Some(mut hook_thread) = active.take() {
             unsafe {
                 PostThreadMessageW(hook_thread.thread_id, WM_QUIT, 0, 0);
@@ -127,7 +132,7 @@ impl Recorder {
         }
 
         *recording_context().lock() = None;
-        Ok(())
+        Ok(was_active)
     }
 
     pub fn is_active(&self) -> bool {

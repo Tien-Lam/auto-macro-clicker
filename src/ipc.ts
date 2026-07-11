@@ -2,6 +2,7 @@ import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen as tauriListen, type EventCallback, type UnlistenFn } from "@tauri-apps/api/event";
 import { createEmptyMacro } from "./macro-utils";
 import type {
+  EmergencyStopHotkeyStatus,
   GamepadInfo,
   InputStep,
   MacroProfile,
@@ -15,7 +16,7 @@ type CommandArgs = Record<string, unknown> | undefined;
 
 const isTauri = "__TAURI_INTERNALS__" in window;
 const emergencyStopHotkey = "Ctrl+Alt+Esc";
-const emergencyStopHotkeyStatus = {
+const defaultEmergencyStopHotkeyStatus = {
   hotkey: emergencyStopHotkey,
   registered: true,
   error: null,
@@ -106,8 +107,10 @@ export async function listen<T>(
 async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
   const emergencyStopDuringStartRecording =
     command === "start_recording" && mockEmergencyStopDuringStartRecordingEnabled();
+  const emergencyStopDuringStopRecording =
+    command === "stop_recording" && mockEmergencyStopDuringStopRecordingEnabled();
 
-  if (emergencyStopDuringStartRecording) {
+  if (emergencyStopDuringStartRecording || emergencyStopDuringStopRecording) {
     window.setTimeout(() => {
       mockRecording = false;
       emitMock("emergency-stop:fired", {
@@ -214,7 +217,7 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       }
       return mockPlayback as T;
     case "emergency_stop_hotkey":
-      return emergencyStopHotkeyStatus as T;
+      return mockEmergencyStopHotkeyStatus() as T;
     case "list_targets":
     case "refresh_targets":
       return [
@@ -283,6 +286,26 @@ function mockStalePlaybackHydrationEnabled(): boolean {
 
 function mockEmergencyStopDuringStartRecordingEnabled(): boolean {
   return new URLSearchParams(window.location.search).has("mockEmergencyStopDuringStartRecording");
+}
+
+function mockEmergencyStopDuringStopRecordingEnabled(): boolean {
+  return new URLSearchParams(window.location.search).has("mockEmergencyStopDuringStopRecording");
+}
+
+function mockEmergencyStopUnavailableEnabled(): boolean {
+  return new URLSearchParams(window.location.search).has("mockEmergencyStopUnavailable");
+}
+
+function mockEmergencyStopHotkeyStatus(): EmergencyStopHotkeyStatus {
+  if (mockEmergencyStopUnavailableEnabled()) {
+    return {
+      hotkey: emergencyStopHotkey,
+      registered: false,
+      error: `${emergencyStopHotkey} could not be registered: already in use`,
+    };
+  }
+
+  return defaultEmergencyStopHotkeyStatus;
 }
 
 function clearMockPlaybackIdleTimer() {
