@@ -49,7 +49,7 @@ impl MacroStore {
 
     pub fn list(&self) -> Vec<MacroProfile> {
         let mut macros = self.macros.read().clone();
-        macros.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        macros.sort_by_key(|item| std::cmp::Reverse(item.updated_at));
         macros
     }
 

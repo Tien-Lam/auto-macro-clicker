@@ -11,7 +11,7 @@ bun run lint
 bun run check:msrv
 ```
 
-`bun run lint` type-checks TypeScript and runs Clippy across all Rust targets and features with warnings denied. `bun run check:msrv` compiles the locked Rust dependency graph and all targets/features with Rust 1.88.0, matching the crate's declared minimum supported Rust version.
+`bun run lint` type-checks TypeScript and runs Clippy across all Rust targets and features with warnings denied. The repository pins the normal Rust and Clippy toolchain to 1.97.0 in `rust-toolchain.toml`, so local and CI lint results cannot change when the upstream `stable` channel advances. `bun run check:msrv` separately compiles the locked Rust dependency graph and all targets/features with Rust 1.88.0, matching the crate's declared minimum supported Rust version.
 
 ## Unit Tests
 

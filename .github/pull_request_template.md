@@ -4,7 +4,7 @@
 
 ## Validation
 
-- [ ] `bun run lint` (TypeScript and Rust Clippy/MSRV)
+- [ ] `bun run lint` (TypeScript and pinned Rust Clippy)
 - [ ] `bun run check:msrv` (locked graph on declared Rust toolchain)
 - [ ] `bun run web:build`
 - [ ] `bun run test:unit`

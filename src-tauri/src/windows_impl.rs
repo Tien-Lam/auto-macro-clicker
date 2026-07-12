@@ -430,7 +430,7 @@ pub fn list_targets() -> Result<Vec<TargetWindow>, String> {
             return Err(last_os_error("EnumWindows"));
         }
     }
-    targets.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+    targets.sort_by_key(|target| target.title.to_lowercase());
     Ok(targets)
 }
 
