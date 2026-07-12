@@ -230,6 +230,41 @@ fn native_harness_cancels_long_running_macro_before_next_input() {
 
 #[test]
 #[ignore = "requires an interactive Windows desktop and AMC_NATIVE_INTEGRATION=1"]
+fn native_harness_pre_cancelled_playback_does_not_focus_target() {
+    let _guard = native_test_lock();
+    require_native_integration();
+
+    let target = HarnessTarget::spawn();
+    let foreground_owner = HarnessTarget::spawn();
+    wait_for_foreground(foreground_owner.hwnd, Duration::from_secs(2))
+        .expect("controlled foreground owner should be foreground before playback starts");
+
+    let profile = target.profile(
+        "Native pre-cancel focus guard",
+        vec![key_down_a(), key_up_a()],
+    );
+    let cancel = Arc::new(AtomicBool::new(true));
+    let paused = Arc::new(AtomicBool::new(false));
+
+    run_profile_against_target(profile, target.hwnd, cancel, paused)
+        .expect("pre-cancelled playback should finish without side effects");
+
+    thread::sleep(Duration::from_millis(250));
+    assert_eq!(
+        unsafe { GetForegroundWindow() } as isize,
+        foreground_owner.hwnd,
+        "pre-cancelled playback should not focus the configured target"
+    );
+    let target_output = read_output(&target.output_path);
+    let foreground_output = read_output(&foreground_owner.output_path);
+    assert!(
+        !output_contains_any_a_input(&target_output) && !output_contains_any_a_input(&foreground_output),
+        "pre-cancelled playback should not inject input, target: {target_output:?}, foreground: {foreground_output:?}"
+    );
+}
+
+#[test]
+#[ignore = "requires an interactive Windows desktop and AMC_NATIVE_INTEGRATION=1"]
 fn native_harness_releases_held_key_after_cancellation() {
     let _guard = native_test_lock();
     require_native_integration();

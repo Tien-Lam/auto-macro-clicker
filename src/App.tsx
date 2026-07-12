@@ -38,6 +38,7 @@ import type {
   MacroProfile,
   PlaybackConfig,
   PlaybackStatus,
+  RecordingStatus,
   TargetSpec,
   TargetWindow,
   TriggerFired,
@@ -151,17 +152,20 @@ export default function App() {
 
   const load = useCallback(async () => {
     const playbackVersionBeforeLoad = playbackEventVersion.current;
+    const recordingVersionBeforeLoad = recordingMutationVersion.current;
     const [
       loadedMacros,
       loadedTargets,
       loadedGamepads,
       loadedPlayback,
+      loadedRecording,
       loadedEmergencyHotkey,
     ] = await Promise.all([
       invoke<MacroProfile[]>("list_macros"),
       invoke<TargetWindow[]>("list_targets"),
       invoke<GamepadInfo[]>("list_gamepads"),
       invoke<PlaybackStatus>("playback_status"),
+      invoke<RecordingStatus>("recording_status"),
       invoke<EmergencyStopHotkeyStatus>("emergency_stop_hotkey"),
     ]);
     setMacros(loadedMacros);
@@ -171,11 +175,18 @@ export default function App() {
     if (playbackEventVersion.current === playbackVersionBeforeLoad) {
       setPlayback(loadedPlayback);
     }
+    if (recordingMutationVersion.current === recordingVersionBeforeLoad) {
+      setRecording(loadedRecording.active);
+      setRecordingPending(false);
+      if (loadedRecording.active && statusKindRef.current !== "error") {
+        showStatus("Recording");
+      }
+    }
     setEmergencyHotkey(loadedEmergencyHotkey);
     if (!loadedEmergencyHotkey.registered) {
       showError(emergencyHotkeyUnavailableMessage(loadedEmergencyHotkey));
     }
-  }, [showError]);
+  }, [showError, showStatus]);
 
   useEffect(() => {
     let disposed = false;

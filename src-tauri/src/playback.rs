@@ -230,6 +230,10 @@ fn run_profile_inner(
     held_inputs: &mut Vec<HeldInput>,
     before_input: &mut impl FnMut(&InputStep) -> Result<(), String>,
 ) -> Result<(), String> {
+    if cancel.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+
     platform::focus_target(&profile.target)?;
 
     if !wait_with_controls(profile.playback.initial_delay_ms, &cancel, &paused, None) {

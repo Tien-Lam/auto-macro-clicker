@@ -156,7 +156,9 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       mockRecording = false;
       return { active: false } as RecordingStatus as T;
     case "recording_status":
-      return { active: mockRecording } as RecordingStatus as T;
+      return {
+        active: mockRecording || mockRecordingActiveHydrationEnabled(),
+      } as RecordingStatus as T;
     case "play_macro": {
       clearMockPlaybackIdleTimer();
       mockPlaybackRunId += 1;
@@ -294,6 +296,10 @@ function mockEmergencyStopDuringStopRecordingEnabled(): boolean {
 
 function mockEmergencyStopUnavailableEnabled(): boolean {
   return new URLSearchParams(window.location.search).has("mockEmergencyStopUnavailable");
+}
+
+function mockRecordingActiveHydrationEnabled(): boolean {
+  return new URLSearchParams(window.location.search).has("mockRecordingActiveHydration");
 }
 
 function mockEmergencyStopHotkeyStatus(): EmergencyStopHotkeyStatus {
