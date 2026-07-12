@@ -25,8 +25,53 @@ pub struct PlaybackRuntime {
 
 struct PlaybackInner {
     status: PlaybackStatus,
-    cancel: Option<Arc<AtomicBool>>,
+    cancel: Option<PlaybackCancel>,
     paused: Option<Arc<AtomicBool>>,
+}
+
+#[derive(Clone)]
+struct PlaybackCancel {
+    flag: Arc<AtomicBool>,
+    dispatch_gate: Arc<Mutex<()>>,
+}
+
+impl PlaybackCancel {
+    fn new() -> Self {
+        Self::from_flag(Arc::new(AtomicBool::new(false)))
+    }
+
+    fn from_flag(flag: Arc<AtomicBool>) -> Self {
+        Self {
+            flag,
+            dispatch_gate: Arc::new(Mutex::new(())),
+        }
+    }
+
+    fn request(&self) {
+        let _gate = self.dispatch_gate.lock();
+        self.flag.store(true, Ordering::SeqCst);
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.flag.load(Ordering::SeqCst)
+    }
+
+    fn flag(&self) -> &AtomicBool {
+        self.flag.as_ref()
+    }
+
+    fn run_if_not_cancelled(
+        &self,
+        action: impl FnOnce() -> Result<(), String>,
+    ) -> Result<bool, String> {
+        let _gate = self.dispatch_gate.lock();
+        if self.is_cancelled() {
+            return Ok(false);
+        }
+
+        action()?;
+        Ok(true)
+    }
 }
 
 impl Default for PlaybackRuntime {
@@ -54,7 +99,7 @@ impl PlaybackRuntime {
     }
 
     pub fn play(&self, app: AppHandle, profile: MacroProfile) -> Result<PlaybackStatus, String> {
-        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel = PlaybackCancel::new();
         let paused = Arc::new(AtomicBool::new(false));
         let status = PlaybackStatus {
             state: PlaybackState::Running,
@@ -132,7 +177,7 @@ impl PlaybackRuntime {
         self.transition_with_emitter(
             |inner| {
                 if let Some(cancel) = &inner.cancel {
-                    cancel.store(true, Ordering::SeqCst);
+                    cancel.request();
                 }
                 if matches!(
                     inner.status.state,
@@ -196,18 +241,33 @@ impl PlaybackRuntime {
 
 fn run_profile(
     profile: MacroProfile,
-    cancel: Arc<AtomicBool>,
+    cancel: PlaybackCancel,
     paused: Arc<AtomicBool>,
 ) -> Result<(), String> {
     let target = profile.target.clone();
-    run_profile_with_input_guard(profile, cancel, paused, move |step| {
+    run_profile_with_cancelable_input_guard(profile, cancel, paused, move |step| {
         platform::before_play_step(&target, step)
     })
 }
 
+#[cfg(feature = "native-test-harness")]
 fn run_profile_with_input_guard(
     profile: MacroProfile,
     cancel: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
+    before_input: impl FnMut(&InputStep) -> Result<(), String>,
+) -> Result<(), String> {
+    run_profile_with_cancelable_input_guard(
+        profile,
+        PlaybackCancel::from_flag(cancel),
+        paused,
+        before_input,
+    )
+}
+
+fn run_profile_with_cancelable_input_guard(
+    profile: MacroProfile,
+    cancel: PlaybackCancel,
     paused: Arc<AtomicBool>,
     mut before_input: impl FnMut(&InputStep) -> Result<(), String>,
 ) -> Result<(), String> {
@@ -225,18 +285,21 @@ fn run_profile_with_input_guard(
 
 fn run_profile_inner(
     profile: MacroProfile,
-    cancel: Arc<AtomicBool>,
+    cancel: PlaybackCancel,
     paused: Arc<AtomicBool>,
     held_inputs: &mut Vec<HeldInput>,
     before_input: &mut impl FnMut(&InputStep) -> Result<(), String>,
 ) -> Result<(), String> {
-    if cancel.load(Ordering::SeqCst) {
+    if !cancel.run_if_not_cancelled(|| platform::focus_target(&profile.target))? {
         return Ok(());
     }
 
-    platform::focus_target(&profile.target)?;
-
-    if !wait_with_controls(profile.playback.initial_delay_ms, &cancel, &paused, None) {
+    if !wait_with_controls(
+        profile.playback.initial_delay_ms,
+        cancel.flag(),
+        &paused,
+        None,
+    ) {
         return Ok(());
     }
 
@@ -252,38 +315,40 @@ fn run_profile_inner(
         .collect();
 
     for iteration in 0..max_repeats {
-        if cancel.load(Ordering::SeqCst) || deadline_expired(deadline) {
+        if cancel.is_cancelled() || deadline_expired(deadline) {
             break;
         }
 
         for step in &enabled_steps {
-            if cancel.load(Ordering::SeqCst) || deadline_expired(deadline) {
+            if cancel.is_cancelled() || deadline_expired(deadline) {
                 break;
             }
 
             let delay_ms = planned_step_delay(&profile.playback, step);
-            if !wait_with_controls(delay_ms, &cancel, &paused, deadline) {
+            if !wait_with_controls(delay_ms, cancel.flag(), &paused, deadline) {
                 return Ok(());
             }
 
             if let InputStep::Wait { duration_ms, .. } = step {
-                if !wait_with_controls(*duration_ms, &cancel, &paused, deadline) {
+                if !wait_with_controls(*duration_ms, cancel.flag(), &paused, deadline) {
                     return Ok(());
                 }
             } else {
-                if step_releases_held_input(held_inputs, step) {
-                    if let Err(error) = before_input(step) {
-                        return release_held_step_after_guard_failure(step, held_inputs, error);
-                    }
-                } else {
-                    before_input(step)?;
+                let dispatched =
+                    dispatch_input_step_if_not_cancelled(&cancel, step, held_inputs, before_input)?;
+                if !dispatched {
+                    return Ok(());
                 }
-                play_step_with_tracking(step, held_inputs)?;
             }
         }
 
         if iteration + 1 < max_repeats && profile.playback.repeat_delay_ms > 0 {
-            if !wait_with_controls(profile.playback.repeat_delay_ms, &cancel, &paused, deadline) {
+            if !wait_with_controls(
+                profile.playback.repeat_delay_ms,
+                cancel.flag(),
+                &paused,
+                deadline,
+            ) {
                 return Ok(());
             }
         }
@@ -340,6 +405,33 @@ fn play_step_with_tracking(
     platform::play_step(step)?;
     remember_or_forget_held_input(held_inputs, step);
     Ok(())
+}
+
+fn dispatch_input_step_if_not_cancelled(
+    cancel: &PlaybackCancel,
+    step: &InputStep,
+    held_inputs: &mut Vec<HeldInput>,
+    before_input: &mut impl FnMut(&InputStep) -> Result<(), String>,
+) -> Result<bool, String> {
+    let _gate = cancel.dispatch_gate.lock();
+    if cancel.is_cancelled() {
+        return Ok(false);
+    }
+
+    if step_releases_held_input(held_inputs, step) {
+        if let Err(error) = before_input(step) {
+            return release_held_step_after_guard_failure(step, held_inputs, error).map(|_| false);
+        }
+    } else {
+        before_input(step)?;
+    }
+
+    if cancel.is_cancelled() {
+        return Ok(false);
+    }
+
+    play_step_with_tracking(step, held_inputs)?;
+    Ok(true)
 }
 
 fn release_held_step_after_guard_failure(
@@ -492,7 +584,7 @@ pub(crate) fn run_profile_for_native_test(
     cancel: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
 ) -> Result<(), String> {
-    run_profile(profile, cancel, paused)
+    run_profile(profile, PlaybackCancel::from_flag(cancel), paused)
 }
 
 #[cfg(feature = "native-test-harness")]
@@ -647,6 +739,30 @@ mod tests {
         );
     }
 
+    #[test]
+    fn cancellation_request_waits_for_dispatch_gate() {
+        let cancel = PlaybackCancel::new();
+        let dispatch_gate = cancel.dispatch_gate.lock();
+        let requested_cancel = cancel.clone();
+        let (tx, rx) = mpsc::channel();
+
+        let requester = thread::spawn(move || {
+            requested_cancel.request();
+            tx.send(requested_cancel.is_cancelled())
+                .expect("test receiver should still be alive");
+        });
+
+        assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
+        assert!(!cancel.is_cancelled());
+
+        drop(dispatch_gate);
+
+        assert!(rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("request should finish after the dispatch gate is released"));
+        requester.join().expect("cancel requester should not panic");
+    }
+
     fn assert_transition_event_precedes_finish<F>(
         initial_state: PlaybackState,
         expected_transition_state: PlaybackState,
@@ -710,7 +826,7 @@ mod tests {
             state,
             macro_id: Some("macro-1".into()),
         };
-        inner.cancel = Some(Arc::new(AtomicBool::new(false)));
+        inner.cancel = Some(PlaybackCancel::new());
         inner.paused = Some(Arc::new(AtomicBool::new(false)));
     }
 

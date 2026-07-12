@@ -265,6 +265,32 @@ fn native_harness_pre_cancelled_playback_does_not_focus_target() {
 
 #[test]
 #[ignore = "requires an interactive Windows desktop and AMC_NATIVE_INTEGRATION=1"]
+fn native_harness_cancellation_from_guard_prevents_current_input_dispatch() {
+    let _guard = native_test_lock();
+    require_native_integration();
+
+    let target = HarnessTarget::spawn();
+    let profile = target.profile("Native guard cancellation", vec![key_down_a(), key_up_a()]);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let guard_cancel = cancel.clone();
+    let paused = Arc::new(AtomicBool::new(false));
+
+    native_test::run_profile_with_input_guard(profile, cancel, paused, move |_step| {
+        guard_cancel.store(true, Ordering::SeqCst);
+        Ok(())
+    })
+    .expect("cancellation from the input guard should stop playback cleanly");
+
+    thread::sleep(Duration::from_millis(250));
+    let output = read_output(&target.output_path);
+    assert!(
+        !output_contains_any_a_input(&output),
+        "cancellation from the input guard should stop the current input before SendInput, got: {output:?}"
+    );
+}
+
+#[test]
+#[ignore = "requires an interactive Windows desktop and AMC_NATIVE_INTEGRATION=1"]
 fn native_harness_releases_held_key_after_cancellation() {
     let _guard = native_test_lock();
     require_native_integration();
