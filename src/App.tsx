@@ -304,6 +304,9 @@ export default function App() {
       const next = { ...selected, steps, updatedAt: new Date().toISOString() };
       await persistMacro(next);
       showStatus(`Recorded ${steps.length} events`);
+    } catch (error) {
+      if (recordingMutationVersion.current !== mutation) return;
+      throw error;
     } finally {
       if (recordingMutationVersion.current === mutation) {
         setRecordingPending(false);
@@ -320,6 +323,9 @@ export default function App() {
       setRecording(false);
       setRecordedPreview([]);
       showStatus("Recording discarded");
+    } catch (error) {
+      if (recordingMutationVersion.current !== mutation) return;
+      throw error;
     } finally {
       if (recordingMutationVersion.current === mutation) {
         setRecordingPending(false);

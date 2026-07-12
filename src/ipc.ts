@@ -151,6 +151,9 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       return { active: true } as RecordingStatus as T;
     case "stop_recording":
       mockRecording = false;
+      if (emergencyStopDuringStopRecording) {
+        throw new Error("recording is not active");
+      }
       return mockRecordedSteps() as T;
     case "discard_recording":
       mockRecording = false;
