@@ -111,13 +111,20 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
     command === "stop_recording" &&
     (mockEmergencyStopDuringStopRecordingEnabled() ||
       mockEmergencyStopDuringStopRecordingErrorFirstEnabled());
+  const emergencyStopDuringPlaybackSave =
+    command === "save_macro" && mockEmergencyStopDuringPlaybackSaveEnabled();
 
-  if (emergencyStopDuringStartRecording || emergencyStopDuringStopRecording) {
+  if (
+    emergencyStopDuringStartRecording ||
+    emergencyStopDuringStopRecording ||
+    emergencyStopDuringPlaybackSave
+  ) {
     window.setTimeout(() => {
       mockRecording = false;
       emitMock("emergency-stop:fired", {
         hotkey: emergencyStopHotkey,
-        recordingStopped: true,
+        recordingStopped:
+          emergencyStopDuringStartRecording || emergencyStopDuringStopRecording || mockRecording,
         playback: mockPlayback,
       });
     }, mockEmergencyStopDuringStopRecordingErrorFirstEnabled() ? 160 : 40);
@@ -307,6 +314,10 @@ function mockEmergencyStopDuringStopRecordingErrorFirstEnabled(): boolean {
 
 function mockEmergencyStopUnavailableEnabled(): boolean {
   return new URLSearchParams(window.location.search).has("mockEmergencyStopUnavailable");
+}
+
+function mockEmergencyStopDuringPlaybackSaveEnabled(): boolean {
+  return new URLSearchParams(window.location.search).has("mockEmergencyStopDuringPlaybackSave");
 }
 
 function mockRecordingActiveHydrationEnabled(): boolean {

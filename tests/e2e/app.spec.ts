@@ -229,6 +229,21 @@ test("does not save recording steps when emergency stop wins active stop", async
   await expect(page.getByRole("button", { name: "Run" })).toBeEnabled();
 });
 
+test("emergency stop cancels pending playback start", async ({ page }) => {
+  await page.goto("/?mockEmergencyStopDuringPlaybackSave=1");
+  await expect(page.getByRole("heading", { name: "Demo text click" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Run" }).click();
+
+  await expect(page.locator(".status-message")).toHaveText("Emergency stop (Ctrl+Alt+Esc)");
+  await expect(page.locator(".status-bar")).toContainText("Playback: idle");
+  await expect(page.getByRole("button", { name: "Run" })).toBeEnabled();
+
+  await page.waitForTimeout(250);
+  await expect(page.locator(".status-message")).toHaveText("Emergency stop (Ctrl+Alt+Esc)");
+  await expect(page.locator(".status-bar")).toContainText("Playback: idle");
+});
+
 test("surfaces unavailable emergency stop from startup snapshot", async ({ page }) => {
   await page.goto("/?mockEmergencyStopUnavailable=1");
 

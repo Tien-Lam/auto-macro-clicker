@@ -75,6 +75,7 @@ export default function App() {
   const [query, setQuery] = useState("");
   const [recording, setRecording] = useState(false);
   const [recordingPending, setRecordingPending] = useState(false);
+  const [playbackPending, setPlaybackPending] = useState(false);
   const [recordedPreview, setRecordedPreview] = useState<InputStep[]>([]);
   const [playback, setPlayback] = useState<PlaybackStatus>({
     state: "idle",
@@ -90,6 +91,7 @@ export default function App() {
   const statusKindRef = useRef<StatusKind>("info");
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const playbackEventVersion = useRef(0);
+  const playbackStartVersion = useRef(0);
   const recordingMutationVersion = useRef(0);
 
   const showStatus = useCallback((message: string) => {
@@ -217,7 +219,9 @@ export default function App() {
         }
       }),
       listen<EmergencyStopStatus>("emergency-stop:fired", (event) => {
+        playbackStartVersion.current += 1;
         recordingMutationVersion.current += 1;
+        setPlaybackPending(false);
         setRecording(false);
         setRecordingPending(false);
         setRecordedPreview([]);
@@ -350,8 +354,22 @@ export default function App() {
 
   const playSelected = async () => {
     if (!selected) return;
-    const saved = await persistMacro(selected);
-    await invoke<PlaybackStatus>("play_macro", { id: saved.id });
+    const mutation = ++playbackStartVersion.current;
+    setPlaybackPending(true);
+    try {
+      const saved = await invoke<MacroProfile>("save_macro", { macroProfile: selected });
+      if (playbackStartVersion.current !== mutation) return;
+      setSelectedMacro(saved);
+      showStatus("Saved");
+      await invoke<PlaybackStatus>("play_macro", { id: saved.id });
+    } catch (error) {
+      if (playbackStartVersion.current !== mutation) return;
+      throw error;
+    } finally {
+      if (playbackStartVersion.current === mutation) {
+        setPlaybackPending(false);
+      }
+    }
   };
 
   const pausePlayback = async () => {
@@ -359,6 +377,8 @@ export default function App() {
   };
 
   const stopPlayback = async () => {
+    playbackStartVersion.current += 1;
+    setPlaybackPending(false);
     await invoke<PlaybackStatus>("stop_macro");
   };
 
@@ -553,7 +573,10 @@ export default function App() {
                 className={`record-button ${recording ? "active" : ""}`}
                 onClick={() => toggleRecording().catch(showError)}
                 disabled={
-                  recordingPending || playback.state !== "idle" || (!selected && recording)
+                  recordingPending ||
+                  playbackPending ||
+                  playback.state !== "idle" ||
+                  (!selected && recording)
                 }
               >
                 {recording ? <Square size={16} /> : <Circle size={16} />}
@@ -577,7 +600,8 @@ export default function App() {
                   visibleSteps.length === 0 ||
                   playback.state !== "idle" ||
                   recording ||
-                  recordingPending
+                  recordingPending ||
+                  playbackPending
                 }
               >
                 <Play size={16} />

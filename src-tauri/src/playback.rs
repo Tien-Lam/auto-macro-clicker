@@ -597,6 +597,55 @@ pub(crate) fn run_profile_with_input_guard_for_native_test(
     run_profile_with_input_guard(profile, cancel, paused, before_input)
 }
 
+#[cfg(feature = "native-test-harness")]
+pub(crate) fn run_profile_with_runtime_stop_during_input_guard_for_native_test(
+    profile: MacroProfile,
+    paused: Arc<AtomicBool>,
+) -> Result<(), String> {
+    let cancel = PlaybackCancel::new();
+    let stop_cancel = cancel.clone();
+    let (requested_tx, requested_rx) = std::sync::mpsc::channel();
+    let mut request_completed_early = false;
+    let mut stop_join = None;
+
+    let result = run_profile_with_cancelable_input_guard(profile, cancel, paused, |_step| {
+        if stop_join.is_some() {
+            return Ok(());
+        }
+
+        let stop_cancel = stop_cancel.clone();
+        let requested_tx = requested_tx.clone();
+        stop_join = Some(thread::spawn(move || {
+            stop_cancel.request();
+            let _ = requested_tx.send(());
+        }));
+
+        match requested_rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(()) => {
+                request_completed_early = true;
+                Err("runtime stop completed before the input dispatch gate was released".into())
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Ok(()),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                Err("runtime stop thread exited before requesting cancellation".into())
+            }
+        }
+    });
+
+    if !request_completed_early {
+        requested_rx
+            .recv_timeout(Duration::from_secs(2))
+            .map_err(|_| "runtime stop did not complete after input dispatch".to_string())?;
+    }
+
+    if let Some(join) = stop_join {
+        join.join()
+            .map_err(|_| "runtime stop thread panicked".to_string())?;
+    }
+
+    result
+}
+
 fn wait_with_controls(
     ms: u64,
     cancel: &AtomicBool,

@@ -526,6 +526,7 @@ pub fn focus_target(target: &TargetSpec) -> Result<(), String> {
                 current_process_id,
             ));
         }
+        ensure_window_title_matches(hwnd, title, exe_name)?;
 
         if IsIconic(hwnd) != 0 {
             ShowWindow(hwnd, SW_RESTORE);
@@ -578,6 +579,7 @@ pub fn before_play_step(target: &TargetSpec, step: &InputStep) -> Result<(), Str
                 current_process_id,
             ));
         }
+        ensure_window_title_matches(hwnd, title, exe_name)?;
 
         let foreground = GetForegroundWindow();
         if foreground != hwnd {
@@ -591,6 +593,42 @@ pub fn before_play_step(target: &TargetSpec, step: &InputStep) -> Result<(), Str
     }
 
     Ok(())
+}
+
+fn ensure_window_title_matches(
+    hwnd: HWND,
+    expected_title: &str,
+    exe_name: &str,
+) -> Result<(), String> {
+    let actual_title = current_window_title(hwnd);
+    if actual_title == expected_title {
+        return Ok(());
+    }
+
+    Err(target_title_changed_message(
+        expected_title,
+        exe_name,
+        &actual_title,
+    ))
+}
+
+fn current_window_title(hwnd: HWND) -> String {
+    unsafe {
+        let length = GetWindowTextLengthW(hwnd);
+        if length <= 0 {
+            return String::new();
+        }
+
+        let mut buffer = vec![0u16; length as usize + 1];
+        let copied = GetWindowTextW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32);
+        if copied <= 0 {
+            return String::new();
+        }
+
+        String::from_utf16_lossy(&buffer[..copied as usize])
+            .trim()
+            .to_string()
+    }
 }
 
 fn ensure_mouse_point_targets_window(
@@ -834,6 +872,18 @@ fn target_changed_message(
         target_name(title, exe_name),
         actual_process_id,
         expected_process_id
+    )
+}
+
+fn target_title_changed_message(title: &str, exe_name: &str, actual_title: &str) -> String {
+    format!(
+        "Target window changed: {} is now titled '{}'. Refresh targets and select the intended window before replay.",
+        target_name(title, exe_name),
+        if actual_title.trim().is_empty() {
+            "<empty>"
+        } else {
+            actual_title
+        }
     )
 }
 

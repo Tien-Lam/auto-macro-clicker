@@ -4,7 +4,10 @@ mod playback;
 mod storage;
 mod triggers;
 
-use std::{sync::mpsc, thread};
+use std::{
+    sync::{mpsc, Arc},
+    thread,
+};
 
 #[cfg(feature = "native-test-harness")]
 #[doc(hidden)]
@@ -37,6 +40,13 @@ pub mod native_test {
             before_input,
         )
     }
+
+    pub fn run_profile_with_runtime_stop_during_input_guard(
+        profile: MacroProfile,
+        paused: Arc<AtomicBool>,
+    ) -> Result<(), String> {
+        playback::run_profile_with_runtime_stop_during_input_guard_for_native_test(profile, paused)
+    }
 }
 
 use model::{
@@ -55,18 +65,20 @@ pub struct AppState {
     recorder: Recorder,
     playback: PlaybackRuntime,
     triggers: TriggerRuntime,
-    record_play_gate: Mutex<()>,
+    record_play_gate: Arc<Mutex<()>>,
 }
 
 impl AppState {
     fn new(store: MacroStore, app: AppHandle) -> Self {
         let recorder = Recorder::new();
         let playback = PlaybackRuntime::new();
+        let record_play_gate = Arc::new(Mutex::new(()));
         let (emergency_stop_tx, emergency_stop_rx) = mpsc::channel();
         spawn_emergency_stop_thread(
             app.clone(),
             recorder.clone(),
             playback.clone(),
+            record_play_gate.clone(),
             emergency_stop_rx,
         );
 
@@ -75,7 +87,7 @@ impl AppState {
             recorder,
             playback,
             triggers: TriggerRuntime::new(app, emergency_stop_tx),
-            record_play_gate: Mutex::new(()),
+            record_play_gate,
         }
     }
 }
@@ -257,10 +269,12 @@ fn spawn_emergency_stop_thread(
     app: AppHandle,
     recorder: Recorder,
     playback: PlaybackRuntime,
+    record_play_gate: Arc<Mutex<()>>,
     rx: mpsc::Receiver<()>,
 ) {
     thread::spawn(move || {
         while rx.recv().is_ok() {
+            let _gate = record_play_gate.lock();
             let playback_status = playback.stop(&app);
             let recording_stopped = match recorder.discard_active() {
                 Ok(recording_stopped) => recording_stopped,
