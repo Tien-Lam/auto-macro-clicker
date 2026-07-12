@@ -62,6 +62,9 @@ const errorMessage = (error: unknown): string =>
 const emergencyHotkeyUnavailableMessage = (status: EmergencyStopHotkeyStatus): string =>
   `Emergency stop unavailable: ${status.error ?? status.hotkey}`;
 
+const isRecordingInactiveError = (error: unknown): boolean =>
+  errorMessage(error) === "recording is not active";
+
 type StatusKind = "info" | "error";
 
 export default function App() {
@@ -306,6 +309,12 @@ export default function App() {
       showStatus(`Recorded ${steps.length} events`);
     } catch (error) {
       if (recordingMutationVersion.current !== mutation) return;
+      if (recording && isRecordingInactiveError(error)) {
+        setRecording(false);
+        setRecordedPreview([]);
+        showStatus("Recording stopped");
+        return;
+      }
       throw error;
     } finally {
       if (recordingMutationVersion.current === mutation) {
@@ -325,6 +334,12 @@ export default function App() {
       showStatus("Recording discarded");
     } catch (error) {
       if (recordingMutationVersion.current !== mutation) return;
+      if (isRecordingInactiveError(error)) {
+        setRecording(false);
+        setRecordedPreview([]);
+        showStatus("Recording discarded");
+        return;
+      }
       throw error;
     } finally {
       if (recordingMutationVersion.current === mutation) {

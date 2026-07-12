@@ -149,6 +149,7 @@ test("reports target permission playback failures in the status bar", async ({ p
 
 test("keeps the emergency stop hotkey reserved", async ({ page }) => {
   await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Demo text click" })).toBeVisible();
 
   await page.getByRole("button", { name: "hotkey" }).click();
   await page.getByPlaceholder("Ctrl+Alt+P").fill("Ctrl+Alt+Esc");
@@ -159,6 +160,7 @@ test("keeps the emergency stop hotkey reserved", async ({ page }) => {
 
 test("rejects reserved emergency stop hotkey on save", async ({ page }) => {
   await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Demo text click" })).toBeVisible();
 
   await page.getByRole("button", { name: "hotkey" }).click();
   await page.getByPlaceholder("Ctrl+Alt+P").fill("Ctrl+Alt+Esc");
@@ -211,7 +213,7 @@ test("hydrates active recording state after startup", async ({ page }) => {
 });
 
 test("does not save recording steps when emergency stop wins active stop", async ({ page }) => {
-  await page.goto("/?mockEmergencyStopDuringStopRecording=1");
+  await page.goto("/?mockEmergencyStopDuringStopRecordingErrorFirst=1");
   await expect(page.getByRole("heading", { name: "Demo text click" })).toBeVisible();
   await expect(page.locator(".timeline-row")).toHaveCount(5);
 

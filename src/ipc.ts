@@ -108,7 +108,9 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
   const emergencyStopDuringStartRecording =
     command === "start_recording" && mockEmergencyStopDuringStartRecordingEnabled();
   const emergencyStopDuringStopRecording =
-    command === "stop_recording" && mockEmergencyStopDuringStopRecordingEnabled();
+    command === "stop_recording" &&
+    (mockEmergencyStopDuringStopRecordingEnabled() ||
+      mockEmergencyStopDuringStopRecordingErrorFirstEnabled());
 
   if (emergencyStopDuringStartRecording || emergencyStopDuringStopRecording) {
     window.setTimeout(() => {
@@ -118,7 +120,7 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
         recordingStopped: true,
         playback: mockPlayback,
       });
-    }, 40);
+    }, mockEmergencyStopDuringStopRecordingErrorFirstEnabled() ? 160 : 40);
   }
 
   await new Promise((resolve) => window.setTimeout(resolve, 120));
@@ -295,6 +297,12 @@ function mockEmergencyStopDuringStartRecordingEnabled(): boolean {
 
 function mockEmergencyStopDuringStopRecordingEnabled(): boolean {
   return new URLSearchParams(window.location.search).has("mockEmergencyStopDuringStopRecording");
+}
+
+function mockEmergencyStopDuringStopRecordingErrorFirstEnabled(): boolean {
+  return new URLSearchParams(window.location.search).has(
+    "mockEmergencyStopDuringStopRecordingErrorFirst",
+  );
 }
 
 function mockEmergencyStopUnavailableEnabled(): boolean {
