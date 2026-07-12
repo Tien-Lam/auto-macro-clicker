@@ -4,13 +4,14 @@ Testing is a required delivery gate. Use the lowest tier that gives useful signa
 
 ## Static Checks
 
-Command:
+Commands:
 
 ```powershell
 bun run lint
+bun run check:msrv
 ```
 
-This type-checks TypeScript and runs Clippy across all Rust targets and features with warnings denied. Clippy honors the crate's declared Rust version and therefore also blocks use of standard-library APIs newer than the supported MSRV.
+`bun run lint` type-checks TypeScript and runs Clippy across all Rust targets and features with warnings denied. `bun run check:msrv` compiles the locked Rust dependency graph and all targets/features with Rust 1.88.0, matching the crate's declared minimum supported Rust version.
 
 ## Unit Tests
 

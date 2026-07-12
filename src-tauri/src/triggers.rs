@@ -1,9 +1,12 @@
 use std::{
     collections::HashMap,
-    sync::{mpsc, Arc},
+    sync::{atomic::AtomicU64, mpsc, Arc},
     thread,
     time::{Duration, Instant},
 };
+
+#[cfg(windows)]
+use std::sync::atomic::Ordering;
 
 use gilrs::{EventType, Gilrs};
 use parking_lot::RwLock;
@@ -22,9 +25,13 @@ pub struct TriggerRuntime {
 }
 
 impl TriggerRuntime {
-    pub fn new(app: AppHandle, emergency_stop_tx: mpsc::Sender<()>) -> Self {
+    pub fn new(
+        app: AppHandle,
+        emergency_stop_tx: mpsc::Sender<()>,
+        emergency_epoch: Arc<AtomicU64>,
+    ) -> Self {
         Self {
-            hotkeys: HotkeyRuntime::new(app.clone(), emergency_stop_tx),
+            hotkeys: HotkeyRuntime::new(app.clone(), emergency_stop_tx, emergency_epoch),
             gamepads: GamepadRuntime::new(app),
         }
     }
@@ -172,7 +179,7 @@ fn spawn_gamepad_thread(
                     let bindings = bindings.read().clone();
 
                     for binding in bindings {
-                        let device_matches = binding.device.as_ref().map_or(true, |expected| {
+                        let device_matches = binding.device.as_ref().is_none_or(|expected| {
                             expected == &device_id || expected == &device_name
                         });
                         if device_matches && binding.button.eq_ignore_ascii_case(&button_name) {
@@ -207,7 +214,11 @@ enum HotkeyCommand {
 
 #[cfg(windows)]
 impl HotkeyRuntime {
-    fn new(app: AppHandle, emergency_stop_tx: mpsc::Sender<()>) -> Self {
+    fn new(
+        app: AppHandle,
+        emergency_stop_tx: mpsc::Sender<()>,
+        emergency_epoch: Arc<AtomicU64>,
+    ) -> Self {
         let (tx, rx) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::channel();
         let emergency_stop_status = Arc::new(RwLock::new(EmergencyStopHotkeyStatus {
@@ -217,7 +228,16 @@ impl HotkeyRuntime {
         }));
         thread::spawn({
             let status = emergency_stop_status.clone();
-            move || hotkey_thread(app, rx, emergency_stop_tx, status, ready_tx)
+            move || {
+                hotkey_thread(
+                    app,
+                    rx,
+                    emergency_stop_tx,
+                    emergency_epoch,
+                    status,
+                    ready_tx,
+                )
+            }
         });
 
         if ready_rx.recv_timeout(Duration::from_secs(2)).is_err() {
@@ -255,7 +275,11 @@ struct HotkeyRuntime;
 
 #[cfg(not(windows))]
 impl HotkeyRuntime {
-    fn new(_app: AppHandle, _emergency_stop_tx: mpsc::Sender<()>) -> Self {
+    fn new(
+        _app: AppHandle,
+        _emergency_stop_tx: mpsc::Sender<()>,
+        _emergency_epoch: Arc<AtomicU64>,
+    ) -> Self {
         Self
     }
 
@@ -277,6 +301,7 @@ fn hotkey_thread(
     app: AppHandle,
     rx: mpsc::Receiver<HotkeyCommand>,
     emergency_stop_tx: mpsc::Sender<()>,
+    emergency_epoch: Arc<AtomicU64>,
     emergency_stop_status: Arc<RwLock<EmergencyStopHotkeyStatus>>,
     ready_tx: mpsc::Sender<()>,
 ) {
@@ -432,7 +457,7 @@ fn hotkey_thread(
                 if msg.message == WM_HOTKEY {
                     let id = msg.wParam as i32;
                     if id == EMERGENCY_STOP_ID && emergency_stop_registered {
-                        let _ = emergency_stop_tx.send(());
+                        let _ = signal_emergency_stop(&emergency_epoch, &emergency_stop_tx);
                     } else if let Some(binding) = registered.get(&id) {
                         let _ = app.emit(
                             "trigger:fired",
@@ -451,6 +476,17 @@ fn hotkey_thread(
 
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[cfg(windows)]
+fn signal_emergency_stop(
+    emergency_epoch: &AtomicU64,
+    emergency_stop_tx: &mpsc::Sender<()>,
+) -> Result<(), String> {
+    emergency_epoch.fetch_add(1, Ordering::SeqCst);
+    emergency_stop_tx
+        .send(())
+        .map_err(|error| format!("failed to queue emergency stop: {error}"))
 }
 
 #[cfg(windows)]
@@ -641,5 +677,16 @@ mod tests {
         };
 
         ensure_emergency_stop_available(&status).unwrap();
+    }
+
+    #[test]
+    fn emergency_epoch_advances_before_stop_is_queued() {
+        let epoch = AtomicU64::new(7);
+        let (tx, rx) = mpsc::channel();
+
+        signal_emergency_stop(&epoch, &tx).unwrap();
+
+        assert_eq!(epoch.load(Ordering::SeqCst), 8);
+        rx.try_recv().expect("emergency stop should be queued");
     }
 }

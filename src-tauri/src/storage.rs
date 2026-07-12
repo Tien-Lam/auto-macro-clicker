@@ -65,9 +65,13 @@ impl MacroStore {
         validate_schema_versions(std::slice::from_ref(&macro_profile))?;
 
         let mut macros = self.macros.write();
+        let mut next_macros = macros.clone();
         let now = Utc::now();
 
-        if let Some(existing) = macros.iter_mut().find(|item| item.id == macro_profile.id) {
+        if let Some(existing) = next_macros
+            .iter_mut()
+            .find(|item| item.id == macro_profile.id)
+        {
             macro_profile.created_at = existing.created_at;
             macro_profile.updated_at = now;
             *existing = macro_profile.clone();
@@ -76,20 +80,23 @@ impl MacroStore {
                 macro_profile.created_at = now;
             }
             macro_profile.updated_at = now;
-            macros.push(macro_profile.clone());
+            next_macros.push(macro_profile.clone());
         }
 
-        self.persist_locked(&macros)?;
+        self.persist_locked(&next_macros)?;
+        *macros = next_macros;
         Ok(macro_profile)
     }
 
     pub fn delete(&self, id: &str) -> Result<bool> {
         let mut macros = self.macros.write();
-        let len_before = macros.len();
-        macros.retain(|item| item.id != id);
-        let removed = macros.len() != len_before;
+        let mut next_macros = macros.clone();
+        let len_before = next_macros.len();
+        next_macros.retain(|item| item.id != id);
+        let removed = next_macros.len() != len_before;
         if removed {
-            self.persist_locked(&macros)?;
+            self.persist_locked(&next_macros)?;
+            *macros = next_macros;
         }
         Ok(removed)
     }
@@ -212,6 +219,32 @@ mod tests {
         assert!(error.contains("unsupported schema version"));
         assert!(store.list().is_empty());
 
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn failed_persistence_does_not_mutate_in_memory_store() {
+        let path = std::env::temp_dir().join(format!(
+            "auto_macro_clicker_test_{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let tmp_path = path.with_extension("json.tmp");
+        let store = MacroStore::open(&path).unwrap();
+        let original = store.save(MacroProfile::empty("Original")).unwrap();
+        fs::create_dir(&tmp_path).unwrap();
+
+        let mut changed = original.clone();
+        changed.name = "Unsaved change".into();
+        assert!(store.save(changed).is_err());
+        assert_eq!(store.get(&original.id).unwrap().name, "Original");
+
+        assert!(store.delete(&original.id).is_err());
+        assert_eq!(store.get(&original.id).unwrap().name, "Original");
+
+        let reopened = MacroStore::open(&path).unwrap();
+        assert_eq!(reopened.get(&original.id).unwrap().name, "Original");
+
+        let _ = fs::remove_dir(tmp_path);
         let _ = fs::remove_file(path);
     }
 

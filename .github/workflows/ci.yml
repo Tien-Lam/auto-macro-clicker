@@ -22,9 +22,17 @@ jobs:
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Install declared Rust MSRV
+        run: rustup toolchain install 1.88.0 --profile minimal
 
       - name: Install frontend dependencies
         run: bun install --frozen-lockfile
+
+      - name: Check declared Rust MSRV
+        run: bun run check:msrv
 
       - name: Lint TypeScript and Rust
         run: bun run lint

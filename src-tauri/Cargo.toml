@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Windows-first desktop macro recorder and clicker"
 authors = ["Auto Macro Clicker"]
 edition = "2021"
-rust-version = "1.77"
+rust-version = "1.88"
 
 [lib]
 name = "auto_macro_clicker_lib"

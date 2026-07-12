@@ -84,7 +84,6 @@ impl AppState {
             recorder.clone(),
             playback.clone(),
             record_play_gate.clone(),
-            emergency_epoch.clone(),
             emergency_stop_rx,
         );
 
@@ -92,7 +91,7 @@ impl AppState {
             store,
             recorder,
             playback,
-            triggers: TriggerRuntime::new(app, emergency_stop_tx),
+            triggers: TriggerRuntime::new(app, emergency_stop_tx, emergency_epoch.clone()),
             record_play_gate,
             emergency_epoch,
         }
@@ -297,7 +296,6 @@ fn spawn_emergency_stop_thread(
     recorder: Recorder,
     playback: PlaybackRuntime,
     record_play_gate: Arc<Mutex<()>>,
-    emergency_epoch: Arc<AtomicU64>,
     rx: mpsc::Receiver<()>,
 ) {
     thread::spawn(move || {
@@ -320,7 +318,6 @@ fn spawn_emergency_stop_thread(
                     playback: playback_status,
                 },
             );
-            emergency_epoch.fetch_add(1, Ordering::SeqCst);
         }
     });
 }
