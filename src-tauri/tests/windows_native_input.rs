@@ -192,13 +192,13 @@ fn native_harness_refuses_window_target_mouse_point_outside_target() {
 
 #[test]
 #[ignore = "requires an interactive Windows desktop and AMC_NATIVE_INTEGRATION=1"]
-fn native_harness_refuses_window_target_title_change() {
+fn native_harness_allows_window_target_title_change() {
     let _guard = native_test_lock();
     require_native_integration();
 
     let target = HarnessTarget::spawn();
     let profile = target.profile(
-        "Native title identity guard",
+        "Native mutable title target",
         vec![key_down_a(), key_up_a()],
     );
     let changed_title = wide("AMC Native Input Retargeted");
@@ -213,19 +213,49 @@ fn native_harness_refuses_window_target_title_change() {
     let cancel = Arc::new(AtomicBool::new(false));
     let paused = Arc::new(AtomicBool::new(false));
 
+    run_profile_against_target(profile, target.hwnd, cancel, paused)
+        .expect("title changes should not invalidate the same hwnd and process target");
+
+    thread::sleep(Duration::from_millis(250));
+    let output = read_output(&target.output_path);
+    assert!(
+        output_contains_complete_a_sequence(&output),
+        "title-changed target should receive the complete key sequence, got: {output:?}"
+    );
+}
+
+#[test]
+#[ignore = "requires an interactive Windows desktop and AMC_NATIVE_INTEGRATION=1"]
+fn native_harness_refuses_window_target_executable_mismatch() {
+    let _guard = native_test_lock();
+    require_native_integration();
+
+    let target = HarnessTarget::spawn();
+    let mut profile = target.profile(
+        "Native executable identity guard",
+        vec![key_down_a(), key_up_a()],
+    );
+    if let TargetSpec::Window { exe_name, .. } = &mut profile.target {
+        *exe_name = "unexpected-target.exe".into();
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    let paused = Arc::new(AtomicBool::new(false));
+
     let error = run_profile_against_target(profile, target.hwnd, cancel, paused)
-        .expect_err("title change should invalidate the selected target");
+        .expect_err("executable mismatch should invalidate the selected target");
 
     assert!(
-        error.contains("Target window changed") && error.contains("AMC Native Input Retargeted"),
-        "title-change error should explain that the selected target identity changed, got: {error}"
+        error.contains("Target window changed")
+            && error.contains("unexpected-target.exe")
+            && error.contains(&target.exe_name),
+        "executable-mismatch error should explain that target identity changed, got: {error}"
     );
 
     thread::sleep(Duration::from_millis(250));
     let output = read_output(&target.output_path);
     assert!(
         !output_contains_any_a_input(&output),
-        "title-changed target should not receive input, got: {output:?}"
+        "executable-mismatched target should not receive input, got: {output:?}"
     );
 }
 
@@ -330,7 +360,7 @@ fn native_harness_cancellation_from_guard_prevents_current_input_dispatch() {
 
 #[test]
 #[ignore = "requires an interactive Windows desktop and AMC_NATIVE_INTEGRATION=1"]
-fn native_harness_runtime_stop_during_guard_waits_for_dispatch_and_releases_held_input() {
+fn native_harness_runtime_stop_during_guard_prevents_current_input_dispatch() {
     let _guard = native_test_lock();
     require_native_integration();
 
@@ -344,13 +374,11 @@ fn native_harness_runtime_stop_during_guard_waits_for_dispatch_and_releases_held
     native_test::run_profile_with_runtime_stop_during_input_guard(profile, paused)
         .expect("runtime stop during the input guard should stop playback cleanly");
 
-    let matched = wait_for_output(&target.output_path, Duration::from_secs(2), |output| {
-        output_contains_key_down_and_up(output, 65) && !output_contains_any_b_input(output)
-    });
+    thread::sleep(Duration::from_millis(250));
     let output = read_output(&target.output_path);
     assert!(
-        matched,
-        "runtime stop should wait for the in-flight input, release held A, and stop before B, got: {output:?}"
+        !output_contains_any_a_input(&output) && !output_contains_any_b_input(&output),
+        "runtime stop should become visible during the guard and prevent the current input before SendInput, got: {output:?}"
     );
 }
 

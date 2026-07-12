@@ -93,14 +93,17 @@ export default function App() {
   const playbackEventVersion = useRef(0);
   const playbackStartVersion = useRef(0);
   const recordingMutationVersion = useRef(0);
+  const emergencyStatusActive = useRef(false);
 
   const showStatus = useCallback((message: string) => {
+    emergencyStatusActive.current = false;
     statusKindRef.current = "info";
     setStatus(message);
     setStatusKind("info");
   }, []);
 
   const showError = useCallback((error: unknown) => {
+    emergencyStatusActive.current = false;
     statusKindRef.current = "error";
     setStatus(errorMessage(error));
     setStatusKind("error");
@@ -204,6 +207,7 @@ export default function App() {
       listen<PlaybackStatus>("playback:state", (event) => {
         playbackEventVersion.current += 1;
         setPlayback(event.payload);
+        if (event.payload.state === "idle" && emergencyStatusActive.current) return;
         if (event.payload.state !== "idle" || statusKindRef.current !== "error") {
           showStatus(`Playback ${event.payload.state}`);
         }
@@ -228,8 +232,9 @@ export default function App() {
         showStatus(
           event.payload.recordingStopped
             ? `Emergency stop: recording discarded (${event.payload.hotkey})`
-            : `Emergency stop (${event.payload.hotkey})`,
+              : `Emergency stop (${event.payload.hotkey})`,
         );
+        emergencyStatusActive.current = true;
       }),
       listen<EmergencyStopHotkeyStatus>("emergency-stop:status", (event) => {
         setEmergencyHotkey(event.payload);
@@ -304,15 +309,26 @@ export default function App() {
         return;
       }
 
-      const steps = await invoke<InputStep[]>("stop_recording");
+      const saved = await invoke<MacroProfile>("finish_recording", {
+        macroProfile: { ...selected, updatedAt: new Date().toISOString() },
+      });
+      setSelectedMacro(saved);
       if (recordingMutationVersion.current !== mutation) return;
       setRecording(false);
       setRecordedPreview([]);
-      const next = { ...selected, steps, updatedAt: new Date().toISOString() };
-      await persistMacro(next);
-      showStatus(`Recorded ${steps.length} events`);
+      showStatus(`Recorded ${saved.steps.length} events`);
     } catch (error) {
       if (recordingMutationVersion.current !== mutation) return;
+      if (recording) {
+        try {
+          const latest = await invoke<RecordingStatus>("recording_status");
+          if (recordingMutationVersion.current !== mutation) return;
+          setRecording(latest.active);
+          if (!latest.active) setRecordedPreview([]);
+        } catch {
+          // Preserve the local state when authoritative reconciliation is unavailable.
+        }
+      }
       if (recording && isRecordingInactiveError(error)) {
         setRecording(false);
         setRecordedPreview([]);
@@ -576,6 +592,7 @@ export default function App() {
                   recordingPending ||
                   playbackPending ||
                   playback.state !== "idle" ||
+                  (!recording && !emergencyHotkey.registered) ||
                   (!selected && recording)
                 }
               >
@@ -601,7 +618,8 @@ export default function App() {
                   playback.state !== "idle" ||
                   recording ||
                   recordingPending ||
-                  playbackPending
+                  playbackPending ||
+                  !emergencyHotkey.registered
                 }
               >
                 <Play size={16} />

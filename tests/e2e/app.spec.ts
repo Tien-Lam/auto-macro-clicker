@@ -244,6 +244,52 @@ test("emergency stop cancels pending playback start", async ({ page }) => {
   await expect(page.locator(".status-bar")).toContainText("Playback: idle");
 });
 
+test("emergency stop cancels pending recording finalization", async ({ page }) => {
+  await page.goto("/?mockEmergencyStopDuringPlaybackSave=1");
+  await expect(page.getByRole("heading", { name: "Demo text click" })).toBeVisible();
+  await expect(page.locator(".timeline-row")).toHaveCount(5);
+
+  await page.getByRole("button", { name: "Record" }).click();
+  await expect(page.locator(".status-message")).toHaveText("Recording");
+  await page.getByRole("button", { name: "Stop Rec" }).click();
+
+  await expect(page.locator(".status-message")).toHaveText(
+    "Emergency stop: recording discarded (Ctrl+Alt+Esc)",
+  );
+  await page.waitForTimeout(250);
+  await expect(page.locator(".status-message")).toHaveText(
+    "Emergency stop: recording discarded (Ctrl+Alt+Esc)",
+  );
+  await expect(page.locator(".timeline-row")).toHaveCount(5);
+});
+
+test("reconciles recording idle after finalization persistence fails", async ({ page }) => {
+  await page.goto("/?mockRecordingFinalizationFailure=1");
+  await expect(page.getByRole("heading", { name: "Demo text click" })).toBeVisible();
+  await expect(page.locator(".timeline-row")).toHaveCount(5);
+
+  await page.getByRole("button", { name: "Record" }).click();
+  await expect(page.locator(".status-bar")).toContainText("Recording: active");
+  await page.getByRole("button", { name: "Stop Rec" }).click();
+
+  await expect(page.getByRole("alert")).toContainText("failed to persist finalized recording");
+  await expect(page.locator(".status-bar")).toContainText("Recording: idle");
+  await expect(page.getByRole("button", { name: "Record" })).toBeEnabled();
+  await expect(page.locator(".timeline-row")).toHaveCount(5);
+});
+
+test("keeps emergency status after playback reaches idle", async ({ page }) => {
+  await page.goto("/?mockEmergencyStopDuringPlaybackRun=1");
+  await expect(page.getByRole("heading", { name: "Demo text click" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Run" }).click();
+
+  await expect(page.locator(".status-message")).toHaveText("Emergency stop (Ctrl+Alt+Esc)");
+  await expect(page.locator(".status-bar")).toContainText("Playback: idle");
+  await page.waitForTimeout(250);
+  await expect(page.locator(".status-message")).toHaveText("Emergency stop (Ctrl+Alt+Esc)");
+});
+
 test("surfaces unavailable emergency stop from startup snapshot", async ({ page }) => {
   await page.goto("/?mockEmergencyStopUnavailable=1");
 
@@ -252,6 +298,8 @@ test("surfaces unavailable emergency stop from startup snapshot", async ({ page 
     "Emergency stop unavailable: Ctrl+Alt+Esc could not be registered: already in use",
   );
   await expect(page.locator(".status-bar")).toContainText("Stop: unavailable");
+  await expect(page.getByRole("button", { name: "Record" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Run" })).toBeDisabled();
 });
 
 test("ignores stale mock auto-idle from an older run", async ({ page }) => {

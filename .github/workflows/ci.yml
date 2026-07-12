@@ -26,7 +26,7 @@ jobs:
       - name: Install frontend dependencies
         run: bun install --frozen-lockfile
 
-      - name: Type-check frontend
+      - name: Lint TypeScript and Rust
         run: bun run lint
 
       - name: Build frontend

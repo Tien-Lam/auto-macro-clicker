@@ -105,26 +105,39 @@ export async function listen<T>(
 }
 
 async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
+  if (
+    mockEmergencyStopUnavailableEnabled() &&
+    (command === "start_recording" || command === "play_macro")
+  ) {
+    throw new Error(
+      `native input is disabled because emergency stop ${emergencyStopHotkey} is unavailable: already in use`,
+    );
+  }
+
   const emergencyStopDuringStartRecording =
     command === "start_recording" && mockEmergencyStopDuringStartRecordingEnabled();
-  const emergencyStopDuringStopRecording =
-    command === "stop_recording" &&
+  const emergencyStopDuringRecordingFinalization =
+    command === "finish_recording" &&
     (mockEmergencyStopDuringStopRecordingEnabled() ||
-      mockEmergencyStopDuringStopRecordingErrorFirstEnabled());
+      mockEmergencyStopDuringStopRecordingErrorFirstEnabled() ||
+      mockEmergencyStopDuringPlaybackSaveEnabled());
   const emergencyStopDuringPlaybackSave =
     command === "save_macro" && mockEmergencyStopDuringPlaybackSaveEnabled();
 
   if (
     emergencyStopDuringStartRecording ||
-    emergencyStopDuringStopRecording ||
+    emergencyStopDuringRecordingFinalization ||
     emergencyStopDuringPlaybackSave
   ) {
     window.setTimeout(() => {
+      const recordingWasActive = mockRecording;
       mockRecording = false;
       emitMock("emergency-stop:fired", {
         hotkey: emergencyStopHotkey,
         recordingStopped:
-          emergencyStopDuringStartRecording || emergencyStopDuringStopRecording || mockRecording,
+          emergencyStopDuringStartRecording ||
+          emergencyStopDuringRecordingFinalization ||
+          recordingWasActive,
         playback: mockPlayback,
       });
     }, mockEmergencyStopDuringStopRecordingErrorFirstEnabled() ? 160 : 40);
@@ -154,15 +167,35 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       return (mockMacros.length !== before) as T;
     }
     case "start_recording":
-      if (!emergencyStopDuringStartRecording) {
-        mockRecording = true;
+      if (emergencyStopDuringStartRecording) {
+        throw new Error("native input command was cancelled by emergency stop");
       }
+      mockRecording = true;
       return { active: true } as RecordingStatus as T;
+    case "finish_recording": {
+      mockRecording = false;
+      if (emergencyStopDuringRecordingFinalization) {
+        throw new Error("native input command was cancelled by emergency stop");
+      }
+      if (mockRecordingFinalizationFailureEnabled()) {
+        throw new Error("failed to persist finalized recording");
+      }
+      const macroProfile = args?.macroProfile as MacroProfile;
+      const next = {
+        ...macroProfile,
+        steps: mockRecordedSteps(),
+        updatedAt: new Date().toISOString(),
+      };
+      const index = mockMacros.findIndex((item) => item.id === next.id);
+      if (index >= 0) {
+        mockMacros[index] = next;
+      } else {
+        mockMacros.unshift(next);
+      }
+      return structuredClone(next) as T;
+    }
     case "stop_recording":
       mockRecording = false;
-      if (emergencyStopDuringStopRecording) {
-        throw new Error("recording is not active");
-      }
       return mockRecordedSteps() as T;
     case "discard_recording":
       mockRecording = false;
@@ -177,6 +210,26 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       const runId = mockPlaybackRunId;
       mockPlayback = { state: "running", macroId: args?.id as string };
       emitMock("playback:state", mockPlayback);
+
+      if (mockEmergencyStopDuringPlaybackRunEnabled()) {
+        window.setTimeout(() => {
+          if (runId !== mockPlaybackRunId) return;
+          mockPlayback = { state: "stopping", macroId: args?.id as string };
+          emitMock("playback:state", mockPlayback);
+          emitMock("emergency-stop:fired", {
+            hotkey: emergencyStopHotkey,
+            recordingStopped: false,
+            playback: mockPlayback,
+          });
+        }, 40);
+        mockPlaybackIdleTimer = window.setTimeout(() => {
+          if (runId !== mockPlaybackRunId) return;
+          mockPlayback = { state: "idle", macroId: null };
+          emitMock("playback:state", mockPlayback);
+          mockPlaybackIdleTimer = null;
+        }, 80);
+        return mockPlayback as T;
+      }
 
       if (mockShouldFailPlayback(args?.id as string)) {
         emitMock(
@@ -320,8 +373,16 @@ function mockEmergencyStopDuringPlaybackSaveEnabled(): boolean {
   return new URLSearchParams(window.location.search).has("mockEmergencyStopDuringPlaybackSave");
 }
 
+function mockEmergencyStopDuringPlaybackRunEnabled(): boolean {
+  return new URLSearchParams(window.location.search).has("mockEmergencyStopDuringPlaybackRun");
+}
+
 function mockRecordingActiveHydrationEnabled(): boolean {
   return new URLSearchParams(window.location.search).has("mockRecordingActiveHydration");
+}
+
+function mockRecordingFinalizationFailureEnabled(): boolean {
+  return new URLSearchParams(window.location.search).has("mockRecordingFinalizationFailure");
 }
 
 function mockEmergencyStopHotkeyStatus(): EmergencyStopHotkeyStatus {

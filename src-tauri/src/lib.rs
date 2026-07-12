@@ -5,7 +5,10 @@ mod storage;
 mod triggers;
 
 use std::{
-    sync::{mpsc, Arc},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc, Arc,
+    },
     thread,
 };
 
@@ -66,6 +69,7 @@ pub struct AppState {
     playback: PlaybackRuntime,
     triggers: TriggerRuntime,
     record_play_gate: Arc<Mutex<()>>,
+    emergency_epoch: Arc<AtomicU64>,
 }
 
 impl AppState {
@@ -73,12 +77,14 @@ impl AppState {
         let recorder = Recorder::new();
         let playback = PlaybackRuntime::new();
         let record_play_gate = Arc::new(Mutex::new(()));
+        let emergency_epoch = Arc::new(AtomicU64::new(0));
         let (emergency_stop_tx, emergency_stop_rx) = mpsc::channel();
         spawn_emergency_stop_thread(
             app.clone(),
             recorder.clone(),
             playback.clone(),
             record_play_gate.clone(),
+            emergency_epoch.clone(),
             emergency_stop_rx,
         );
 
@@ -88,6 +94,7 @@ impl AppState {
             playback,
             triggers: TriggerRuntime::new(app, emergency_stop_tx),
             record_play_gate,
+            emergency_epoch,
         }
     }
 }
@@ -114,13 +121,30 @@ fn delete_macro(state: State<'_, AppState>, id: String) -> Result<bool, String> 
 
 #[tauri::command]
 fn start_recording(app: AppHandle, state: State<'_, AppState>) -> Result<RecordingStatus, String> {
+    let expected_epoch = state.emergency_epoch.load(Ordering::SeqCst);
     let _gate = state.record_play_gate.lock();
+    ensure_emergency_epoch_unchanged(expected_epoch, &state.emergency_epoch)?;
+    state.triggers.ensure_emergency_stop_available()?;
     if state.playback.status().state != PlaybackState::Idle {
         return Err("stop playback before recording".into());
     }
 
     state.recorder.start(app)?;
     Ok(RecordingStatus { active: true })
+}
+
+#[tauri::command]
+fn finish_recording(
+    state: State<'_, AppState>,
+    mut macro_profile: MacroProfile,
+) -> Result<MacroProfile, String> {
+    let expected_epoch = state.emergency_epoch.load(Ordering::SeqCst);
+    let _gate = state.record_play_gate.lock();
+    ensure_emergency_epoch_unchanged(expected_epoch, &state.emergency_epoch)?;
+
+    macro_profile.steps = state.recorder.stop()?;
+    ensure_emergency_epoch_unchanged(expected_epoch, &state.emergency_epoch)?;
+    save_macro_and_refresh_triggers(&state, macro_profile)
 }
 
 #[tauri::command]
@@ -140,7 +164,10 @@ fn play_macro(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<PlaybackStatus, String> {
+    let expected_epoch = state.emergency_epoch.load(Ordering::SeqCst);
     let _gate = state.record_play_gate.lock();
+    ensure_emergency_epoch_unchanged(expected_epoch, &state.emergency_epoch)?;
+    state.triggers.ensure_emergency_stop_available()?;
     if state.recorder.is_active() {
         return Err("stop or discard the active recording before playback".into());
     }
@@ -270,6 +297,7 @@ fn spawn_emergency_stop_thread(
     recorder: Recorder,
     playback: PlaybackRuntime,
     record_play_gate: Arc<Mutex<()>>,
+    emergency_epoch: Arc<AtomicU64>,
     rx: mpsc::Receiver<()>,
 ) {
     thread::spawn(move || {
@@ -292,8 +320,21 @@ fn spawn_emergency_stop_thread(
                     playback: playback_status,
                 },
             );
+            emergency_epoch.fetch_add(1, Ordering::SeqCst);
         }
     });
+}
+
+fn ensure_emergency_epoch_unchanged(
+    expected_epoch: u64,
+    emergency_epoch: &AtomicU64,
+) -> Result<(), String> {
+    let current_epoch = emergency_epoch.load(Ordering::SeqCst);
+    if current_epoch == expected_epoch {
+        Ok(())
+    } else {
+        Err("native input command was cancelled by emergency stop".into())
+    }
 }
 
 pub fn run() {
@@ -315,6 +356,7 @@ pub fn run() {
             save_macro,
             delete_macro,
             start_recording,
+            finish_recording,
             stop_recording,
             discard_recording,
             play_macro,
@@ -331,4 +373,19 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Auto Macro Clicker");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn emergency_epoch_rejects_commands_queued_before_or_during_stop() {
+        let epoch = AtomicU64::new(0);
+        let before_stop = epoch.load(Ordering::SeqCst);
+
+        epoch.fetch_add(1, Ordering::SeqCst);
+        assert!(ensure_emergency_epoch_unchanged(before_stop, &epoch).is_err());
+        assert!(ensure_emergency_epoch_unchanged(1, &epoch).is_ok());
+    }
 }

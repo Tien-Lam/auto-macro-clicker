@@ -2,6 +2,16 @@
 
 Testing is a required delivery gate. Use the lowest tier that gives useful signal while still running all required tiers before merge or release.
 
+## Static Checks
+
+Command:
+
+```powershell
+bun run lint
+```
+
+This type-checks TypeScript and runs Clippy across all Rust targets and features with warnings denied. Clippy honors the crate's declared Rust version and therefore also blocks use of standard-library APIs newer than the supported MSRV.
+
 ## Unit Tests
 
 Purpose: validate pure functions, serialization, scheduling rules, and UI helper behavior.
@@ -50,6 +60,7 @@ Current native harness scope:
 - Verifies replay by sending keyboard input to a known disposable target window and reading captured target-window key messages plus low-level injected key hook output.
 - Verifies replay by sending mouse move, left-click, and wheel input to a known disposable target window and reading captured target-window mouse messages, low-level injected mouse hook output, and target-route checks at the injected points.
 - Verifies cancellation by stopping a long-running macro before the next input step can be injected or delivered.
+- Verifies a runtime stop becomes visible while an input guard is running and prevents that not-yet-dispatched step from reaching `SendInput`.
 - Verifies cancellation cleanup releases a key or mouse button that was already held when cancellation happened, before the recorded post-wait release path can run.
 - Verifies foreground-loss protection by stealing focus with another controlled window during a wait step and proving the next input step is refused before injection.
 

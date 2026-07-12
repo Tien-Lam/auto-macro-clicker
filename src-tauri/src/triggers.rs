@@ -65,9 +65,28 @@ impl TriggerRuntime {
         self.hotkeys.emergency_stop_hotkey_status()
     }
 
+    pub fn ensure_emergency_stop_available(&self) -> Result<(), String> {
+        ensure_emergency_stop_available(&self.emergency_stop_hotkey_status())
+    }
+
     pub fn validate_profile(&self, macro_profile: &MacroProfile) -> Result<(), String> {
         validate_trigger(&macro_profile.trigger)
     }
+}
+
+fn ensure_emergency_stop_available(status: &EmergencyStopHotkeyStatus) -> Result<(), String> {
+    if status.registered {
+        return Ok(());
+    }
+
+    Err(format!(
+        "native input is disabled because emergency stop {} is unavailable: {}",
+        status.hotkey,
+        status
+            .error
+            .as_deref()
+            .unwrap_or("hotkey is not registered")
+    ))
 }
 
 pub fn validate_trigger(trigger: &TriggerSpec) -> Result<(), String> {
@@ -153,7 +172,7 @@ fn spawn_gamepad_thread(
                     let bindings = bindings.read().clone();
 
                     for binding in bindings {
-                        let device_matches = binding.device.as_ref().is_none_or(|expected| {
+                        let device_matches = binding.device.as_ref().map_or(true, |expected| {
                             expected == &device_id || expected == &device_name
                         });
                         if device_matches && binding.button.eq_ignore_ascii_case(&button_name) {
@@ -596,5 +615,31 @@ mod tests {
         let error = validate_trigger(&trigger).unwrap_err();
 
         assert!(error.contains("reserved for emergency stop"));
+    }
+
+    #[test]
+    fn rejects_native_input_when_emergency_stop_is_unavailable() {
+        let status = EmergencyStopHotkeyStatus {
+            hotkey: DEFAULT_EMERGENCY_STOP_HOTKEY.into(),
+            registered: false,
+            error: Some("already in use".into()),
+        };
+
+        let error = ensure_emergency_stop_available(&status).unwrap_err();
+
+        assert!(error.contains("native input is disabled"));
+        assert!(error.contains(DEFAULT_EMERGENCY_STOP_HOTKEY));
+        assert!(error.contains("already in use"));
+    }
+
+    #[test]
+    fn allows_native_input_when_emergency_stop_is_registered() {
+        let status = EmergencyStopHotkeyStatus {
+            hotkey: DEFAULT_EMERGENCY_STOP_HOTKEY.into(),
+            registered: true,
+            error: None,
+        };
+
+        ensure_emergency_stop_available(&status).unwrap();
     }
 }

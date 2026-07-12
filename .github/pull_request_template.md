@@ -4,7 +4,7 @@
 
 ## Validation
 
-- [ ] `bun run lint`
+- [ ] `bun run lint` (TypeScript and Rust Clippy/MSRV)
 - [ ] `bun run web:build`
 - [ ] `bun run test:unit`
 - [ ] `bun run test:integration` data-contract smoke tests

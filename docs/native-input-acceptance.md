@@ -37,6 +37,7 @@ Run it when a change touches:
 - [ ] Press `Ctrl+Alt+Esc` during playback and confirm playback stops immediately.
 - [ ] Press `Ctrl+Alt+Esc` while a macro key or mouse button is held and confirm no replayed key or mouse button remains held after stop.
 - [ ] Attempt to bind `Ctrl+Alt+Esc` as a macro hotkey and confirm it is rejected as reserved.
+- [ ] Start a second app instance or otherwise occupy `Ctrl+Alt+Esc`; confirm the app reports emergency stop unavailable and disables starting recording or playback while existing stop/discard controls remain usable.
 
 ## Emergency Stop
 

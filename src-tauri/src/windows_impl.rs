@@ -526,19 +526,17 @@ pub fn focus_target(target: &TargetSpec) -> Result<(), String> {
                 current_process_id,
             ));
         }
-        ensure_window_title_matches(hwnd, title, exe_name)?;
+        ensure_process_exe_matches(current_process_id, title, exe_name)?;
 
         if IsIconic(hwnd) != 0 {
             ShowWindow(hwnd, SW_RESTORE);
         }
-        if GetForegroundWindow() != hwnd {
-            if SetForegroundWindow(hwnd) == 0 {
-                return Err(target_focus_error_message(
-                    title,
-                    exe_name,
-                    &std::io::Error::last_os_error(),
-                ));
-            }
+        if GetForegroundWindow() != hwnd && SetForegroundWindow(hwnd) == 0 {
+            return Err(target_focus_error_message(
+                title,
+                exe_name,
+                &std::io::Error::last_os_error(),
+            ));
         }
         if GetForegroundWindow() != hwnd {
             return Err(target_focus_mismatch_message(title, exe_name));
@@ -579,7 +577,6 @@ pub fn before_play_step(target: &TargetSpec, step: &InputStep) -> Result<(), Str
                 current_process_id,
             ));
         }
-        ensure_window_title_matches(hwnd, title, exe_name)?;
 
         let foreground = GetForegroundWindow();
         if foreground != hwnd {
@@ -595,39 +592,35 @@ pub fn before_play_step(target: &TargetSpec, step: &InputStep) -> Result<(), Str
     Ok(())
 }
 
-fn ensure_window_title_matches(
-    hwnd: HWND,
-    expected_title: &str,
-    exe_name: &str,
+fn ensure_process_exe_matches(
+    process_id: u32,
+    title: &str,
+    expected_exe_name: &str,
 ) -> Result<(), String> {
-    let actual_title = current_window_title(hwnd);
-    if actual_title == expected_title {
+    let actual_exe_name = process_exe_name(process_id);
+    validate_process_exe_identity(title, expected_exe_name, actual_exe_name.as_deref())
+}
+
+fn validate_process_exe_identity(
+    title: &str,
+    expected_exe_name: &str,
+    actual_exe_name: Option<&str>,
+) -> Result<(), String> {
+    if expected_exe_name.starts_with("pid:") {
         return Ok(());
     }
 
-    Err(target_title_changed_message(
-        expected_title,
-        exe_name,
-        &actual_title,
-    ))
-}
-
-fn current_window_title(hwnd: HWND) -> String {
-    unsafe {
-        let length = GetWindowTextLengthW(hwnd);
-        if length <= 0 {
-            return String::new();
-        }
-
-        let mut buffer = vec![0u16; length as usize + 1];
-        let copied = GetWindowTextW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32);
-        if copied <= 0 {
-            return String::new();
-        }
-
-        String::from_utf16_lossy(&buffer[..copied as usize])
-            .trim()
-            .to_string()
+    match actual_exe_name {
+        Some(actual) if actual.eq_ignore_ascii_case(expected_exe_name) => Ok(()),
+        Some(actual) => Err(target_executable_changed_message(
+            title,
+            expected_exe_name,
+            actual,
+        )),
+        None => Err(target_executable_unverified_message(
+            title,
+            expected_exe_name,
+        )),
     }
 }
 
@@ -875,15 +868,23 @@ fn target_changed_message(
     )
 }
 
-fn target_title_changed_message(title: &str, exe_name: &str, actual_title: &str) -> String {
+fn target_executable_changed_message(
+    title: &str,
+    expected_exe_name: &str,
+    actual_exe_name: &str,
+) -> String {
     format!(
-        "Target window changed: {} is now titled '{}'. Refresh targets and select the intended window before replay.",
-        target_name(title, exe_name),
-        if actual_title.trim().is_empty() {
-            "<empty>"
-        } else {
-            actual_title
-        }
+        "Target window changed: {} now belongs to executable '{}' instead of expected executable '{}'. Refresh targets and select the intended window before replay.",
+        target_name(title, expected_exe_name),
+        actual_exe_name,
+        expected_exe_name
+    )
+}
+
+fn target_executable_unverified_message(title: &str, expected_exe_name: &str) -> String {
+    format!(
+        "Target validation failed for {}: Windows could not verify the target executable. Refresh targets and reselect the intended window, use matching privileges, or switch to Global target.",
+        target_name(title, expected_exe_name)
     )
 }
 
@@ -1113,5 +1114,22 @@ mod tests {
         assert!(message.contains("process 200"));
         assert!(message.contains("expected process 100"));
         assert!(message.contains("Refresh targets"));
+    }
+
+    #[test]
+    fn executable_identity_fails_closed_when_query_is_unavailable() {
+        let error = validate_process_exe_identity("Editor", "editor.exe", None)
+            .expect_err("known executable targets must be verifiable");
+
+        assert!(error.contains("Target validation failed"));
+        assert!(error.contains("could not verify the target executable"));
+        assert!(error.contains("matching privileges"));
+        assert!(error.contains("Global target"));
+    }
+
+    #[test]
+    fn executable_identity_allows_explicit_pid_fallback_and_case_insensitive_match() {
+        validate_process_exe_identity("Restricted", "pid:123", None).unwrap();
+        validate_process_exe_identity("Editor", "Editor.EXE", Some("editor.exe")).unwrap();
     }
 }

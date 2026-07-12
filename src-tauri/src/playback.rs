@@ -48,8 +48,9 @@ impl PlaybackCancel {
     }
 
     fn request(&self) {
-        let _gate = self.dispatch_gate.lock();
         self.flag.store(true, Ordering::SeqCst);
+        // Wait for any dispatch that already passed its final cancellation check.
+        let _gate = self.dispatch_gate.lock();
     }
 
     fn is_cancelled(&self) -> bool {
@@ -342,15 +343,16 @@ fn run_profile_inner(
             }
         }
 
-        if iteration + 1 < max_repeats && profile.playback.repeat_delay_ms > 0 {
-            if !wait_with_controls(
+        if iteration + 1 < max_repeats
+            && profile.playback.repeat_delay_ms > 0
+            && !wait_with_controls(
                 profile.playback.repeat_delay_ms,
                 cancel.flag(),
                 &paused,
                 deadline,
-            ) {
-                return Ok(());
-            }
+            )
+        {
+            return Ok(());
         }
     }
 
@@ -789,7 +791,7 @@ mod tests {
     }
 
     #[test]
-    fn cancellation_request_waits_for_dispatch_gate() {
+    fn cancellation_is_visible_while_request_waits_for_dispatch_gate() {
         let cancel = PlaybackCancel::new();
         let dispatch_gate = cancel.dispatch_gate.lock();
         let requested_cancel = cancel.clone();
@@ -801,8 +803,12 @@ mod tests {
                 .expect("test receiver should still be alive");
         });
 
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while !cancel.is_cancelled() && Instant::now() < deadline {
+            thread::yield_now();
+        }
+        assert!(cancel.is_cancelled());
         assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
-        assert!(!cancel.is_cancelled());
 
         drop(dispatch_gate);
 
