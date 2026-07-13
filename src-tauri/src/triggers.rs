@@ -14,7 +14,6 @@ use std::sync::atomic::AtomicU8;
 use gilrs::{EventType, Gilrs};
 use parking_lot::{Mutex, RwLock};
 use tauri::{AppHandle, Emitter};
-use uuid::Uuid;
 
 use crate::model::{
     EmergencyStopHotkeyStatus, GamepadAvailability, GamepadInfo, GamepadRegistrationStatus,
@@ -228,7 +227,7 @@ impl TriggerRuntime {
     }
 
     pub fn refresh(&self, macros: &[MacroProfile]) -> Result<(), String> {
-        self.refresh_internal(macros, true, true, None)
+        self.refresh_internal(macros, true, false, None)
     }
 
     pub fn restore(&self, macros: &[MacroProfile]) -> Result<(), String> {
@@ -317,10 +316,6 @@ impl TriggerRuntime {
                 Err(error)
             }
         }
-    }
-
-    pub fn list_gamepads(&self) -> Vec<GamepadInfo> {
-        self.gamepads.status().devices
     }
 
     pub fn gamepad_status(&self) -> GamepadStatus {
@@ -467,7 +462,6 @@ struct GamepadBinding {
 
 struct GamepadRuntimeState {
     revision: u64,
-    session_id: String,
     availability: GamepadAvailability,
     error: Option<String>,
     devices: Vec<GamepadInfo>,
@@ -491,7 +485,6 @@ impl GamepadRuntime {
             app: app.clone(),
             state: Arc::new(RwLock::new(GamepadRuntimeState {
                 revision: 0,
-                session_id: Uuid::new_v4().to_string(),
                 availability: GamepadAvailability::Initializing,
                 error: None,
                 devices: Vec::new(),
@@ -554,11 +547,10 @@ fn spawn_gamepad_thread(
 
         loop {
             if last_device_refresh.elapsed() >= Duration::from_secs(2) {
-                let session_id = state.read().session_id.clone();
                 let next_devices = gilrs
                     .gamepads()
                     .map(|(id, gamepad)| GamepadInfo {
-                        id: gamepad_device_selector(&session_id, &format!("{id:?}")),
+                        id: format!("{id:?}"),
                         name: gamepad.name().to_string(),
                         power: Some(format!("{:?}", gamepad.power_info())),
                     })
@@ -586,19 +578,13 @@ fn spawn_gamepad_thread(
                         continue;
                     };
                     let button_name = format!("{button:?}");
-                    let current = state.read();
-                    let device_id =
-                        gamepad_device_selector(&current.session_id, &format!("{:?}", event.id));
-                    let bindings = current.bindings.clone();
-                    drop(current);
+                    let bindings = state.read().bindings.clone();
 
                     for binding in bindings {
                         if binding.validation_error.is_some() {
                             continue;
                         }
-                        let device_matches =
-                            gamepad_device_matches(binding.device.as_deref(), &device_id);
-                        if device_matches && binding.button.eq_ignore_ascii_case(&button_name) {
+                        if binding.button.eq_ignore_ascii_case(&button_name) {
                             let _ = app.emit(
                                 "trigger:fired",
                                 TriggerFired {
@@ -635,18 +621,13 @@ fn gamepad_bindings(macros: &[MacroProfile]) -> Vec<GamepadBinding> {
                 button: canonical_gamepad_button(button)
                     .unwrap_or_else(|| button.trim())
                     .to_string(),
-                validation_error: validate_trigger(&macro_profile.trigger).err(),
+                validation_error: device.as_ref().map(|_| {
+                    "device-specific gamepad triggers are not supported in V1; use any connected gamepad"
+                        .to_string()
+                }).or_else(|| validate_trigger(&macro_profile.trigger).err()),
             })
         })
         .collect()
-}
-
-fn gamepad_device_matches(expected: Option<&str>, actual_id: &str) -> bool {
-    expected.is_none_or(|expected| expected == actual_id)
-}
-
-fn gamepad_device_selector(session_id: &str, gilrs_id: &str) -> String {
-    format!("session:{session_id}:gilrs:{gilrs_id}")
 }
 
 fn gamepad_status_snapshot(state: &GamepadRuntimeState) -> GamepadStatus {
@@ -661,21 +642,7 @@ fn gamepad_status_snapshot(state: &GamepadRuntimeState) -> GamepadStatus {
                     GamepadAvailability::Initializing => {
                         (false, Some("gamepad support is initializing".into()))
                     }
-                    GamepadAvailability::Available => match binding.device.as_deref() {
-                        None => (true, None),
-                        Some(expected)
-                            if state.devices.iter().any(|device| device.id == expected) =>
-                        {
-                            (true, None)
-                        }
-                        Some(_) => (
-                            false,
-                            Some(
-                                "selected gamepad is not connected or belongs to an earlier app session; reselect the device"
-                                    .into(),
-                            ),
-                        ),
-                    },
+                    GamepadAvailability::Available => (true, None),
                     GamepadAvailability::Unavailable => (false, state.error.clone()),
                 }
             };
@@ -1290,7 +1257,7 @@ mod tests {
     #[test]
     fn accepts_supported_gamepad_binding() {
         assert!(validate_trigger(&TriggerSpec::GamepadButton {
-            device: Some("session:test-session:gilrs:GamepadId(0)".into()),
+            device: None,
             button: "South".into(),
         })
         .is_ok());
@@ -1314,7 +1281,6 @@ mod tests {
     fn invalid_legacy_gamepad_binding_does_not_disable_valid_binding() {
         let state = GamepadRuntimeState {
             revision: 7,
-            session_id: "test-session".into(),
             availability: GamepadAvailability::Available,
             error: None,
             devices: Vec::new(),
@@ -1350,7 +1316,6 @@ mod tests {
     fn gamepad_initialization_failure_is_retained_for_startup_queries() {
         let status = gamepad_status_snapshot(&GamepadRuntimeState {
             revision: 3,
-            session_id: "test-session".into(),
             availability: GamepadAvailability::Unavailable,
             error: Some("gamepad support unavailable: driver failed".into()),
             devices: Vec::new(),
@@ -1369,10 +1334,15 @@ mod tests {
     }
 
     #[test]
-    fn stored_gamepad_bindings_use_validation_and_device_ids_only() {
+    fn stored_gamepad_bindings_keep_device_selectors_inactive() {
         let mut valid = MacroProfile::empty("Valid");
         valid.trigger = TriggerSpec::GamepadButton {
-            device: Some("session:test-session:gilrs:GamepadId(0)".into()),
+            device: None,
+            button: "South".into(),
+        };
+        let mut device_specific = MacroProfile::empty("Device specific");
+        device_specific.trigger = TriggerSpec::GamepadButton {
+            device: Some("session:old:gilrs:GamepadId(0)".into()),
             button: "South".into(),
         };
         let mut invalid = MacroProfile::empty("Invalid");
@@ -1380,30 +1350,31 @@ mod tests {
             device: None,
             button: "LaunchMissiles".into(),
         };
-        let bindings = gamepad_bindings(&[valid, invalid]);
+        let bindings = gamepad_bindings(&[valid, device_specific, invalid]);
 
-        assert_eq!(bindings.len(), 2);
+        assert_eq!(bindings.len(), 3);
         assert!(bindings[0].validation_error.is_none());
         assert!(bindings[1]
             .validation_error
             .as_deref()
             .unwrap()
+            .contains("device-specific gamepad triggers are not supported"));
+        assert!(bindings[2]
+            .validation_error
+            .as_deref()
+            .unwrap()
             .contains("unsupported gamepad button"));
-        assert!(gamepad_device_matches(
-            Some("session:test-session:gilrs:GamepadId(0)"),
-            "session:test-session:gilrs:GamepadId(0)"
-        ));
-        assert!(!gamepad_device_matches(
-            Some("Xbox Wireless Controller"),
-            "session:test-session:gilrs:GamepadId(0)"
-        ));
     }
 
     #[test]
-    fn legacy_name_selector_is_inactive_and_visible_as_unavailable() {
+    fn legacy_device_selector_is_inactive_and_visible_as_unavailable() {
+        let mut profile = MacroProfile::empty("Legacy selector");
+        profile.trigger = TriggerSpec::GamepadButton {
+            device: Some("Xbox Wireless Controller".into()),
+            button: "South".into(),
+        };
         let status = gamepad_status_snapshot(&GamepadRuntimeState {
             revision: 1,
-            session_id: "current-session".into(),
             availability: GamepadAvailability::Available,
             error: None,
             devices: vec![GamepadInfo {
@@ -1411,12 +1382,7 @@ mod tests {
                 name: "Xbox Wireless Controller".into(),
                 power: None,
             }],
-            bindings: vec![GamepadBinding {
-                macro_id: "legacy-name".into(),
-                device: Some("Xbox Wireless Controller".into()),
-                button: "South".into(),
-                validation_error: None,
-            }],
+            bindings: gamepad_bindings(&[profile]),
         });
 
         assert!(!status.registrations[0].registered);
@@ -1424,17 +1390,7 @@ mod tests {
             .error
             .as_deref()
             .unwrap()
-            .contains("earlier app session"));
-    }
-
-    #[test]
-    fn prior_process_gamepad_selector_is_inactive_after_restart() {
-        let current = gamepad_device_selector("current-session", "GamepadId(0)");
-        let previous = gamepad_device_selector("previous-session", "GamepadId(0)");
-
-        assert_ne!(current, previous);
-        assert!(!gamepad_device_matches(Some(&previous), &current));
-        assert!(gamepad_device_matches(Some(&current), &current));
+            .contains("device-specific gamepad triggers are not supported"));
     }
 
     #[test]

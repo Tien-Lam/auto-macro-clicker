@@ -28,8 +28,8 @@ Version 1 stores:
 - Unknown target kinds, trigger kinds, and mouse button names are rejected instead of being coerced to Global, Manual, or left-click behavior.
 - Empty or unsupported hotkey and gamepad bindings are rejected instead of being saved as dead triggers.
 - Supported gamepad button values are trimmed and canonicalized before native registration and dispatch.
-- A non-null gamepad `device` is an opaque selector scoped to the current app process and gilrs context. Device-specific bindings deliberately become unavailable after restart because gilrs IDs are not stable hardware identities; reselect the connected controller after each restart. Stored legacy names, bare gilrs IDs, and selectors from earlier sessions remain editable but never activate a trigger. Use `null` only when any connected controller is intended.
-- Native trigger events carry the registration revision that observed them. Playback rejects an event if trigger registration was refreshed, suspended, rolled back, or failed before the command executes.
+- V1 supports gamepad buttons from any connected controller and writes `device: null`. Imported or previously stored non-null device selectors remain readable but inactive because gilrs IDs are not durable hardware identities; selecting the Gamepad mode or a button replaces the legacy selector without silently broadening it on load.
+- Native trigger events carry the registration revision that observed them. Playback rejects an event if trigger registration was refreshed, suspended, or failed before the command executes.
 - Native recording preview events carry an opaque capture-session ID. The frontend accepts only events for the active session, so delayed events cannot cross recording boundaries.
 - Keyboard steps store the Windows extended-key bit separately from the scan code; legacy keys without this field default to non-extended.
 

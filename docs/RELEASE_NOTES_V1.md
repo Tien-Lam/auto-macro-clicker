@@ -23,7 +23,7 @@ V1 intentionally does not claim to bypass Windows input restrictions.
 - Elevated target windows may reject input from a non-elevated Auto Macro Clicker process.
 - Anti-cheat, protected desktop, secure desktop, UAC prompts, and remote desktop edge cases are not supported targets.
 - Virtual gamepad replay is out of scope; gamepads are trigger controls only.
-- Device-specific gamepad selectors are session-scoped and must be reselected after restart; this prevents a different controller from inheriting a context-local gilrs ID.
+- Gamepad triggers apply to any connected controller; device-specific targeting is out of scope for V1, and legacy non-null selectors remain inactive until replaced.
 - Image recognition, scripting, cloud sync, and cross-device macro sync are out of scope.
 - Clean Windows machines without WebView2 already installed need network access during installation because the V1 installer uses the WebView2 download bootstrapper.
 

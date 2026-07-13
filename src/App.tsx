@@ -4,7 +4,6 @@ import {
   Clock3,
   Crosshair,
   Download,
-  Gamepad2,
   Import,
   Keyboard,
   ListRestart,
@@ -34,7 +33,6 @@ import {
 import type {
   EmergencyStopHotkeyStatus,
   EmergencyStopStatus,
-  GamepadInfo,
   GamepadStatus,
   HotkeyRegistrationStatus,
   InputStep,
@@ -226,24 +224,9 @@ export default function App() {
   );
 
   const refreshTargets = useCallback(async () => {
-    const next = await invoke<TargetWindow[]>("refresh_targets");
+    const next = await invoke<TargetWindow[]>("list_targets");
     setTargets(next);
   }, []);
-
-  const refreshGamepads = useCallback(async () => {
-    const next = await invoke<GamepadStatus>("gamepad_status");
-    if (next.revision < gamepadRevision.current) return;
-    gamepadRevision.current = next.revision;
-    setGamepadStatus(next);
-    const issue = gamepadIssueMessage(next);
-    if (issue) {
-      gamepadStatusErrorActive.current = true;
-      showError(issue);
-    } else if (gamepadStatusErrorActive.current) {
-      gamepadStatusErrorActive.current = false;
-      showStatus("Gamepad support ready");
-    }
-  }, [showError, showStatus]);
 
   const load = useCallback(async () => {
     const playbackVersionBeforeLoad = playbackEventVersion.current;
@@ -983,14 +966,12 @@ export default function App() {
         <Inspector
           macro={selected}
           triggerKind={triggerKind}
-          gamepads={gamepads}
           readonly={macroEditingLocked}
           onPatch={patchSelected}
           onPlaybackPatch={updatePlayback}
           onTriggerChange={updateTrigger}
           onBindTrigger={bindTrigger}
           onUnbindTrigger={unbindTrigger}
-          onRefreshGamepads={refreshGamepads}
         />
       </main>
 
@@ -1106,25 +1087,21 @@ function TimelineRow({
 function Inspector({
   macro,
   triggerKind,
-  gamepads,
   readonly,
   onPatch,
   onPlaybackPatch,
   onTriggerChange,
   onBindTrigger,
   onUnbindTrigger,
-  onRefreshGamepads,
 }: {
   macro: MacroProfile | null;
   triggerKind: TriggerSpec["kind"];
-  gamepads: GamepadInfo[];
   readonly: boolean;
   onPatch: (updater: (macro: MacroProfile) => MacroProfile) => void;
   onPlaybackPatch: (patch: Partial<PlaybackConfig>) => void;
   onTriggerChange: (trigger: TriggerSpec) => void;
   onBindTrigger: () => void;
   onUnbindTrigger: () => void;
-  onRefreshGamepads: () => void;
 }) {
   if (!macro) {
     return (
@@ -1136,10 +1113,7 @@ function Inspector({
   }
 
   const hotkeyCombo = macro.trigger.kind === "hotkey" ? macro.trigger.combo : "";
-  const gamepadDevice = macro.trigger.kind === "gamepadButton" ? macro.trigger.device ?? "" : "";
   const gamepadButton = macro.trigger.kind === "gamepadButton" ? macro.trigger.button : "";
-  const gamepadDeviceKnown =
-    !gamepadDevice || gamepads.some((gamepad) => gamepad.id === gamepadDevice);
   const gamepadButtonKnown = SUPPORTED_GAMEPAD_BUTTONS.some(
     (button) => button.toLowerCase() === gamepadButton.toLowerCase(),
   );
@@ -1203,32 +1177,6 @@ function Inspector({
       {triggerKind === "gamepadButton" && (
         <div className="stack">
           <label className="field">
-            <span>Device</span>
-            <select
-              value={gamepadDevice}
-              disabled={readonly}
-              onChange={(event) =>
-                onTriggerChange({
-                  kind: "gamepadButton",
-                  device: event.target.value || null,
-                  button: gamepadButton || "South",
-                })
-              }
-            >
-              <option value="">Any connected gamepad</option>
-              {!gamepadDeviceKnown && (
-                <option value={gamepadDevice} disabled>
-                  Unavailable: {gamepadDevice}
-                </option>
-              )}
-              {gamepads.map((gamepad) => (
-                <option key={gamepad.id} value={gamepad.id}>
-                  {gamepad.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="field">
             <span>Button</span>
             <select
               value={gamepadButton}
@@ -1236,7 +1184,7 @@ function Inspector({
               onChange={(event) =>
                 onTriggerChange({
                   kind: "gamepadButton",
-                  device: gamepadDevice || null,
+                  device: null,
                   button: event.target.value,
                 })
               }
@@ -1253,10 +1201,6 @@ function Inspector({
               ))}
             </select>
           </label>
-          <button className="secondary-button" onClick={onRefreshGamepads} disabled={readonly}>
-            <Gamepad2 size={16} />
-            Refresh
-          </button>
         </div>
       )}
 

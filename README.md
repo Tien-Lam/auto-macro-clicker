@@ -36,7 +36,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 - Replay input through `SendInput`.
 - Focus a selected target window before playback.
 - Run manually, by global hotkey, or by gamepad button trigger.
-- Device-specific gamepad triggers require reselection after each app restart because V1 fails closed rather than treating context-local controller IDs as stable hardware identity. An any-device binding remains available across restarts.
+- Gamepad triggers use a supported button on any connected controller; device-specific targeting is out of scope for V1.
 - Configure repeat count, duration, initial delay, repeat delay, and timing mode.
 - Stop recording or playback globally with `Ctrl+Alt+Esc`.
 - Store macros locally as JSON under the app data directory.

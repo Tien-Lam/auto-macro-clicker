@@ -58,9 +58,9 @@ pub mod native_test {
 }
 
 use model::{
-    EmergencyStopHotkeyStatus, EmergencyStopStatus, GamepadInfo, GamepadStatus,
-    HotkeyRegistrationStatus, InputStep, MacroProfile, PlaybackState, PlaybackStatus,
-    RecordingStatus, TargetWindow, TriggerHealthStatus, TriggerSpec,
+    EmergencyStopHotkeyStatus, EmergencyStopStatus, GamepadStatus, HotkeyRegistrationStatus,
+    MacroProfile, PlaybackState, PlaybackStatus, RecordingStatus, TargetWindow,
+    TriggerHealthStatus, TriggerSpec,
 };
 use parking_lot::Mutex;
 use platform::Recorder;
@@ -184,27 +184,11 @@ fn delete_macro(state: State<'_, AppState>, id: String) -> Result<bool, String> 
     if state.recorder.is_active() {
         return Err("stop or discard the active recording before changing macros".into());
     }
-    let previous_macros = state.store.list();
-    let trigger_baseline = state.triggers.recovery_baseline();
-    let candidate_macros = previous_macros
-        .iter()
-        .filter(|profile| profile.id != id)
-        .cloned()
-        .collect::<Vec<_>>();
     let removed = state.store.delete(&id).map_err(|error| error.to_string())?;
-    if !removed {
-        return Ok(false);
+    if removed {
+        let _ = state.triggers.refresh(&state.store.list());
     }
-
-    match state.triggers.refresh(&candidate_macros) {
-        Ok(()) => Ok(true),
-        Err(error) => Err(rollback_store_and_triggers(
-            &state,
-            previous_macros,
-            trigger_baseline,
-            format!("failed to refresh triggers after deleting macro: {error}"),
-        )),
-    }
+    Ok(removed)
 }
 
 #[tauri::command]
@@ -319,18 +303,6 @@ fn finish_recording(
 }
 
 #[tauri::command]
-fn stop_recording(state: State<'_, AppState>) -> Result<Vec<InputStep>, String> {
-    let _gate = state.record_play_gate.lock();
-    let macro_id = state
-        .recording_profile
-        .lock()
-        .as_ref()
-        .map(|profile| profile.id.clone())
-        .ok_or_else(|| "recording is not active".to_string())?;
-    state.recorder.capture_for_finalization(&macro_id)
-}
-
-#[tauri::command]
 fn discard_recording(state: State<'_, AppState>) -> Result<RecordingStatus, String> {
     let _gate = state.record_play_gate.lock();
     let _transaction = state.macro_transaction_gate.lock();
@@ -407,11 +379,6 @@ fn list_targets() -> Result<Vec<TargetWindow>, String> {
 }
 
 #[tauri::command]
-fn refresh_targets() -> Result<Vec<TargetWindow>, String> {
-    platform::list_targets()
-}
-
-#[tauri::command]
 fn bind_trigger(
     state: State<'_, AppState>,
     macro_profile: MacroProfile,
@@ -427,11 +394,6 @@ fn unbind_trigger(
 ) -> Result<MacroProfile, String> {
     macro_profile.trigger = TriggerSpec::Manual;
     bind_trigger(state, macro_profile)
-}
-
-#[tauri::command]
-fn list_gamepads(state: State<'_, AppState>) -> Result<Vec<GamepadInfo>, String> {
-    Ok(state.triggers.list_gamepads())
 }
 
 #[tauri::command]
@@ -498,13 +460,12 @@ fn save_macro_and_refresh_triggers_locked(
 ) -> Result<MacroProfile, String> {
     ensure_recording_allows_action(state.recorder.is_active(), "changing macros")?;
     validate_macro_profile(state, &macro_profile)?;
-    let previous_macros = state.store.list();
-    let trigger_baseline = state.triggers.recovery_baseline();
     let saved = state
         .store
         .save(macro_profile)
         .map_err(|error| error.to_string())?;
-    refresh_triggers_after_saved_macro(state, saved, previous_macros, trigger_baseline)
+    let _ = state.triggers.refresh(&state.store.list());
+    Ok(saved)
 }
 
 fn validate_macro_profile(
@@ -518,65 +479,6 @@ fn validate_macro_profile(
         ));
     }
     state.triggers.validate_profile(macro_profile)
-}
-
-fn refresh_triggers_after_saved_macro(
-    state: &State<'_, AppState>,
-    saved: MacroProfile,
-    previous_macros: Vec<MacroProfile>,
-    trigger_baseline: TriggerRecoveryBaseline,
-) -> Result<MacroProfile, String> {
-    let candidate_macros = macro_list_after_save(&previous_macros, saved.clone());
-    match state.triggers.refresh(&candidate_macros) {
-        Ok(()) => Ok(saved),
-        Err(error) => Err(rollback_store_and_triggers(
-            state,
-            previous_macros,
-            trigger_baseline,
-            format!("failed to refresh triggers after saving macro: {error}"),
-        )),
-    }
-}
-
-fn rollback_store_and_triggers(
-    state: &State<'_, AppState>,
-    previous_macros: Vec<MacroProfile>,
-    trigger_baseline: TriggerRecoveryBaseline,
-    primary_error: String,
-) -> String {
-    match state.store.restore_snapshot(previous_macros.clone()) {
-        Ok(()) => match state
-            .triggers
-            .restore_from_baseline(&previous_macros, &trigger_baseline)
-        {
-            Ok(()) => primary_error,
-            Err(error) => {
-                let message = format!(
-                    "{primary_error}; trigger rollback failed: {error}. Refresh a macro trigger or restart Auto Macro Clicker before using macro triggers"
-                );
-                state.triggers.mark_restoration_failure(message.clone());
-                message
-            }
-        },
-        Err(store_error) => {
-            let current_macros = state.store.list();
-            match state
-                .triggers
-                .restore_from_baseline(&current_macros, &trigger_baseline)
-            {
-                Ok(()) => format!(
-                    "{primary_error}; store rollback failed: {store_error}. The committed macro state was retained"
-                ),
-                Err(trigger_error) => {
-                    let message = format!(
-                        "{primary_error}; store rollback failed: {store_error}; trigger realignment failed: {trigger_error}. Refresh a macro trigger or restart Auto Macro Clicker before using macro triggers"
-                    );
-                    state.triggers.mark_restoration_failure(message.clone());
-                    message
-                }
-            }
-        }
-    }
 }
 
 fn macro_list_after_save(
@@ -765,16 +667,13 @@ pub fn run() {
             delete_macro,
             start_recording,
             finish_recording,
-            stop_recording,
             discard_recording,
             play_macro,
             pause_macro,
             stop_macro,
             list_targets,
-            refresh_targets,
             bind_trigger,
             unbind_trigger,
-            list_gamepads,
             gamepad_status,
             trigger_health_status,
             list_hotkey_statuses,

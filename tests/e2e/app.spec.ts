@@ -125,17 +125,12 @@ test("switches trigger modes and persists gamepad payload shape", async ({ page 
   await page.goto("/");
 
   await page.getByRole("button", { name: "Gamepad" }).click();
-  await page
-    .getByLabel("Device")
-    .selectOption("session:mock-current:gilrs:GamepadId(0)");
   await page.getByLabel("Button").selectOption("East");
   await page.getByRole("button", { name: "Bind", exact: true }).click();
 
   await expect(page.getByText("Trigger bound")).toBeVisible();
   await expect(page.locator(".macro-item.selected .macro-meta")).toContainText("East");
-  await expect(page.getByLabel("Device")).toHaveValue(
-    "session:mock-current:gilrs:GamepadId(0)",
-  );
+  await expect(page.getByLabel("Device")).toHaveCount(0);
   await expect(page.getByLabel("Button")).toHaveValue("East");
 
   await page.getByRole("button", { name: "manual" }).click();
@@ -196,32 +191,16 @@ test("shows and lets users replace an invalid stored gamepad binding", async ({ 
   await expect(page.locator(".status-bar")).toContainText("1/1 triggers");
 });
 
-test("keeps a legacy name-based gamepad selector inactive until replaced", async ({ page }) => {
+test("keeps a legacy device-specific gamepad selector inactive until replaced", async ({ page }) => {
   await page.goto("/?mockLegacyNamedGamepad=1");
 
-  await expect(page.getByLabel("Device")).toHaveValue("Xbox Wireless Controller");
+  await expect(page.getByLabel("Device")).toHaveCount(0);
   await expect(page.locator(".status-bar")).toContainText("0/1 triggers");
-  await expect(page.getByRole("alert")).toContainText("earlier app session");
-
-  await page
-    .getByLabel("Device")
-    .selectOption("session:mock-current:gilrs:GamepadId(0)");
-  await page.getByRole("button", { name: "Bind", exact: true }).click();
-  await expect(page.locator(".status-bar")).toContainText("1/1 triggers");
-});
-
-test("invalidates a device selector persisted by an earlier app process", async ({ page }) => {
-  await page.goto("/?mockPreviousSessionGamepad=1");
-
-  await expect(page.getByLabel("Device")).toHaveValue(
-    "session:mock-previous:gilrs:GamepadId(0)",
+  await expect(page.getByRole("alert")).toContainText(
+    "device-specific gamepad triggers are not supported in V1",
   );
-  await expect(page.locator(".status-bar")).toContainText("0/1 triggers");
-  await expect(page.getByRole("alert")).toContainText("earlier app session");
 
-  await page
-    .getByLabel("Device")
-    .selectOption("session:mock-current:gilrs:GamepadId(0)");
+  await page.getByRole("button", { name: "Gamepad" }).click();
   await page.getByRole("button", { name: "Bind", exact: true }).click();
   await expect(page.locator(".status-bar")).toContainText("1/1 triggers");
 });
@@ -291,6 +270,19 @@ test("rejects a runtime hotkey conflict before recording hooks start", async ({ 
   await expect(page.locator(".status-bar")).toContainText("Recording: idle");
   await expect(page.getByPlaceholder("Ctrl+Alt+P")).toBeEnabled();
   await expect(page.getByRole("button", { name: "Clear" })).toBeEnabled();
+});
+
+test("persists a macro while reporting an unavailable hotkey binding", async ({ page }) => {
+  await page.goto("/?mockNewHotkeyRegistrationFailure=1");
+
+  await page.getByRole("button", { name: "hotkey", exact: true }).click();
+  await page.getByPlaceholder("Ctrl+Alt+P").fill("Ctrl+Alt+P");
+  await page.getByRole("button", { name: "Bind", exact: true }).click();
+
+  await expect(page.locator(".macro-item.selected .macro-meta")).toContainText("Ctrl+Alt+P");
+  await expect(page.getByRole("alert")).toContainText(
+    "already registered by another application",
+  );
 });
 
 test("allows recovery while an unchanged persisted hotkey remains unavailable", async ({ page }) => {
@@ -492,15 +484,6 @@ test("rejects a candidate trigger queued before recording preflight rollback", a
   await expect(page.getByRole("alert")).toContainText("trigger configuration changed");
   await expect(page.locator(".status-bar")).toContainText("Playback: idle");
   await expect(page.locator(".status-bar")).toContainText("Recording: idle");
-});
-
-test("rejects a candidate trigger queued before save rollback", async ({ page }) => {
-  await page.goto("/?mockStaleTriggerAfterSaveRollback=1");
-
-  await page.getByRole("button", { name: "Save" }).click();
-
-  await expect(page.getByRole("alert")).toContainText("trigger configuration changed");
-  await expect(page.locator(".status-bar")).toContainText("Playback: idle");
 });
 
 test("hydrates active recording state after startup", async ({ page }) => {

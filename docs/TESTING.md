@@ -84,7 +84,7 @@ Current scope:
 
 - Playwright tests under `tests/e2e/`.
 - Browser mock IPC flows for initial load, macro creation, timeline wait-step editing, target selection, validated gamepad/hotkey binding, and strict import normalization.
-- Regression coverage for pinned recording destinations and disabled mutation controls, backend/mock command rejection while recording, capture-session-scoped preview events, incremental persisted-hotkey recovery, canonical gamepad bindings, complete-draft trigger saves, startup hotkey-health snapshots, stale playback command responses, stale startup snapshots, old-run timer events, generation-token rejection of pre-stop native commands and trigger events, emergency-stop races against recording finalization, and retryable captured recordings after persistence failure.
+- Regression coverage for pinned recording destinations and disabled mutation controls, backend/mock command rejection while recording, capture-session-scoped preview events, persisted-hotkey recovery, canonical any-controller gamepad bindings, complete-draft trigger saves, startup hotkey-health snapshots, stale playback command responses, stale startup snapshots, old-run timer events, generation-token rejection of pre-stop native commands and trigger events, emergency-stop races against recording finalization, and retryable captured recordings after persistence failure.
 
 ## Runtime State Safety
 
@@ -92,7 +92,7 @@ The automated suite preserves a small set of non-negotiable runtime contracts:
 
 - Emergency stop wins over stale commands and trigger events, and no new macro starts while stop processing is pending.
 - Recording is tied to one macro and one capture session; stale preview events are ignored and failed saves remain retryable.
-- Trigger changes commit atomically with persistence; failed registration or restoration remains visible and dispatch fails closed.
+- Macro persistence remains authoritative when a trigger is unavailable; binding failures stay visible, and ambiguous runtime or restoration failures disable dispatch.
 - Playback cancellation and application shutdown release synthetic held inputs before work is considered complete.
 - Targeted input revalidates cancellation, target identity, foreground state, and pointer routing immediately before dispatch.
 
