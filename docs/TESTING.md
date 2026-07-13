@@ -117,3 +117,11 @@ Purpose: challenge implementation approach, assumptions, and failure modes from 
 Canonical runbook: [Adversarial Review](reviews/adversarial-review.md)
 
 Run this before merging broad architectural changes, native input changes, security-sensitive changes, or release candidates.
+
+## Windows Installer Smoke Test
+
+Purpose: prove the generated current-user NSIS package installs, launches, initializes its local data directories, and uninstalls cleanly in an isolated Windows environment.
+
+Canonical command and release requirements: [Windows Distribution](WINDOWS_DISTRIBUTION.md#release-checklist)
+
+The smoke script requires an explicit disposable-profile assertion and refuses to run if it finds an existing app process, uninstall registration, shortcut, install directory, roaming data, or local runtime data. It records the Windows build, user SID/profile, source commit, installer checksum, signature state, each check result, and cleanup result as JSON. Do not run it unattended on a persistent machine or in a normal user profile. The dedicated `Windows Installer Smoke` workflow may run it unattended because every GitHub-hosted job starts in a disposable VM.

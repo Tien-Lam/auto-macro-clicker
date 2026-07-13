@@ -32,10 +32,10 @@ Before tagging V1:
 - CI must pass: Bun, TypeScript, Rust.
 - `bun run test` must pass locally.
 - `bun run build` must produce the configured Windows NSIS installer.
-- The generated NSIS installer must pass an install, launch, and uninstall smoke test on a disposable Windows user profile or VM.
+- The exact generated NSIS installer intended for release must pass `bun run test:installer:windows` on a disposable Windows user profile or VM, with its JSON evidence retained.
 - Native input acceptance must be completed from `docs/native-input-acceptance.md`.
 - Adversarial review must be recorded for release-candidate or packaging/signing changes.
-- The Windows installer and executable should be Authenticode-signed for distribution outside local testing.
+- The Windows installer and executable must be Authenticode-signed and verified before the final public-distribution smoke; the tested installer must be the one attached to the release.
 
 ## Installation
 

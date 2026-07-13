@@ -73,7 +73,19 @@ Use `bundle.windows.signCommand` instead when the certificate is only available 
 - Update `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml` versions together.
 - Run `bun run test`, `cargo test --manifest-path src-tauri/Cargo.toml`, and `bun run build`.
 - Run the native input acceptance checklist in `docs/native-input-acceptance.md` before declaring a V1 release candidate.
-- Smoke-test the generated NSIS installer on a disposable Windows user profile or VM: install, launch the app, confirm the main window opens, then uninstall and confirm the shortcut/install directory are removed.
-- Sign both the executable and installer, then verify signatures with `signtool verify`.
+- For public distribution, sign both the executable and installer and verify both with `signtool verify /pa /all` before the final installer smoke. An unsigned smoke is preliminary evidence only.
+- From a disposable Windows user profile or VM with no existing Auto Macro Clicker data, run the guarded installer smoke test. It refuses a dirty profile, verifies install, launch, persistence initialization, uninstall cleanup, and Authenticode state, then writes JSON evidence under `test-results/`:
+
+```powershell
+bun run test:installer:windows -- `
+  -InstallerPath "src-tauri/target/release/bundle/nsis/Auto Macro Clicker_0.1.0_x64-setup.exe" `
+  -BuildCommit (git rev-parse HEAD) `
+  -ExpectedInstallerSha256 <SHA256> `
+  -DisposableProfile
+```
+
+Use `-RequireSigned` for a public distribution candidate. The script checks Windows Authenticode status; retain the separate `signtool verify /pa /all` output as signing evidence. The signed installer tested here must be byte-for-byte the installer attached to the release.
+
+Packaging-sensitive pull requests run the same gate in `.github/workflows/windows-installer-smoke.yml`. A GitHub-hosted `windows-latest` job is a fresh disposable VM; the workflow builds the checked-out commit, runs the smoke script, and retains the JSON evidence plus test-candidate installer as a private Actions artifact for 14 days. Use manual workflow dispatch for a named release commit, and enable `require_signed` only after signing is configured.
 - Attach the signed installer, checksum, and release notes to the GitHub release.
 - Keep the repo/Linear PR evidence linked for CI, manual native acceptance, and adversarial review.
