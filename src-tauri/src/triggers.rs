@@ -16,12 +16,35 @@ use parking_lot::{Mutex, RwLock};
 use tauri::{AppHandle, Emitter};
 
 use crate::model::{
-    EmergencyStopHotkeyStatus, GamepadInfo, MacroProfile, TriggerFired, TriggerSpec,
+    EmergencyStopHotkeyStatus, GamepadInfo, HotkeyRegistrationStatus, MacroProfile, TriggerFired,
+    TriggerSpec,
 };
 use crate::playback::PlaybackRuntime;
 
 pub const DEFAULT_EMERGENCY_STOP_HOTKEY: &str = "Ctrl+Alt+Esc";
 const MAX_HOTKEY_BINDINGS: usize = 256;
+const SUPPORTED_GAMEPAD_BUTTONS: &[&str] = &[
+    "South",
+    "East",
+    "North",
+    "West",
+    "C",
+    "Z",
+    "LeftTrigger",
+    "LeftTrigger2",
+    "RightTrigger",
+    "RightTrigger2",
+    "Select",
+    "Start",
+    "Mode",
+    "LeftThumb",
+    "RightThumb",
+    "DPadUp",
+    "DPadDown",
+    "DPadLeft",
+    "DPadRight",
+    "Unknown",
+];
 
 #[derive(Clone)]
 pub struct TriggerRuntime {
@@ -76,9 +99,9 @@ impl TriggerRuntime {
         }
 
         validate_hotkey_binding_count(hotkeys.len())?;
-        self.hotkeys.refresh(hotkeys)?;
+        let hotkey_result = self.hotkeys.refresh(hotkeys);
         self.gamepads.refresh(gamepads);
-        Ok(())
+        hotkey_result
     }
 
     pub fn list_gamepads(&self) -> Vec<GamepadInfo> {
@@ -87,6 +110,10 @@ impl TriggerRuntime {
 
     pub fn emergency_stop_hotkey_status(&self) -> EmergencyStopHotkeyStatus {
         self.hotkeys.emergency_stop_hotkey_status()
+    }
+
+    pub fn hotkey_registration_statuses(&self) -> Vec<HotkeyRegistrationStatus> {
+        self.hotkeys.registration_statuses()
     }
 
     pub fn ensure_emergency_stop_available(&self) -> Result<(), String> {
@@ -125,8 +152,29 @@ fn ensure_emergency_stop_available(status: &EmergencyStopHotkeyStatus) -> Result
 
 pub fn validate_trigger(trigger: &TriggerSpec) -> Result<(), String> {
     match trigger {
-        TriggerSpec::Hotkey { combo } if !combo.trim().is_empty() => validate_hotkey_combo(combo),
-        _ => Ok(()),
+        TriggerSpec::Manual => Ok(()),
+        TriggerSpec::Hotkey { combo } => {
+            if combo.trim().is_empty() {
+                Err("hotkey trigger must include a key combination".into())
+            } else {
+                validate_hotkey_combo(combo)
+            }
+        }
+        TriggerSpec::GamepadButton { device, button } => {
+            if device.as_ref().is_some_and(|value| value.trim().is_empty()) {
+                return Err("gamepad device must be non-empty or null".into());
+            }
+            if button.trim().is_empty() {
+                return Err("gamepad trigger must include a button".into());
+            }
+            if !SUPPORTED_GAMEPAD_BUTTONS
+                .iter()
+                .any(|supported| supported.eq_ignore_ascii_case(button.trim()))
+            {
+                return Err(format!("unsupported gamepad button '{button}'"));
+            }
+            Ok(())
+        }
     }
 }
 
@@ -243,6 +291,7 @@ fn spawn_gamepad_thread(
 struct HotkeyRuntime {
     tx: mpsc::Sender<HotkeyCommand>,
     emergency_stop_status: Arc<RwLock<EmergencyStopHotkeyStatus>>,
+    registration_statuses: Arc<RwLock<Vec<HotkeyRegistrationStatus>>>,
     emergency_generation: Arc<AtomicU64>,
 }
 
@@ -290,6 +339,7 @@ impl HotkeyRuntime {
             registered: false,
             error: Some("emergency stop hotkey has not been registered yet".into()),
         }));
+        let registration_statuses = Arc::new(RwLock::new(Vec::new()));
         let thread_emergency_generation = emergency_generation.clone();
         let emergency_stop = EmergencyStopSignal {
             tx: emergency_stop_tx,
@@ -300,7 +350,17 @@ impl HotkeyRuntime {
         };
         thread::spawn({
             let status = emergency_stop_status.clone();
-            move || hotkey_thread(app, rx, emergency_stop, status, ready_tx)
+            let registration_statuses = registration_statuses.clone();
+            move || {
+                hotkey_thread(
+                    app,
+                    rx,
+                    emergency_stop,
+                    status,
+                    registration_statuses,
+                    ready_tx,
+                )
+            }
         });
 
         if ready_rx.recv_timeout(Duration::from_secs(2)).is_err() {
@@ -315,6 +375,7 @@ impl HotkeyRuntime {
         Self {
             tx,
             emergency_stop_status,
+            registration_statuses,
             emergency_generation,
         }
     }
@@ -351,6 +412,10 @@ impl HotkeyRuntime {
         status.generation = self.emergency_generation.load(Ordering::SeqCst);
         status
     }
+
+    fn registration_statuses(&self) -> Vec<HotkeyRegistrationStatus> {
+        self.registration_statuses.read().clone()
+    }
 }
 
 #[cfg(not(windows))]
@@ -382,6 +447,10 @@ impl HotkeyRuntime {
             error: Some("global emergency stop is only implemented on Windows in v1".into()),
         }
     }
+
+    fn registration_statuses(&self) -> Vec<HotkeyRegistrationStatus> {
+        Vec::new()
+    }
 }
 
 #[cfg(windows)]
@@ -390,6 +459,7 @@ fn hotkey_thread(
     rx: mpsc::Receiver<HotkeyCommand>,
     emergency_stop: EmergencyStopSignal,
     emergency_stop_status: Arc<RwLock<EmergencyStopHotkeyStatus>>,
+    registration_statuses: Arc<RwLock<Vec<HotkeyRegistrationStatus>>>,
     ready_tx: mpsc::Sender<()>,
 ) {
     use std::{mem::zeroed, ptr::null_mut};
@@ -470,92 +540,87 @@ fn hotkey_thread(
                         let _ = reply_tx.send(Err("hotkey refresh was cancelled".into()));
                         continue;
                     }
-                    let mut errors = Vec::new();
-                    let mut parsed_bindings = Vec::new();
-                    for binding in bindings {
-                        match validate_hotkey_combo(&binding.combo)
-                            .and_then(|_| parse_hotkey(&binding.combo))
-                        {
-                            Ok(parsed) => parsed_bindings.push((binding, parsed)),
-                            Err(error) => errors.push(format!("{} ({error})", binding.combo)),
-                        }
-                    }
-
-                    if !errors.is_empty() {
-                        let _ = reply_tx.send(Err(format!(
-                            "some hotkeys could not be registered: {}",
-                            errors.join(", ")
-                        )));
-                        continue;
-                    }
-
-                    let old_bindings = registered.values().cloned().collect::<Vec<_>>();
-                    unsafe {
-                        for id in registered.keys().copied().collect::<Vec<_>>() {
+                    let statuses = refresh_hotkey_bindings(
+                        &mut registered,
+                        bindings,
+                        &mut next_id,
+                        MACRO_HOTKEY_START_ID,
+                        |id| unsafe {
                             UnregisterHotKey(null_mut(), id);
-                        }
-                    }
-                    registered.clear();
-
-                    for (binding, parsed) in parsed_bindings {
-                        unsafe {
-                            if next_id < MACRO_HOTKEY_START_ID {
-                                next_id = MACRO_HOTKEY_START_ID;
-                            }
-                            let id = next_id;
-                            next_id += 1;
+                        },
+                        |id, parsed| unsafe {
                             if RegisterHotKey(null_mut(), id, parsed.modifiers, parsed.vk) == 0 {
-                                errors.push(format!(
-                                    "{} ({})",
-                                    binding.combo,
-                                    std::io::Error::last_os_error()
-                                ));
+                                Err(std::io::Error::last_os_error().to_string())
                             } else {
-                                registered.insert(id, binding);
+                                Ok(())
                             }
-                        }
-                    }
+                        },
+                    );
 
-                    if errors.is_empty() {
-                        let _ = reply_tx.send(Ok(()));
+                    *registration_statuses.write() = statuses.clone();
+                    let _ = app.emit("trigger:status", statuses.clone());
+                    let errors = statuses
+                        .iter()
+                        .filter_map(|status| {
+                            status
+                                .error
+                                .as_ref()
+                                .map(|error| format!("{} ({error})", status.combo))
+                        })
+                        .collect::<Vec<_>>();
+                    let result = if errors.is_empty() {
+                        Ok(())
                     } else {
-                        unsafe {
-                            for id in registered.keys().copied().collect::<Vec<_>>() {
-                                UnregisterHotKey(null_mut(), id);
-                            }
-                        }
-                        registered.clear();
-
-                        for binding in old_bindings {
-                            if let Ok(parsed) = validate_hotkey_combo(&binding.combo)
-                                .and_then(|_| parse_hotkey(&binding.combo))
-                            {
-                                unsafe {
-                                    if next_id < MACRO_HOTKEY_START_ID {
-                                        next_id = MACRO_HOTKEY_START_ID;
-                                    }
-                                    let id = next_id;
-                                    next_id += 1;
-                                    if RegisterHotKey(null_mut(), id, parsed.modifiers, parsed.vk)
-                                        != 0
-                                    {
-                                        registered.insert(id, binding);
-                                    }
-                                }
-                            }
-                        }
-
-                        let _ = reply_tx.send(Err(format!(
+                        Err(format!(
                             "some hotkeys could not be registered: {}",
                             errors.join(", ")
-                        )));
-                    }
+                        ))
+                    };
+                    let _ = reply_tx.send(result);
                 }
             }
         }
 
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[cfg(windows)]
+fn refresh_hotkey_bindings(
+    registered: &mut HashMap<i32, HotkeyBinding>,
+    bindings: Vec<HotkeyBinding>,
+    next_id: &mut i32,
+    first_id: i32,
+    mut unregister: impl FnMut(i32),
+    mut register: impl FnMut(i32, &ParsedHotkey) -> Result<(), String>,
+) -> Vec<HotkeyRegistrationStatus> {
+    for id in registered.keys().copied().collect::<Vec<_>>() {
+        unregister(id);
+    }
+    registered.clear();
+
+    let mut statuses = Vec::with_capacity(bindings.len());
+    for binding in bindings {
+        let registration = validate_hotkey_combo(&binding.combo)
+            .and_then(|_| parse_hotkey(&binding.combo))
+            .and_then(|parsed| {
+                if *next_id < first_id {
+                    *next_id = first_id;
+                }
+                let id = *next_id;
+                *next_id = next_id.saturating_add(1);
+                register(id, &parsed)?;
+                registered.insert(id, binding.clone());
+                Ok(())
+            });
+        statuses.push(HotkeyRegistrationStatus {
+            macro_id: binding.macro_id,
+            combo: binding.combo,
+            registered: registration.is_ok(),
+            error: registration.err(),
+        });
+    }
+    statuses
 }
 
 #[cfg(windows)]
@@ -768,6 +833,65 @@ mod tests {
     #[test]
     fn rejects_multiple_keys() {
         assert!(parse_hotkey("Ctrl+A+B").is_err());
+    }
+
+    #[test]
+    fn rejects_empty_and_unsupported_trigger_bindings() {
+        assert!(validate_trigger(&TriggerSpec::Hotkey { combo: " ".into() }).is_err());
+        assert!(validate_trigger(&TriggerSpec::GamepadButton {
+            device: None,
+            button: "LaunchMissiles".into(),
+        })
+        .is_err());
+        assert!(validate_trigger(&TriggerSpec::GamepadButton {
+            device: Some(" ".into()),
+            button: "South".into(),
+        })
+        .is_err());
+    }
+
+    #[test]
+    fn accepts_supported_gamepad_binding() {
+        assert!(validate_trigger(&TriggerSpec::GamepadButton {
+            device: Some("GamepadId(0)".into()),
+            button: "South".into(),
+        })
+        .is_ok());
+    }
+
+    #[test]
+    fn failed_hotkey_does_not_disable_other_valid_bindings() {
+        let mut registered = HashMap::new();
+        let mut next_id = 1000;
+        let statuses = refresh_hotkey_bindings(
+            &mut registered,
+            vec![
+                HotkeyBinding {
+                    macro_id: "macro-a".into(),
+                    combo: "Ctrl+Alt+A".into(),
+                },
+                HotkeyBinding {
+                    macro_id: "macro-b".into(),
+                    combo: "Ctrl+Alt+B".into(),
+                },
+            ],
+            &mut next_id,
+            1000,
+            |_| {},
+            |_id, parsed| {
+                if parsed.vk == 'B' as u32 {
+                    Err("already registered".into())
+                } else {
+                    Ok(())
+                }
+            },
+        );
+
+        assert_eq!(registered.len(), 1);
+        assert_eq!(statuses.len(), 2);
+        assert!(statuses[0].registered);
+        assert!(!statuses[1].registered);
+        assert_eq!(statuses[1].error.as_deref(), Some("already registered"));
     }
 
     #[test]

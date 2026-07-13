@@ -74,6 +74,14 @@ test("prevents playback while recording is active", async ({ page }) => {
   await expect(run).toBeDisabled();
   await expect(page.locator(".status-message")).toHaveText("Recording");
   await expect(run).toBeDisabled();
+  await expect(page.getByTitle("Create macro")).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Import" })).toBeDisabled();
+  await expect(page.locator(".macro-item").first()).toBeDisabled();
+  await expect(page.locator(".target-control select")).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Wait" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Save" })).toBeDisabled();
+  await expect(page.getByLabel("Name")).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Bind" })).toBeDisabled();
 
   await page.getByRole("button", { name: "Stop Rec" }).click();
   await expect(run).toBeEnabled();
@@ -118,8 +126,8 @@ test("switches trigger modes and persists gamepad payload shape", async ({ page 
 
   await page.getByRole("button", { name: "Gamepad" }).click();
   await page.getByLabel("Device").selectOption("GamepadId(0)");
-  await page.getByLabel("Button").fill("East");
-  await page.getByRole("button", { name: "Bind" }).click();
+  await page.getByLabel("Button").selectOption("East");
+  await page.getByRole("button", { name: "Bind", exact: true }).click();
 
   await expect(page.getByText("Trigger bound")).toBeVisible();
   await expect(page.locator(".macro-item.selected .macro-meta")).toContainText("East");
@@ -188,6 +196,23 @@ test("keeps playback idle when startup status snapshot is stale", async ({ page 
   await expect(page.locator(".status-message")).toHaveText("Playback idle");
   await expect(page.locator(".status-bar")).toContainText("Playback: idle");
   await expect(page.getByRole("button", { name: "Run" })).toBeEnabled();
+});
+
+test("binding and clearing a trigger preserves the complete edited draft", async ({ page }) => {
+  await page.goto("/");
+
+  await page.getByLabel("Name").fill("Edited before bind");
+  await page.getByLabel("Notes").fill("unsaved notes");
+  await page.getByRole("button", { name: "hotkey" }).click();
+  await page.getByRole("button", { name: "Bind", exact: true }).click();
+
+  await expect(page.getByLabel("Name")).toHaveValue("Edited before bind");
+  await expect(page.getByLabel("Notes")).toHaveValue("unsaved notes");
+  await page.getByLabel("Name").fill("Edited before clear");
+  await page.getByRole("button", { name: "Clear", exact: true }).click();
+  await expect(page.getByLabel("Name")).toHaveValue("Edited before clear");
+  await expect(page.getByLabel("Notes")).toHaveValue("unsaved notes");
+  await expect(page.getByRole("button", { name: "manual", exact: true })).toHaveClass(/active/);
 });
 
 test("keeps recording idle when emergency stop wins a pending start command", async ({ page }) => {
@@ -316,6 +341,15 @@ test("surfaces unavailable emergency stop from startup snapshot", async ({ page 
   await expect(page.locator(".status-bar")).toContainText("Stop: unavailable");
   await expect(page.getByRole("button", { name: "Record" })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Run" })).toBeDisabled();
+});
+
+test("surfaces a missed startup hotkey registration failure from status snapshot", async ({
+  page,
+}) => {
+  await page.goto("/?mockHotkeyRegistrationFailure=1");
+
+  await expect(page.getByRole("alert")).toContainText("Global hotkey unavailable");
+  await expect(page.locator(".status-bar")).toContainText("Hotkeys: 0/1");
 });
 
 test("ignores stale mock auto-idle from an older run", async ({ page }) => {

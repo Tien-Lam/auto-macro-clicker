@@ -1580,6 +1580,7 @@ fn key_down_a() -> InputStep {
         delay_ms: 0,
         vk: 0x41,
         scan_code: 0,
+        extended: false,
         label: "A".into(),
     }
 }
@@ -1591,6 +1592,7 @@ fn key_up_a() -> InputStep {
         delay_ms: 0,
         vk: 0x41,
         scan_code: 0,
+        extended: false,
         label: "A".into(),
     }
 }
@@ -1602,6 +1604,7 @@ fn key_down_b() -> InputStep {
         delay_ms: 0,
         vk: 0x42,
         scan_code: 0,
+        extended: false,
         label: "B".into(),
     }
 }
@@ -1613,6 +1616,7 @@ fn key_up_b() -> InputStep {
         delay_ms: 0,
         vk: 0x42,
         scan_code: 0,
+        extended: false,
         label: "B".into(),
     }
 }

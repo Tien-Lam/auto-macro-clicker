@@ -1,7 +1,7 @@
 use auto_macro_clicker_lib::model::{
-    EmergencyStopHotkeyStatus, EmergencyStopStatus, InputStep, MacroProfile, MouseButton,
-    PlaybackConfig, PlaybackState, PlaybackStatus, TargetSpec, TimingMode, TriggerFired,
-    UNVERSIONED_LEGACY_SCHEMA_VERSION,
+    EmergencyStopHotkeyStatus, EmergencyStopStatus, HotkeyRegistrationStatus, InputStep,
+    MacroProfile, MouseButton, PlaybackConfig, PlaybackState, PlaybackStatus, TargetSpec,
+    TimingMode, TriggerFired, UNVERSIONED_LEGACY_SCHEMA_VERSION,
 };
 
 #[test]
@@ -93,6 +93,7 @@ fn window_targets_and_input_steps_use_documented_camel_case_json() {
                 "delayMs": 12,
                 "vk": 65,
                 "scanCode": 30,
+                "extended": true,
                 "label": "A"
             },
             {
@@ -131,6 +132,7 @@ fn window_targets_and_input_steps_use_documented_camel_case_json() {
         Some(InputStep::KeyDown {
             delay_ms: 12,
             scan_code: 30,
+            extended: true,
             ..
         })
     ));
@@ -229,6 +231,7 @@ fn legacy_backend_snake_case_window_targets_and_steps_still_load() {
         Some(InputStep::KeyDown {
             delay_ms: 12,
             scan_code: 30,
+            extended: false,
             ..
         })
     ));
@@ -244,6 +247,7 @@ fn legacy_backend_snake_case_window_targets_and_steps_still_load() {
     let serialized = serde_json::to_string(macro_profile).expect("serialize migrated macro");
     assert!(serialized.contains("\"processId\""));
     assert!(serialized.contains("\"exeName\""));
+    assert!(serialized.contains("\"extended\":false"));
     assert!(serialized.contains("\"delayMs\""));
     assert!(serialized.contains("\"scanCode\""));
     assert!(serialized.contains("\"durationMs\""));
@@ -285,6 +289,20 @@ fn emergency_stop_hotkey_status_serializes_registration_state() {
     let raw = serde_json::to_string(&status).expect("serialize hotkey status");
 
     assert!(raw.contains("registered"));
+    assert!(raw.contains("already registered"));
+}
+
+#[test]
+fn macro_hotkey_status_serializes_for_startup_health_query() {
+    let status = HotkeyRegistrationStatus {
+        macro_id: "macro-1".into(),
+        combo: "Ctrl+Alt+P".into(),
+        registered: false,
+        error: Some("already registered".into()),
+    };
+
+    let raw = serde_json::to_string(&status).expect("serialize macro hotkey status");
+    assert!(raw.contains("\"macroId\":\"macro-1\""));
     assert!(raw.contains("already registered"));
 }
 

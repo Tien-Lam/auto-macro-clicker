@@ -28,9 +28,10 @@ describe("macro utilities", () => {
       id: "step-1",
       enabled: true,
       delayMs: 20,
-      vk: 65,
-      scanCode: 30,
-      label: "A",
+    vk: 65,
+    scanCode: 30,
+    extended: false,
+    label: "A",
     } as const;
 
     expect(stepTitle(step)).toBe("Key down A");
@@ -142,12 +143,65 @@ describe("macro utilities", () => {
     expect(macro.playback.repeatCount).toBe(4_294_967_295);
     expect(macro.steps[0]).toMatchObject({
       vk: 65_535,
-      scanCode: 4_294_967_295,
+      scanCode: 65_535,
     });
     expect(macro.steps[1]).toMatchObject({
       x: -2_147_483_648,
       y: 2_147_483_647,
     });
+  });
+
+  it("rejects unknown target and trigger kinds instead of coercing them", () => {
+    expect(() =>
+      parseImportedMacroJson(JSON.stringify({ target: { kind: "foreground" } })),
+    ).toThrow("target kind 'foreground' is not supported");
+    expect(() =>
+      parseImportedMacroJson(JSON.stringify({ trigger: { kind: "schedule" } })),
+    ).toThrow("trigger kind 'schedule' is not supported");
+  });
+
+  it("rejects unknown timing modes instead of coercing them", () => {
+    expect(() =>
+      parseImportedMacroJson(
+        JSON.stringify({ playback: { timingMode: "accelerated" } }),
+      ),
+    ).toThrow("timing mode 'accelerated' is not supported");
+  });
+
+  it("rejects missing and unknown imported mouse buttons", () => {
+    expect(() =>
+      parseImportedMacroJson(
+        JSON.stringify({ steps: [{ type: "mouseDown", button: "primary" }] }),
+      ),
+    ).toThrow("mouse button 'primary' is not supported");
+    expect(() =>
+      parseImportedMacroJson(JSON.stringify({ steps: [{ type: "mouseUp" }] })),
+    ).toThrow("mouse button 'undefined' is not supported");
+  });
+
+  it("rejects empty imported trigger bindings", () => {
+    expect(() =>
+      parseImportedMacroJson(JSON.stringify({ trigger: { kind: "hotkey", combo: "" } })),
+    ).toThrow("hotkey trigger must include");
+    expect(() =>
+      parseImportedMacroJson(
+        JSON.stringify({ trigger: { kind: "gamepadButton", button: "" } }),
+      ),
+    ).toThrow("gamepad trigger must include");
+  });
+
+  it("preserves extended keys and defaults legacy keys to non-extended", () => {
+    const macro = parseImportedMacroJson(
+      JSON.stringify({
+        steps: [
+          { type: "keyDown", vk: 17, scanCode: 29, extended: true },
+          { type: "keyUp", vk: 65, scanCode: 30 },
+        ],
+      }),
+    );
+
+    expect(macro.steps[0]).toMatchObject({ extended: true });
+    expect(macro.steps[1]).toMatchObject({ extended: false });
   });
 
   it("preserves durable window identity and marks legacy targets for reselection", () => {

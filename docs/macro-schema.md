@@ -25,14 +25,17 @@ Version 1 stores:
 - Imported or previously stored window targets without durable identity remain readable but are refused for replay until the user refreshes targets and reselects the intended window. This prevents stale HWND/PID reuse from redirecting input.
 - Numeric fields are bounded before save. Integer fields with Rust sizes smaller than JavaScript's safe integer range use the Rust bounds; `u64`-backed millisecond fields are capped at JavaScript's `Number.MAX_SAFE_INTEGER` for JSON precision safety.
 - Unsupported step types are rejected instead of silently dropped.
-- Unsupported hotkey combos and gamepad button names are rejected instead of being saved as dead triggers.
+- Unknown target kinds, trigger kinds, and mouse button names are rejected instead of being coerced to Global, Manual, or left-click behavior.
+- Empty or unsupported hotkey and gamepad bindings are rejected instead of being saved as dead triggers.
+- Keyboard steps store the Windows extended-key bit separately from the scan code; legacy keys without this field default to non-extended.
 
 These rules keep exports forward-compatible without letting unknown future data mutate the local macro store.
 
 ## Numeric Bounds
 
 - `vk`: `0` to `65535`
-- `scanCode`, `processId`, `repeatCount`: `0` to `4294967295`
+- `scanCode`: `0` to `65535`
+- `processId`, `repeatCount`: `0` to `4294967295`
 - mouse `x`, `y`, and wheel `delta`: `-2147483648` to `2147483647`
 - `hwnd`, `delayMs`, `durationMs`, `initialDelayMs`, `repeatDelayMs`, and `fixedStepDelayMs`: `0` to `Number.MAX_SAFE_INTEGER`
 

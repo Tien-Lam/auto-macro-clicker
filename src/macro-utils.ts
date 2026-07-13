@@ -14,7 +14,7 @@ const U32_MAX = 4_294_967_295;
 const I32_MIN = -2_147_483_648;
 const I32_MAX = 2_147_483_647;
 const U64_JSON_MAX = Number.MAX_SAFE_INTEGER;
-const SUPPORTED_GAMEPAD_BUTTONS = [
+export const SUPPORTED_GAMEPAD_BUTTONS = [
   "South",
   "East",
   "North",
@@ -114,8 +114,17 @@ function normalizeSchemaVersion(value: unknown): number {
 }
 
 function normalizeTarget(value: unknown): TargetSpec {
-  if (!isRecord(value) || value.kind !== "window") {
+  if (value == null) {
     return { kind: "global" };
+  }
+  if (!isRecord(value)) {
+    throw new Error("Import failed: target is not a supported target specification.");
+  }
+  if (value.kind === "global") {
+    return { kind: "global" };
+  }
+  if (value.kind !== "window") {
+    throw new Error(`Import failed: target kind '${String(value.kind)}' is not supported.`);
   }
 
   return {
@@ -130,21 +139,37 @@ function normalizeTarget(value: unknown): TargetSpec {
 }
 
 function normalizeTrigger(value: unknown): TriggerSpec {
+  if (value == null) {
+    return { kind: "manual" };
+  }
   if (!isRecord(value)) {
+    throw new Error("Import failed: trigger is not a supported trigger specification.");
+  }
+
+  if (value.kind === "manual") {
     return { kind: "manual" };
   }
 
   if (value.kind === "hotkey") {
     const combo = stringValue(value.combo, "");
-    if (combo.trim() && !isSupportedHotkeyCombo(combo)) {
+    if (!combo.trim()) {
+      throw new Error("Import failed: hotkey trigger must include a key combination.");
+    }
+    if (!isSupportedHotkeyCombo(combo)) {
       throw new Error(`Import failed: hotkey '${combo}' is not supported.`);
     }
     return { kind: "hotkey", combo };
   }
 
   if (value.kind === "gamepadButton") {
-    const device = typeof value.device === "string" && value.device.trim() ? value.device : null;
-    const button = stringValue(value.button, "South");
+    if (typeof value.device === "string" && !value.device.trim()) {
+      throw new Error("Import failed: gamepad device must be non-empty or null.");
+    }
+    const device = typeof value.device === "string" ? value.device.trim() : null;
+    const button = stringValue(value.button, "").trim();
+    if (!button) {
+      throw new Error("Import failed: gamepad trigger must include a button.");
+    }
     if (!isSupportedGamepadButton(button)) {
       throw new Error(`Import failed: gamepad button '${button}' is not supported.`);
     }
@@ -155,7 +180,7 @@ function normalizeTrigger(value: unknown): TriggerSpec {
     };
   }
 
-  return { kind: "manual" };
+  throw new Error(`Import failed: trigger kind '${String(value.kind)}' is not supported.`);
 }
 
 function normalizePlayback(value: unknown): PlaybackConfig {
@@ -164,6 +189,15 @@ function normalizePlayback(value: unknown): PlaybackConfig {
     return defaults;
   }
 
+  if (
+    value.timingMode !== undefined &&
+    value.timingMode !== "recorded" &&
+    value.timingMode !== "fixed"
+  ) {
+    throw new Error(
+      `Import failed: timing mode '${String(value.timingMode)}' is not supported.`,
+    );
+  }
   const timingMode = value.timingMode === "fixed" ? "fixed" : "recorded";
   return {
     repeatCount: nullableBoundedInteger(value.repeatCount, defaults.repeatCount, U32_MAX),
@@ -206,7 +240,8 @@ function normalizeStep(value: unknown, index: number): InputStep {
         ...base,
         type: value.type,
         vk: boundedInteger(value.vk, 0, 0, U16_MAX),
-        scanCode: boundedInteger(value.scanCode, 0, 0, U32_MAX),
+        scanCode: boundedInteger(value.scanCode, 0, 0, U16_MAX),
+        extended: value.extended === true,
         label: stringValue(value.label, `VK ${boundedInteger(value.vk, 0, 0, U16_MAX)}`),
       };
     case "mouseMove":
@@ -245,12 +280,16 @@ function normalizeStep(value: unknown, index: number): InputStep {
 }
 
 function normalizeMouseButton(value: unknown): MouseButton {
-  return value === "right" ||
+  if (
+    value === "left" ||
+    value === "right" ||
     value === "middle" ||
     value === "x1" ||
     value === "x2"
-    ? value
-    : "left";
+  ) {
+    return value;
+  }
+  throw new Error(`Import failed: mouse button '${String(value)}' is not supported.`);
 }
 
 function isSupportedHotkeyCombo(combo: string): boolean {

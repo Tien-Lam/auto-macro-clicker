@@ -36,6 +36,7 @@ export type InputStep =
       delayMs: number;
       vk: number;
       scanCode: number;
+      extended: boolean;
       label: string;
     }
   | {
@@ -100,6 +101,13 @@ export interface GamepadInfo {
   power?: string | null;
 }
 
+export interface HotkeyRegistrationStatus {
+  macroId: string;
+  combo: string;
+  registered: boolean;
+  error: string | null;
+}
+
 export type PlaybackState = "idle" | "running" | "paused" | "stopping";
 
 export interface PlaybackStatus {
@@ -109,6 +117,7 @@ export interface PlaybackStatus {
 
 export interface RecordingStatus {
   active: boolean;
+  macroId?: string | null;
 }
 
 export interface TriggerFired {

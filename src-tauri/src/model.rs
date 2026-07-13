@@ -127,7 +127,9 @@ pub enum InputStep {
         delay_ms: u64,
         vk: u16,
         #[serde(alias = "scan_code")]
-        scan_code: u32,
+        scan_code: u16,
+        #[serde(default)]
+        extended: bool,
         label: String,
     },
     KeyUp {
@@ -137,7 +139,9 @@ pub enum InputStep {
         delay_ms: u64,
         vk: u16,
         #[serde(alias = "scan_code")]
-        scan_code: u32,
+        scan_code: u16,
+        #[serde(default)]
+        extended: bool,
         label: String,
     },
     MouseMove {
@@ -217,6 +221,7 @@ impl InputStep {
                 enabled,
                 vk,
                 scan_code,
+                extended,
                 label,
                 ..
             } => Self::KeyDown {
@@ -225,6 +230,7 @@ impl InputStep {
                 delay_ms,
                 vk,
                 scan_code,
+                extended,
                 label,
             },
             Self::KeyUp {
@@ -232,6 +238,7 @@ impl InputStep {
                 enabled,
                 vk,
                 scan_code,
+                extended,
                 label,
                 ..
             } => Self::KeyUp {
@@ -240,6 +247,7 @@ impl InputStep {
                 delay_ms,
                 vk,
                 scan_code,
+                extended,
                 label,
             },
             Self::MouseMove {
@@ -340,10 +348,20 @@ pub struct GamepadInfo {
     pub power: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct HotkeyRegistrationStatus {
+    pub macro_id: String,
+    pub combo: String,
+    pub registered: bool,
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecordingStatus {
     pub active: bool,
+    pub macro_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

@@ -6,7 +6,7 @@ mod triggers;
 
 use std::{
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc, Arc,
     },
     thread,
@@ -58,8 +58,9 @@ pub mod native_test {
 }
 
 use model::{
-    EmergencyStopHotkeyStatus, EmergencyStopStatus, GamepadInfo, InputStep, MacroProfile,
-    PlaybackState, PlaybackStatus, RecordingStatus, TargetWindow, TriggerSpec,
+    EmergencyStopHotkeyStatus, EmergencyStopStatus, GamepadInfo, HotkeyRegistrationStatus,
+    InputStep, MacroProfile, PlaybackState, PlaybackStatus, RecordingStatus, TargetWindow,
+    TriggerSpec,
 };
 use parking_lot::Mutex;
 use platform::Recorder;
@@ -78,6 +79,7 @@ pub struct AppState {
     emergency_signal_epoch: Arc<AtomicU64>,
     emergency_generation: Arc<AtomicU64>,
     emergency_commit_gate: Arc<Mutex<()>>,
+    shutting_down: AtomicBool,
 }
 
 impl AppState {
@@ -115,7 +117,18 @@ impl AppState {
             emergency_signal_epoch,
             emergency_generation,
             emergency_commit_gate,
+            shutting_down: AtomicBool::new(false),
         }
+    }
+
+    fn shutdown(&self) -> Result<(), String> {
+        if self.shutting_down.swap(true, Ordering::SeqCst) {
+            return Ok(());
+        }
+
+        let _gate = self.record_play_gate.lock();
+        self.playback.cancel_and_wait();
+        self.recorder.discard_active().map(|_| ())
     }
 }
 
@@ -135,6 +148,9 @@ fn save_macro(
 #[tauri::command]
 fn delete_macro(state: State<'_, AppState>, id: String) -> Result<bool, String> {
     let _transaction = state.macro_transaction_gate.lock();
+    if state.recorder.is_active() {
+        return Err("stop or discard the active recording before changing macros".into());
+    }
     let previous_macros = state.store.list();
     let candidate_macros = previous_macros
         .iter()
@@ -160,21 +176,29 @@ fn delete_macro(state: State<'_, AppState>, id: String) -> Result<bool, String> 
 fn start_recording(
     app: AppHandle,
     state: State<'_, AppState>,
+    macro_id: String,
     expected_emergency_generation: u64,
 ) -> Result<RecordingStatus, String> {
     let _gate = state.record_play_gate.lock();
+    ensure_app_running(&state)?;
     ensure_emergency_command_current(expected_emergency_generation, &state)?;
     state.triggers.ensure_emergency_stop_available()?;
     if state.playback.status().state != PlaybackState::Idle {
         return Err("stop playback before recording".into());
     }
+    if state.store.get(&macro_id).is_none() {
+        return Err(format!("macro '{macro_id}' was not found"));
+    }
 
-    state.recorder.start(app)?;
+    state.recorder.start(app, macro_id)?;
     if let Err(error) = ensure_emergency_command_current(expected_emergency_generation, &state) {
         let _ = state.recorder.discard_active();
         return Err(error);
     }
-    Ok(RecordingStatus { active: true })
+    Ok(RecordingStatus {
+        active: true,
+        macro_id: state.recorder.macro_id(),
+    })
 }
 
 #[tauri::command]
@@ -184,12 +208,13 @@ fn finish_recording(
     expected_emergency_generation: u64,
 ) -> Result<MacroProfile, String> {
     let _gate = state.record_play_gate.lock();
+    ensure_app_running(&state)?;
     let _transaction = state.macro_transaction_gate.lock();
     ensure_emergency_command_current(expected_emergency_generation, &state)?;
 
     validate_macro_profile(&state, &macro_profile)?;
     let previous_macros = state.store.list();
-    macro_profile.steps = state.recorder.capture_for_finalization()?;
+    macro_profile.steps = state.recorder.capture_for_finalization(&macro_profile.id)?;
 
     let emergency_commit = state.emergency_commit_gate.lock();
     if let Err(error) = ensure_emergency_command_current(expected_emergency_generation, &state) {
@@ -219,7 +244,10 @@ fn stop_recording(state: State<'_, AppState>) -> Result<Vec<InputStep>, String> 
 fn discard_recording(state: State<'_, AppState>) -> Result<RecordingStatus, String> {
     let _gate = state.record_play_gate.lock();
     state.recorder.discard()?;
-    Ok(RecordingStatus { active: false })
+    Ok(RecordingStatus {
+        active: false,
+        macro_id: None,
+    })
 }
 
 #[tauri::command]
@@ -230,6 +258,7 @@ fn play_macro(
     expected_emergency_generation: u64,
 ) -> Result<PlaybackStatus, String> {
     let _gate = state.record_play_gate.lock();
+    ensure_app_running(&state)?;
     let _transaction = state.macro_transaction_gate.lock();
     ensure_emergency_command_current(expected_emergency_generation, &state)?;
     state.triggers.ensure_emergency_stop_available()?;
@@ -272,26 +301,31 @@ fn refresh_targets() -> Result<Vec<TargetWindow>, String> {
 #[tauri::command]
 fn bind_trigger(
     state: State<'_, AppState>,
-    id: String,
-    trigger: TriggerSpec,
+    macro_profile: MacroProfile,
 ) -> Result<MacroProfile, String> {
     let _transaction = state.macro_transaction_gate.lock();
-    let mut profile = state
-        .store
-        .get(&id)
-        .ok_or_else(|| format!("macro '{id}' was not found"))?;
-    profile.trigger = trigger;
-    save_macro_and_refresh_triggers_locked(&state, profile)
+    save_macro_and_refresh_triggers_locked(&state, macro_profile)
 }
 
 #[tauri::command]
-fn unbind_trigger(state: State<'_, AppState>, id: String) -> Result<MacroProfile, String> {
-    bind_trigger(state, id, TriggerSpec::Manual)
+fn unbind_trigger(
+    state: State<'_, AppState>,
+    mut macro_profile: MacroProfile,
+) -> Result<MacroProfile, String> {
+    macro_profile.trigger = TriggerSpec::Manual;
+    bind_trigger(state, macro_profile)
 }
 
 #[tauri::command]
 fn list_gamepads(state: State<'_, AppState>) -> Result<Vec<GamepadInfo>, String> {
     Ok(state.triggers.list_gamepads())
+}
+
+#[tauri::command]
+fn list_hotkey_statuses(
+    state: State<'_, AppState>,
+) -> Result<Vec<HotkeyRegistrationStatus>, String> {
+    Ok(state.triggers.hotkey_registration_statuses())
 }
 
 #[tauri::command]
@@ -303,6 +337,7 @@ fn playback_status(state: State<'_, AppState>) -> Result<PlaybackStatus, String>
 fn recording_status(state: State<'_, AppState>) -> Result<RecordingStatus, String> {
     Ok(RecordingStatus {
         active: state.recorder.is_active(),
+        macro_id: state.recorder.macro_id(),
     })
 }
 
@@ -323,6 +358,9 @@ fn save_macro_and_refresh_triggers_locked(
     state: &State<'_, AppState>,
     macro_profile: MacroProfile,
 ) -> Result<MacroProfile, String> {
+    if state.recorder.is_active() {
+        return Err("stop or discard the active recording before changing macros".into());
+    }
     validate_macro_profile(state, &macro_profile)?;
     let previous_macros = state.store.list();
     let saved = state
@@ -455,6 +493,14 @@ fn ensure_emergency_command_current(
     }
 }
 
+fn ensure_app_running(state: &AppState) -> Result<(), String> {
+    if state.shutting_down.load(Ordering::SeqCst) {
+        Err("application is shutting down".into())
+    } else {
+        Ok(())
+    }
+}
+
 fn emergency_command_is_current(
     expected_generation: u64,
     signal_epoch: u64,
@@ -464,7 +510,14 @@ fn emergency_command_is_current(
 }
 
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_store::Builder::new().build())
         .setup(|app| {
@@ -493,12 +546,23 @@ pub fn run() {
             bind_trigger,
             unbind_trigger,
             list_gamepads,
+            list_hotkey_statuses,
             playback_status,
             recording_status,
             emergency_stop_hotkey
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Auto Macro Clicker");
+        .build(tauri::generate_context!())
+        .expect("error while building Auto Macro Clicker");
+
+    app.run(|app_handle, event| {
+        if matches!(event, tauri::RunEvent::ExitRequested { .. }) {
+            if let Some(state) = app_handle.try_state::<AppState>() {
+                if let Err(error) = state.shutdown() {
+                    eprintln!("failed to cleanly stop native input during shutdown: {error}");
+                }
+            }
+        }
+    });
 }
 
 #[cfg(test)]

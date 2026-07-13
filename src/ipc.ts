@@ -5,6 +5,7 @@ import type {
   EmergencyStopHotkeyStatus,
   EmergencyStopStatus,
   GamepadInfo,
+  HotkeyRegistrationStatus,
   InputStep,
   MacroProfile,
   PlaybackStatus,
@@ -61,6 +62,7 @@ let mockMacros: MacroProfile[] = [
         delayMs: 160,
         vk: 65,
         scanCode: 30,
+        extended: false,
         label: "A",
       },
       {
@@ -70,12 +72,14 @@ let mockMacros: MacroProfile[] = [
         delayMs: 22,
         vk: 65,
         scanCode: 30,
+        extended: false,
         label: "A",
       },
     ],
   },
 ];
 let mockRecording = false;
+let mockRecordingMacroId: string | null = null;
 let mockEmergencyGeneration = 0;
 let mockDelayedTriggerScheduled = false;
 let mockPlayback: PlaybackStatus = { state: "idle", macroId: null };
@@ -136,6 +140,7 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
     window.setTimeout(() => {
       const recordingWasActive = mockRecording;
       mockRecording = false;
+      mockRecordingMacroId = null;
       emitMockEmergencyStop(
         emergencyStopDuringStartRecording ||
           emergencyStopDuringRecordingFinalization ||
@@ -152,6 +157,9 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       scheduleDelayedPreStopTrigger();
       return structuredClone(mockMacros) as T;
     case "save_macro": {
+      if (mockRecording) {
+        throw new Error("stop or discard the active recording before changing macros");
+      }
       const macroProfile = args?.macroProfile as MacroProfile;
       assertTriggerIsAllowed(macroProfile.trigger);
       const next = { ...macroProfile, updatedAt: new Date().toISOString() };
@@ -164,18 +172,27 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       return structuredClone(next) as T;
     }
     case "delete_macro": {
+      if (mockRecording) {
+        throw new Error("stop or discard the active recording before changing macros");
+      }
       const id = args?.id as string;
       const before = mockMacros.length;
       mockMacros = mockMacros.filter((item) => item.id !== id);
       return (mockMacros.length !== before) as T;
     }
-    case "start_recording":
+    case "start_recording": {
       assertCurrentEmergencyGeneration(args);
       if (emergencyStopDuringStartRecording) {
         throw new Error("native input command was cancelled by emergency stop");
       }
+      const macroId = args?.macroId as string;
+      if (!mockMacros.some((macro) => macro.id === macroId)) {
+        throw new Error(`macro '${macroId}' was not found`);
+      }
       mockRecording = true;
-      return { active: true } as RecordingStatus as T;
+      mockRecordingMacroId = macroId;
+      return { active: true, macroId } as RecordingStatus as T;
+    }
     case "finish_recording": {
       assertCurrentEmergencyGeneration(args);
       if (emergencyStopDuringRecordingFinalization) {
@@ -184,8 +201,14 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       if (mockRecordingFinalizationFailureEnabled()) {
         throw new Error("failed to persist finalized recording");
       }
-      mockRecording = false;
       const macroProfile = args?.macroProfile as MacroProfile;
+      if (macroProfile.id !== mockRecordingMacroId) {
+        throw new Error(
+          `recording belongs to macro '${mockRecordingMacroId}', not '${macroProfile.id}'`,
+        );
+      }
+      mockRecording = false;
+      mockRecordingMacroId = null;
       const next = {
         ...macroProfile,
         steps: mockRecordedSteps(),
@@ -201,13 +224,18 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
     }
     case "stop_recording":
       mockRecording = false;
+      mockRecordingMacroId = null;
       return mockRecordedSteps() as T;
     case "discard_recording":
       mockRecording = false;
-      return { active: false } as RecordingStatus as T;
+      mockRecordingMacroId = null;
+      return { active: false, macroId: null } as RecordingStatus as T;
     case "recording_status":
       return {
         active: mockRecording || mockRecordingActiveHydrationEnabled(),
+        macroId:
+          mockRecordingMacroId ??
+          (mockRecordingActiveHydrationEnabled() ? (mockMacros[0]?.id ?? null) : null),
       } as RecordingStatus as T;
     case "play_macro": {
       assertCurrentEmergencyGeneration(args);
@@ -316,21 +344,24 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
         },
       ] as TargetWindow[] as T;
     case "bind_trigger": {
-      const id = args?.id as string;
-      const trigger = args?.trigger as TriggerSpec;
-      assertTriggerIsAllowed(trigger);
-      const macro = mockMacros.find((item) => item.id === id);
-      if (!macro) throw new Error("macro not found");
-      macro.trigger = trigger;
-      return structuredClone(macro) as T;
+      const macroProfile = args?.macroProfile as MacroProfile;
+      assertTriggerIsAllowed(macroProfile.trigger);
+      const index = mockMacros.findIndex((item) => item.id === macroProfile.id);
+      if (index < 0) throw new Error("macro not found");
+      mockMacros[index] = structuredClone(macroProfile);
+      emitMock("trigger:status", mockHotkeyRegistrationStatuses());
+      return structuredClone(mockMacros[index]) as T;
     }
     case "unbind_trigger": {
-      const id = args?.id as string;
-      const macro = mockMacros.find((item) => item.id === id);
-      if (!macro) throw new Error("macro not found");
-      macro.trigger = { kind: "manual" };
-      return structuredClone(macro) as T;
+      const macroProfile = args?.macroProfile as MacroProfile;
+      const index = mockMacros.findIndex((item) => item.id === macroProfile.id);
+      if (index < 0) throw new Error("macro not found");
+      mockMacros[index] = { ...structuredClone(macroProfile), trigger: { kind: "manual" } };
+      emitMock("trigger:status", mockHotkeyRegistrationStatuses());
+      return structuredClone(mockMacros[index]) as T;
     }
+    case "list_hotkey_statuses":
+      return mockHotkeyRegistrationStatuses() as T;
     case "list_gamepads":
       return [
         { id: "GamepadId(0)", name: "Xbox Wireless Controller", power: "Wired" },
@@ -395,6 +426,38 @@ function mockRecordingActiveHydrationEnabled(): boolean {
 
 function mockRecordingFinalizationFailureEnabled(): boolean {
   return new URLSearchParams(window.location.search).has("mockRecordingFinalizationFailure");
+}
+
+function mockHotkeyRegistrationStatuses(): HotkeyRegistrationStatus[] {
+  const statuses = mockMacros
+    .filter((macro) => macro.trigger.kind === "hotkey")
+    .map((macro) => ({
+      macroId: macro.id,
+      combo: macro.trigger.kind === "hotkey" ? macro.trigger.combo : "",
+      registered: true,
+      error: null,
+    }));
+  if (mockHotkeyRegistrationFailureEnabled()) {
+    const first = statuses[0] ?? {
+      macroId: mockMacros[0]?.id ?? "macro-1",
+      combo: "Ctrl+Alt+P",
+      registered: true,
+      error: null,
+    };
+    return [
+      {
+        ...first,
+        registered: false,
+        error: "already registered by another application",
+      },
+      ...statuses.slice(1),
+    ];
+  }
+  return statuses;
+}
+
+function mockHotkeyRegistrationFailureEnabled(): boolean {
+  return new URLSearchParams(window.location.search).has("mockHotkeyRegistrationFailure");
 }
 
 function mockEmergencyStopHotkeyStatus(): EmergencyStopHotkeyStatus {

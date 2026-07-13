@@ -24,7 +24,7 @@ mod fallback {
             Self::default()
         }
 
-        pub fn start(&self, _app: AppHandle) -> Result<(), String> {
+        pub fn start(&self, _app: AppHandle, _macro_id: String) -> Result<(), String> {
             *self.active.lock() = true;
             Err("recording is only implemented on Windows in v1".into())
         }
@@ -34,7 +34,10 @@ mod fallback {
             Err("recording is only implemented on Windows in v1".into())
         }
 
-        pub fn capture_for_finalization(&self) -> Result<Vec<InputStep>, String> {
+        pub fn capture_for_finalization(
+            &self,
+            _expected_macro_id: &str,
+        ) -> Result<Vec<InputStep>, String> {
             self.stop()
         }
 
@@ -53,6 +56,10 @@ mod fallback {
 
         pub fn is_active(&self) -> bool {
             *self.active.lock()
+        }
+
+        pub fn macro_id(&self) -> Option<String> {
+            None
         }
     }
 

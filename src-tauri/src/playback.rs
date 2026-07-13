@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use tauri::{AppHandle, Emitter};
 
 use crate::{
@@ -27,6 +27,27 @@ struct PlaybackInner {
     status: PlaybackStatus,
     cancel: Option<PlaybackCancel>,
     paused: Option<Arc<AtomicBool>>,
+    completion: Option<Arc<PlaybackCompletion>>,
+}
+
+#[derive(Default)]
+struct PlaybackCompletion {
+    complete: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl PlaybackCompletion {
+    fn mark_complete(&self) {
+        *self.complete.lock() = true;
+        self.changed.notify_all();
+    }
+
+    fn wait(&self) {
+        let mut complete = self.complete.lock();
+        while !*complete {
+            self.changed.wait(&mut complete);
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -98,6 +119,7 @@ impl Default for PlaybackRuntime {
                 },
                 cancel: None,
                 paused: None,
+                completion: None,
             })),
         }
     }
@@ -121,6 +143,7 @@ impl PlaybackRuntime {
     ) -> Result<PlaybackStatus, String> {
         let cancel = PlaybackCancel::with_emergency_epoch(emergency_epoch, expected_epoch);
         let paused = Arc::new(AtomicBool::new(false));
+        let completion = Arc::new(PlaybackCompletion::default());
         let status = PlaybackStatus {
             state: PlaybackState::Running,
             macro_id: Some(profile.id.clone()),
@@ -138,6 +161,7 @@ impl PlaybackRuntime {
                 inner.status = status.clone();
                 inner.cancel = Some(cancel.clone());
                 inner.paused = Some(paused.clone());
+                inner.completion = Some(completion.clone());
                 Ok(status.clone())
             },
             |status| {
@@ -148,6 +172,7 @@ impl PlaybackRuntime {
         let runtime = self.clone();
         thread::spawn(move || {
             let result = run_profile(profile, cancel, paused);
+            completion.mark_complete();
             if let Err(error) = result {
                 let _ = app.emit("error", error);
             }
@@ -200,6 +225,19 @@ impl PlaybackRuntime {
         }
     }
 
+    pub fn cancel_and_wait(&self) {
+        let (cancel, completion) = {
+            let inner = self.inner.lock();
+            (inner.cancel.clone(), inner.completion.clone())
+        };
+        if let Some(cancel) = cancel {
+            cancel.request();
+        }
+        if let Some(completion) = completion {
+            completion.wait();
+        }
+    }
+
     fn stop_with_emitter(&self, emit: impl FnMut(PlaybackStatus)) -> PlaybackStatus {
         self.transition_with_emitter(
             |inner| {
@@ -229,6 +267,7 @@ impl PlaybackRuntime {
             |inner| {
                 inner.cancel = None;
                 inner.paused = None;
+                inner.completion = None;
                 inner.status = PlaybackStatus {
                     state: PlaybackState::Idle,
                     macro_id: None,
@@ -321,19 +360,19 @@ fn run_profile_inner(
         return Ok(());
     }
 
+    let mut initial_delay_clock = ActiveClock::new(paused.load(Ordering::SeqCst));
     if !wait_with_controls(
         profile.playback.initial_delay_ms,
         cancel.flag(),
         &paused,
+        &mut initial_delay_clock,
         None,
     ) {
         return Ok(());
     }
 
-    let deadline = profile
-        .playback
-        .duration_ms
-        .map(|duration| Instant::now() + Duration::from_millis(duration));
+    let duration_limit = profile.playback.duration_ms.map(Duration::from_millis);
+    let mut clock = ActiveClock::new(paused.load(Ordering::SeqCst));
     let max_repeats = repeat_limit(&profile.playback);
     let enabled_steps: Vec<_> = profile
         .steps
@@ -342,22 +381,28 @@ fn run_profile_inner(
         .collect();
 
     for iteration in 0..max_repeats {
-        if cancel.is_cancelled() || deadline_expired(deadline) {
+        if cancel.is_cancelled() || duration_expired(&mut clock, &paused, duration_limit) {
             break;
         }
 
         for step in &enabled_steps {
-            if cancel.is_cancelled() || deadline_expired(deadline) {
+            if cancel.is_cancelled() || duration_expired(&mut clock, &paused, duration_limit) {
                 break;
             }
 
             let delay_ms = planned_step_delay(&profile.playback, step);
-            if !wait_with_controls(delay_ms, cancel.flag(), &paused, deadline) {
+            if !wait_with_controls(delay_ms, cancel.flag(), &paused, &mut clock, duration_limit) {
                 return Ok(());
             }
 
             if let InputStep::Wait { duration_ms, .. } = step {
-                if !wait_with_controls(*duration_ms, cancel.flag(), &paused, deadline) {
+                if !wait_with_controls(
+                    *duration_ms,
+                    cancel.flag(),
+                    &paused,
+                    &mut clock,
+                    duration_limit,
+                ) {
                     return Ok(());
                 }
             } else {
@@ -380,7 +425,8 @@ fn run_profile_inner(
                 profile.playback.repeat_delay_ms,
                 cancel.flag(),
                 &paused,
-                deadline,
+                &mut clock,
+                duration_limit,
             )
         {
             return Ok(());
@@ -394,7 +440,8 @@ fn run_profile_inner(
 enum HeldInput {
     Key {
         vk: u16,
-        scan_code: u32,
+        scan_code: u16,
+        extended: bool,
         label: String,
     },
     Mouse {
@@ -410,6 +457,7 @@ impl HeldInput {
             Self::Key {
                 vk,
                 scan_code,
+                extended,
                 label,
             } => InputStep::KeyUp {
                 id: new_step_id(),
@@ -417,6 +465,7 @@ impl HeldInput {
                 delay_ms: 0,
                 vk: *vk,
                 scan_code: *scan_code,
+                extended: *extended,
                 label: label.clone(),
             },
             Self::Mouse { button, x, y } => InputStep::MouseUp {
@@ -498,27 +547,35 @@ fn remember_or_forget_held_input(held_inputs: &mut Vec<HeldInput>, step: &InputS
         InputStep::KeyDown {
             vk,
             scan_code,
+            extended,
             label,
             ..
         } => {
             let held = HeldInput::Key {
                 vk: *vk,
                 scan_code: *scan_code,
+                extended: *extended,
                 label: label.clone(),
             };
             if !held_inputs.contains(&held) {
                 held_inputs.push(held);
             }
         }
-        InputStep::KeyUp { vk, scan_code, .. } => {
+        InputStep::KeyUp {
+            vk,
+            scan_code,
+            extended,
+            ..
+        } => {
             remove_held_input(held_inputs, |input| {
                 matches!(
                     input,
                     HeldInput::Key {
                         vk: held_vk,
                         scan_code: held_scan_code,
+                        extended: held_extended,
                         ..
-                    } if held_vk == vk && held_scan_code == scan_code
+                    } if held_vk == vk && held_scan_code == scan_code && held_extended == extended
                 )
             });
         }
@@ -557,14 +614,20 @@ fn remember_or_forget_held_input(held_inputs: &mut Vec<HeldInput>, step: &InputS
 
 fn step_releases_held_input(held_inputs: &[HeldInput], step: &InputStep) -> bool {
     match step {
-        InputStep::KeyUp { vk, scan_code, .. } => held_inputs.iter().any(|input| {
+        InputStep::KeyUp {
+            vk,
+            scan_code,
+            extended,
+            ..
+        } => held_inputs.iter().any(|input| {
             matches!(
                 input,
                 HeldInput::Key {
                     vk: held_vk,
                     scan_code: held_scan_code,
+                    extended: held_extended,
                     ..
-                } if held_vk == vk && held_scan_code == scan_code
+                } if held_vk == vk && held_scan_code == scan_code && held_extended == extended
             )
         }),
         InputStep::MouseUp { button, .. } => held_inputs.iter().any(|input| {
@@ -683,36 +746,72 @@ pub(crate) fn run_profile_with_runtime_stop_during_input_guard_for_native_test(
     result
 }
 
+struct ActiveClock {
+    last_tick: Instant,
+    last_paused: bool,
+    active_elapsed: Duration,
+}
+
+impl ActiveClock {
+    fn new(paused: bool) -> Self {
+        Self {
+            last_tick: Instant::now(),
+            last_paused: paused,
+            active_elapsed: Duration::ZERO,
+        }
+    }
+
+    fn tick(&mut self, paused: bool) -> Duration {
+        let now = Instant::now();
+        if !self.last_paused {
+            self.active_elapsed += now.saturating_duration_since(self.last_tick);
+        }
+        self.last_tick = now;
+        self.last_paused = paused;
+        self.active_elapsed
+    }
+}
+
 fn wait_with_controls(
     ms: u64,
     cancel: &AtomicBool,
     paused: &AtomicBool,
-    deadline: Option<Instant>,
+    clock: &mut ActiveClock,
+    duration_limit: Option<Duration>,
 ) -> bool {
-    let start = Instant::now();
+    let wait_started = clock.tick(paused.load(Ordering::SeqCst));
     let requested = Duration::from_millis(ms);
 
     loop {
-        if cancel.load(Ordering::SeqCst) || deadline_expired(deadline) {
+        let is_paused = paused.load(Ordering::SeqCst);
+        let active_elapsed = clock.tick(is_paused);
+        if cancel.load(Ordering::SeqCst)
+            || duration_limit.is_some_and(|limit| active_elapsed >= limit)
+        {
             return false;
         }
 
-        if paused.load(Ordering::SeqCst) {
+        if is_paused {
             thread::sleep(Duration::from_millis(15));
             continue;
         }
 
-        if start.elapsed() >= requested {
+        let wait_elapsed = active_elapsed.saturating_sub(wait_started);
+        if wait_elapsed >= requested {
             return true;
         }
 
-        let remaining = requested.saturating_sub(start.elapsed());
+        let remaining = requested.saturating_sub(wait_elapsed);
         thread::sleep(remaining.min(Duration::from_millis(15)));
     }
 }
 
-fn deadline_expired(deadline: Option<Instant>) -> bool {
-    deadline.is_some_and(|deadline| Instant::now() >= deadline)
+fn duration_expired(
+    clock: &mut ActiveClock,
+    paused: &AtomicBool,
+    duration_limit: Option<Duration>,
+) -> bool {
+    duration_limit.is_some_and(|limit| clock.tick(paused.load(Ordering::SeqCst)) >= limit)
 }
 
 pub(crate) fn planned_step_delay(config: &PlaybackConfig, step: &InputStep) -> u64 {
@@ -757,6 +856,7 @@ mod tests {
             delay_ms: 12,
             vk: 65,
             scan_code: 30,
+            extended: false,
             label: "A".into(),
         };
         let wait = InputStep::Wait {
@@ -779,6 +879,57 @@ mod tests {
         };
 
         assert_eq!(repeat_limit(&config), u32::MAX);
+    }
+
+    #[test]
+    fn paused_wall_time_does_not_complete_a_wait() {
+        let cancel = AtomicBool::new(false);
+        let paused = Arc::new(AtomicBool::new(true));
+        let resume = paused.clone();
+        let resumed_after = Duration::from_millis(60);
+        let requested = Duration::from_millis(30);
+        let worker = thread::spawn(move || {
+            thread::sleep(resumed_after);
+            resume.store(false, Ordering::SeqCst);
+        });
+        let started = Instant::now();
+        let mut clock = ActiveClock::new(true);
+
+        assert!(wait_with_controls(
+            requested.as_millis() as u64,
+            &cancel,
+            &paused,
+            &mut clock,
+            None,
+        ));
+        worker.join().expect("resume worker should finish");
+        assert!(started.elapsed() >= resumed_after + requested);
+    }
+
+    #[test]
+    fn paused_wall_time_does_not_exhaust_duration_limit() {
+        let cancel = AtomicBool::new(false);
+        let paused = Arc::new(AtomicBool::new(true));
+        let resume = paused.clone();
+        let worker = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(60));
+            resume.store(false, Ordering::SeqCst);
+        });
+        let mut clock = ActiveClock::new(true);
+
+        assert!(wait_with_controls(
+            10,
+            &cancel,
+            &paused,
+            &mut clock,
+            Some(Duration::from_millis(30)),
+        ));
+        worker.join().expect("resume worker should finish");
+        assert!(!duration_expired(
+            &mut clock,
+            &paused,
+            Some(Duration::from_millis(30)),
+        ));
     }
 
     #[test]
@@ -928,6 +1079,35 @@ mod tests {
         };
         inner.cancel = Some(PlaybackCancel::new());
         inner.paused = Some(Arc::new(AtomicBool::new(false)));
+        inner.completion = None;
+    }
+
+    #[test]
+    fn shutdown_cancellation_waits_for_worker_cleanup() {
+        let runtime = PlaybackRuntime::new();
+        let cancel = PlaybackCancel::new();
+        let completion = Arc::new(PlaybackCompletion::default());
+        {
+            let mut inner = runtime.inner.lock();
+            inner.status = PlaybackStatus {
+                state: PlaybackState::Running,
+                macro_id: Some("macro-1".into()),
+            };
+            inner.cancel = Some(cancel.clone());
+            inner.paused = Some(Arc::new(AtomicBool::new(false)));
+            inner.completion = Some(completion.clone());
+        }
+
+        let worker = thread::spawn(move || {
+            while !cancel.is_cancelled() {
+                thread::yield_now();
+            }
+            thread::sleep(Duration::from_millis(25));
+            completion.mark_complete();
+        });
+
+        runtime.cancel_and_wait();
+        worker.join().expect("cleanup worker should finish");
     }
 
     #[test]
@@ -938,6 +1118,7 @@ mod tests {
             delay_ms: 0,
             vk: 65,
             scan_code: 30,
+            extended: false,
             label: "A".into(),
         };
         let key_up = InputStep::KeyUp {
@@ -946,6 +1127,7 @@ mod tests {
             delay_ms: 0,
             vk: 65,
             scan_code: 30,
+            extended: false,
             label: "A".into(),
         };
         let mut held_inputs = Vec::new();
@@ -983,6 +1165,7 @@ mod tests {
             HeldInput::Key {
                 vk: 65,
                 scan_code: 30,
+                extended: false,
                 label: "A".into(),
             },
             HeldInput::Mouse {
@@ -1000,6 +1183,7 @@ mod tests {
                 delay_ms: 0,
                 vk: 65,
                 scan_code: 30,
+                extended: false,
                 label: "A".into(),
             }
         ));
@@ -1022,6 +1206,7 @@ mod tests {
                 delay_ms: 0,
                 vk: 66,
                 scan_code: 48,
+                extended: false,
                 label: "B".into(),
             }
         ));

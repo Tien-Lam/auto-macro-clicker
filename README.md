@@ -38,6 +38,8 @@ cargo test --manifest-path src-tauri/Cargo.toml
 - Configure repeat count, duration, initial delay, repeat delay, and timing mode.
 - Stop recording or playback globally with `Ctrl+Alt+Esc`.
 - Store macros locally as JSON under the app data directory.
+- Keep one app instance per desktop user so local macro writes cannot race.
+- Release held replay input and stop recording hooks during normal application shutdown.
 
 ## V1 Windows Limitations
 
@@ -46,4 +48,5 @@ cargo test --manifest-path src-tauri/Cargo.toml
 - Windows can block `SetForegroundWindow` when another app owns foreground focus, when the target is unavailable, or when the target runs at a different privilege level.
 - Windows can block `SendInput` to elevated/admin or secure-desktop targets through UIPI. Run Auto Macro Clicker at the same privilege level as the target or use a normal foreground target.
 - V1 caps registered macro hotkeys at 256 so trigger refresh work cannot starve the emergency-stop message loop.
+- If one macro hotkey is occupied, other valid hotkeys remain registered and the failed combo is reported in the UI.
 - Elevated-window guarantees, image recognition, scripting, cloud sync, and virtual gamepad replay are out of scope for V1.

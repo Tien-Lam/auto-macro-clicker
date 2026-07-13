@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     mem::{size_of, zeroed},
     path::Path,
     ptr::null_mut,
@@ -15,8 +16,8 @@ use tauri::{AppHandle, Emitter};
 use windows_sys::Win32::{
     Foundation::{CloseHandle, BOOL, FILETIME, HWND, LPARAM, LRESULT, POINT, TRUE, WPARAM},
     System::Threading::{
-        GetCurrentThreadId, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW,
-        PROCESS_QUERY_LIMITED_INFORMATION,
+        GetCurrentProcessId, GetCurrentThreadId, GetProcessTimes, OpenProcess,
+        QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
     },
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
@@ -40,29 +41,35 @@ pub struct Recorder {
 
 #[derive(Default)]
 struct RecordingDraft {
-    steps: Mutex<Option<Vec<InputStep>>>,
+    capture: Mutex<Option<RecordingCapture>>,
 }
 
 impl RecordingDraft {
-    fn get(&self) -> Option<Vec<InputStep>> {
-        self.steps.lock().clone()
+    fn get(&self) -> Option<RecordingCapture> {
+        self.capture.lock().clone()
     }
 
-    fn replace(&self, steps: Vec<InputStep>) {
-        *self.steps.lock() = Some(steps);
+    fn replace(&self, capture: RecordingCapture) {
+        *self.capture.lock() = Some(capture);
     }
 
-    fn take(&self) -> Option<Vec<InputStep>> {
-        self.steps.lock().take()
+    fn take(&self) -> Option<RecordingCapture> {
+        self.capture.lock().take()
     }
 
     fn clear(&self) {
-        *self.steps.lock() = None;
+        *self.capture.lock() = None;
     }
 
     fn is_pending(&self) -> bool {
-        self.steps.lock().is_some()
+        self.capture.lock().is_some()
     }
+}
+
+#[derive(Clone)]
+struct RecordingCapture {
+    macro_id: String,
+    steps: Vec<InputStep>,
 }
 
 struct HookThread {
@@ -77,9 +84,19 @@ enum HookThreadStart {
 
 struct RecordingContext {
     app: AppHandle,
+    macro_id: String,
+    input_filter: RecordingInputFilter,
     last_event: Instant,
     last_mouse: Option<(i32, i32)>,
     steps: Vec<InputStep>,
+}
+
+#[derive(Default)]
+struct RecordingInputFilter {
+    captured_keys: HashSet<(u32, u32, bool)>,
+    suppressed_keys: HashSet<(u32, u32, bool)>,
+    captured_mouse_buttons: u8,
+    suppressed_mouse_buttons: u8,
 }
 
 #[derive(Debug)]
@@ -94,7 +111,7 @@ impl Recorder {
         Self::default()
     }
 
-    pub fn start(&self, app: AppHandle) -> Result<(), String> {
+    pub fn start(&self, app: AppHandle, macro_id: String) -> Result<(), String> {
         let mut active = self.handle.lock();
         if active.is_some() || self.pending_steps.is_pending() {
             return Err("recording is already active".into());
@@ -102,6 +119,8 @@ impl Recorder {
 
         *recording_context().lock() = Some(RecordingContext {
             app,
+            macro_id,
+            input_filter: RecordingInputFilter::default(),
             last_event: Instant::now(),
             last_mouse: None,
             steps: Vec::new(),
@@ -128,27 +147,30 @@ impl Recorder {
     }
 
     pub fn stop(&self) -> Result<Vec<InputStep>, String> {
-        if let Some(steps) = self.pending_steps.take() {
-            return Ok(steps);
+        if let Some(capture) = self.pending_steps.take() {
+            return Ok(capture.steps);
         }
-        self.stop_hook()
+        self.stop_hook().map(|capture| capture.steps)
     }
 
-    pub fn capture_for_finalization(&self) -> Result<Vec<InputStep>, String> {
-        if let Some(steps) = self.pending_steps.get() {
-            return Ok(steps);
+    pub fn capture_for_finalization(
+        &self,
+        expected_macro_id: &str,
+    ) -> Result<Vec<InputStep>, String> {
+        if let Some(capture) = self.pending_steps.get() {
+            return capture.steps_for(expected_macro_id);
         }
 
-        let steps = self.stop_hook()?;
-        self.pending_steps.replace(steps.clone());
-        Ok(steps)
+        let capture = self.stop_hook()?;
+        self.pending_steps.replace(capture.clone());
+        capture.steps_for(expected_macro_id)
     }
 
     pub fn complete_finalization(&self) {
         self.pending_steps.clear();
     }
 
-    fn stop_hook(&self) -> Result<Vec<InputStep>, String> {
+    fn stop_hook(&self) -> Result<RecordingCapture, String> {
         let mut active = self.handle.lock();
         let Some(mut hook_thread) = active.take() else {
             return Err("recording is not active".into());
@@ -162,13 +184,16 @@ impl Recorder {
             let _ = join.join();
         }
 
-        let steps = recording_context()
+        let capture = recording_context()
             .lock()
             .take()
-            .map(|context| context.steps)
-            .unwrap_or_default();
+            .map(|context| RecordingCapture {
+                macro_id: context.macro_id,
+                steps: context.steps,
+            })
+            .ok_or_else(|| "recording context was unavailable during stop".to_string())?;
 
-        Ok(steps)
+        Ok(capture)
     }
 
     pub fn discard(&self) -> Result<(), String> {
@@ -194,6 +219,31 @@ impl Recorder {
 
     pub fn is_active(&self) -> bool {
         self.handle.lock().is_some() || self.pending_steps.is_pending()
+    }
+
+    pub fn macro_id(&self) -> Option<String> {
+        self.pending_steps
+            .get()
+            .map(|capture| capture.macro_id)
+            .or_else(|| {
+                recording_context()
+                    .lock()
+                    .as_ref()
+                    .map(|context| context.macro_id.clone())
+            })
+    }
+}
+
+impl RecordingCapture {
+    fn steps_for(&self, expected_macro_id: &str) -> Result<Vec<InputStep>, String> {
+        if self.macro_id == expected_macro_id {
+            Ok(self.steps.clone())
+        } else {
+            Err(format!(
+                "recording belongs to macro '{}', not '{}'; select the original macro or discard the recording",
+                self.macro_id, expected_macro_id
+            ))
+        }
     }
 }
 
@@ -303,8 +353,16 @@ fn run_hook_thread(started_tx: mpsc::Sender<HookThreadStart>, startup_cancel: Ar
 unsafe extern "system" fn keyboard_proc(code: i32, w_param: WPARAM, l_param: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let keyboard = *(l_param as *const KBDLLHOOKSTRUCT);
-        if let Some(step) = keyboard_step_from_hook(w_param as u32, &keyboard) {
-            push_recorded_step(step);
+        if keyboard.flags & LLKHF_INJECTED == 0
+            && should_capture_keyboard_event(
+                w_param as u32,
+                &keyboard,
+                foreground_belongs_to_current_process(),
+            )
+        {
+            if let Some(step) = keyboard_step_from_hook(w_param as u32, &keyboard) {
+                push_recorded_step(step);
+            }
         }
     }
 
@@ -314,7 +372,13 @@ unsafe extern "system" fn keyboard_proc(code: i32, w_param: WPARAM, l_param: LPA
 unsafe extern "system" fn mouse_proc(code: i32, w_param: WPARAM, l_param: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let mouse = *(l_param as *const MSLLHOOKSTRUCT);
-        if mouse.flags & LLMHF_INJECTED == 0 {
+        if mouse.flags & LLMHF_INJECTED == 0
+            && should_capture_mouse_event(
+                w_param as u32,
+                mouse.mouseData,
+                point_belongs_to_current_process(mouse.pt),
+            )
+        {
             let x = mouse.pt.x;
             let y = mouse.pt.y;
             let record_mouse_move = if w_param as u32 == WM_MOUSEMOVE {
@@ -333,6 +397,129 @@ unsafe extern "system" fn mouse_proc(code: i32, w_param: WPARAM, l_param: LPARAM
     CallNextHookEx(null_mut(), code, w_param, l_param)
 }
 
+fn should_capture_keyboard_event(
+    message: u32,
+    keyboard: &KBDLLHOOKSTRUCT,
+    app_has_foreground: bool,
+) -> bool {
+    let key = (
+        keyboard.vkCode,
+        keyboard.scanCode,
+        keyboard.flags & LLKHF_EXTENDED != 0,
+    );
+    let mut recording = recording_context().lock();
+    let Some(context) = recording.as_mut() else {
+        return false;
+    };
+    context
+        .input_filter
+        .should_capture_keyboard(message, key, app_has_foreground)
+}
+
+fn should_capture_mouse_event(message: u32, mouse_data: u32, point_is_in_app: bool) -> bool {
+    let mut recording = recording_context().lock();
+    let Some(context) = recording.as_mut() else {
+        return false;
+    };
+    context
+        .input_filter
+        .should_capture_mouse(message, mouse_data, point_is_in_app)
+}
+
+impl RecordingInputFilter {
+    fn should_capture_keyboard(
+        &mut self,
+        message: u32,
+        key: (u32, u32, bool),
+        app_has_foreground: bool,
+    ) -> bool {
+        match message {
+            WM_KEYDOWN | WM_SYSKEYDOWN => {
+                if self.captured_keys.contains(&key) {
+                    return true;
+                }
+                if self.suppressed_keys.contains(&key) {
+                    return false;
+                }
+                if app_has_foreground {
+                    self.suppressed_keys.insert(key);
+                    false
+                } else {
+                    self.captured_keys.insert(key);
+                    true
+                }
+            }
+            WM_KEYUP | WM_SYSKEYUP => {
+                if self.suppressed_keys.remove(&key) {
+                    false
+                } else {
+                    self.captured_keys.remove(&key)
+                }
+            }
+            _ => false,
+        }
+    }
+
+    fn should_capture_mouse(
+        &mut self,
+        message: u32,
+        mouse_data: u32,
+        point_is_in_app: bool,
+    ) -> bool {
+        let Some((button, down)) = mouse_button_event(message, mouse_data) else {
+            return matches!(message, WM_MOUSEMOVE | WM_MOUSEWHEEL) && !point_is_in_app;
+        };
+        let bit = mouse_button_bit(button);
+        if down {
+            if self.captured_mouse_buttons & bit != 0 {
+                return true;
+            }
+            if self.suppressed_mouse_buttons & bit != 0 {
+                return false;
+            }
+            if point_is_in_app {
+                self.suppressed_mouse_buttons |= bit;
+                false
+            } else {
+                self.captured_mouse_buttons |= bit;
+                true
+            }
+        } else if self.suppressed_mouse_buttons & bit != 0 {
+            self.suppressed_mouse_buttons &= !bit;
+            false
+        } else if self.captured_mouse_buttons & bit != 0 {
+            self.captured_mouse_buttons &= !bit;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+fn mouse_button_event(message: u32, mouse_data: u32) -> Option<(MouseButton, bool)> {
+    match message {
+        WM_LBUTTONDOWN => Some((MouseButton::Left, true)),
+        WM_LBUTTONUP => Some((MouseButton::Left, false)),
+        WM_RBUTTONDOWN => Some((MouseButton::Right, true)),
+        WM_RBUTTONUP => Some((MouseButton::Right, false)),
+        WM_MBUTTONDOWN => Some((MouseButton::Middle, true)),
+        WM_MBUTTONUP => Some((MouseButton::Middle, false)),
+        WM_XBUTTONDOWN => Some((x_button(mouse_data), true)),
+        WM_XBUTTONUP => Some((x_button(mouse_data), false)),
+        _ => None,
+    }
+}
+
+fn mouse_button_bit(button: MouseButton) -> u8 {
+    match button {
+        MouseButton::Left => 1 << 0,
+        MouseButton::Right => 1 << 1,
+        MouseButton::Middle => 1 << 2,
+        MouseButton::X1 => 1 << 3,
+        MouseButton::X2 => 1 << 4,
+    }
+}
+
 fn keyboard_step_from_hook(w_param: u32, keyboard: &KBDLLHOOKSTRUCT) -> Option<InputStep> {
     if keyboard.flags & LLKHF_INJECTED != 0 {
         return None;
@@ -344,7 +531,8 @@ fn keyboard_step_from_hook(w_param: u32, keyboard: &KBDLLHOOKSTRUCT) -> Option<I
             enabled: true,
             delay_ms: 0,
             vk: keyboard.vkCode as u16,
-            scan_code: keyboard.scanCode,
+            scan_code: keyboard.scanCode as u16,
+            extended: keyboard.flags & LLKHF_EXTENDED != 0,
             label: key_label(keyboard.vkCode as u16),
         }),
         WM_KEYUP | WM_SYSKEYUP => Some(InputStep::KeyUp {
@@ -352,11 +540,40 @@ fn keyboard_step_from_hook(w_param: u32, keyboard: &KBDLLHOOKSTRUCT) -> Option<I
             enabled: true,
             delay_ms: 0,
             vk: keyboard.vkCode as u16,
-            scan_code: keyboard.scanCode,
+            scan_code: keyboard.scanCode as u16,
+            extended: keyboard.flags & LLKHF_EXTENDED != 0,
             label: key_label(keyboard.vkCode as u16),
         }),
         _ => None,
     }
+}
+
+fn foreground_belongs_to_current_process() -> bool {
+    unsafe { window_belongs_to_current_process(GetForegroundWindow()) }
+}
+
+fn point_belongs_to_current_process(point: POINT) -> bool {
+    unsafe { window_belongs_to_current_process(WindowFromPoint(point)) }
+}
+
+unsafe fn window_belongs_to_current_process(hwnd: HWND) -> bool {
+    if hwnd.is_null() {
+        return false;
+    }
+
+    let current_process_id = GetCurrentProcessId();
+    if window_process_id(hwnd) == current_process_id {
+        return true;
+    }
+
+    let root = GetAncestor(hwnd, GA_ROOT);
+    !root.is_null() && window_process_id(root) == current_process_id
+}
+
+unsafe fn window_process_id(hwnd: HWND) -> u32 {
+    let mut process_id = 0;
+    GetWindowThreadProcessId(hwnd, &mut process_id);
+    process_id
 }
 
 fn mouse_step_from_hook(
@@ -788,12 +1005,22 @@ pub fn play_step(
     is_cancelled: impl Fn() -> bool,
 ) -> Result<bool, String> {
     match step {
-        InputStep::KeyDown { vk, scan_code, .. } => {
-            send_key(*vk, *scan_code, false)?;
+        InputStep::KeyDown {
+            vk,
+            scan_code,
+            extended,
+            ..
+        } => {
+            send_key(*vk, *scan_code, *extended, false)?;
             Ok(true)
         }
-        InputStep::KeyUp { vk, scan_code, .. } => {
-            send_key(*vk, *scan_code, true)?;
+        InputStep::KeyUp {
+            vk,
+            scan_code,
+            extended,
+            ..
+        } => {
+            send_key(*vk, *scan_code, *extended, true)?;
             Ok(true)
         }
         InputStep::MouseMove { x, y, .. } => {
@@ -903,7 +1130,12 @@ fn cursor_position_matches(actual_x: i32, actual_y: i32, expected_x: i32, expect
 
 pub fn release_step(step: &InputStep) -> Result<(), String> {
     match step {
-        InputStep::KeyUp { vk, scan_code, .. } => send_key(*vk, *scan_code, true),
+        InputStep::KeyUp {
+            vk,
+            scan_code,
+            extended,
+            ..
+        } => send_key(*vk, *scan_code, *extended, true),
         InputStep::MouseUp { button, .. } => send_mouse_button(*button, false),
         _ => Err(format!("input step is not a held-input release: {step:?}")),
     }
@@ -954,21 +1186,34 @@ fn normalize_absolute_mouse_coordinate(value: i32, origin: i32, size: i32) -> i3
     ((relative * 65_535 + (max / 2)) / max) as i32
 }
 
-fn send_key(vk: u16, scan_code: u32, key_up: bool) -> Result<(), String> {
-    let flags = if key_up { KEYEVENTF_KEYUP } else { 0 };
-    let input = INPUT {
+fn send_key(vk: u16, scan_code: u16, extended: bool, key_up: bool) -> Result<(), String> {
+    send_input(keyboard_input(vk, scan_code, extended, key_up))
+}
+
+fn keyboard_input(vk: u16, scan_code: u16, extended: bool, key_up: bool) -> INPUT {
+    let mut flags = if key_up { KEYEVENTF_KEYUP } else { 0 };
+    let (virtual_key, scan) = if scan_code == 0 {
+        (vk, 0)
+    } else {
+        flags |= KEYEVENTF_SCANCODE;
+        (0, scan_code)
+    };
+    if extended {
+        flags |= KEYEVENTF_EXTENDEDKEY;
+    }
+
+    INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
-                wVk: vk,
-                wScan: scan_code as u16,
+                wVk: virtual_key,
+                wScan: scan,
                 dwFlags: flags,
                 time: 0,
                 dwExtraInfo: 0,
             },
         },
-    };
-    send_input(input)
+    }
 }
 
 fn send_mouse_button(button: MouseButton, down: bool) -> Result<(), String> {
@@ -1223,6 +1468,44 @@ mod tests {
     }
 
     #[test]
+    fn keyboard_hook_conversion_preserves_extended_key_identity() {
+        let keyboard = KBDLLHOOKSTRUCT {
+            vkCode: VK_RCONTROL as u32,
+            scanCode: 0x1d,
+            flags: LLKHF_EXTENDED,
+            time: 0,
+            dwExtraInfo: 0,
+        };
+
+        assert!(matches!(
+            keyboard_step_from_hook(WM_KEYDOWN, &keyboard),
+            Some(InputStep::KeyDown {
+                vk,
+                scan_code: 0x1d,
+                extended: true,
+                ..
+            }) if vk == VK_RCONTROL
+        ));
+    }
+
+    #[test]
+    fn keyboard_replay_uses_scan_code_extended_and_release_flags() {
+        let down = keyboard_input(VK_RCONTROL, 0x1d, true, false);
+        let up = keyboard_input(VK_RCONTROL, 0x1d, true, true);
+        let down_keyboard = unsafe { down.Anonymous.ki };
+        let up_keyboard = unsafe { up.Anonymous.ki };
+
+        assert_eq!(down_keyboard.wVk, 0);
+        assert_eq!(down_keyboard.wScan, 0x1d);
+        assert_ne!(down_keyboard.dwFlags & KEYEVENTF_SCANCODE, 0);
+        assert_ne!(down_keyboard.dwFlags & KEYEVENTF_EXTENDEDKEY, 0);
+        assert_eq!(down_keyboard.dwFlags & KEYEVENTF_KEYUP, 0);
+        assert_ne!(up_keyboard.dwFlags & KEYEVENTF_SCANCODE, 0);
+        assert_ne!(up_keyboard.dwFlags & KEYEVENTF_EXTENDEDKEY, 0);
+        assert_ne!(up_keyboard.dwFlags & KEYEVENTF_KEYUP, 0);
+    }
+
+    #[test]
     fn keyboard_hook_conversion_ignores_injected_events() {
         let keyboard = KBDLLHOOKSTRUCT {
             vkCode: 0x41,
@@ -1234,6 +1517,42 @@ mod tests {
 
         assert!(keyboard_step_from_hook(WM_KEYDOWN, &keyboard).is_none());
         assert!(keyboard_step_from_hook(WM_KEYUP, &keyboard).is_none());
+    }
+
+    #[test]
+    fn recording_filter_suppresses_complete_app_keyboard_sequences() {
+        let mut filter = RecordingInputFilter::default();
+        let key = (VK_SPACE as u32, 0x39, false);
+
+        assert!(!filter.should_capture_keyboard(WM_KEYDOWN, key, true));
+        assert!(!filter.should_capture_keyboard(WM_KEYUP, key, false));
+        assert!(!filter.should_capture_keyboard(WM_KEYUP, key, false));
+    }
+
+    #[test]
+    fn recording_filter_keeps_external_keyboard_release_after_focus_moves_to_app() {
+        let mut filter = RecordingInputFilter::default();
+        let key = (VK_TAB as u32, 0x0f, false);
+
+        assert!(filter.should_capture_keyboard(WM_KEYDOWN, key, false));
+        assert!(filter.should_capture_keyboard(WM_KEYUP, key, true));
+    }
+
+    #[test]
+    fn recording_filter_suppresses_stop_control_click() {
+        let mut filter = RecordingInputFilter::default();
+
+        assert!(!filter.should_capture_mouse(WM_LBUTTONDOWN, 0, true));
+        assert!(!filter.should_capture_mouse(WM_LBUTTONUP, 0, true));
+        assert!(!filter.should_capture_mouse(WM_MOUSEMOVE, 0, true));
+    }
+
+    #[test]
+    fn recording_filter_keeps_external_button_release_over_app() {
+        let mut filter = RecordingInputFilter::default();
+
+        assert!(filter.should_capture_mouse(WM_LBUTTONDOWN, 0, false));
+        assert!(filter.should_capture_mouse(WM_LBUTTONUP, 0, true));
     }
 
     #[test]
@@ -1415,15 +1734,38 @@ mod tests {
             delay_ms: 0,
             duration_ms: 25,
         }];
-        draft.replace(steps.clone());
+        draft.replace(RecordingCapture {
+            macro_id: "macro-1".into(),
+            steps: steps.clone(),
+        });
         assert!(draft.is_pending());
-        assert_eq!(draft.get().unwrap().len(), 1);
-        assert_eq!(draft.take().unwrap().len(), steps.len());
+        let pending = draft.get().unwrap();
+        assert_eq!(pending.macro_id, "macro-1");
+        assert_eq!(pending.steps.len(), 1);
+        assert_eq!(draft.take().unwrap().steps.len(), steps.len());
         assert!(!draft.is_pending());
 
-        draft.replace(Vec::new());
+        draft.replace(RecordingCapture {
+            macro_id: "macro-1".into(),
+            steps: Vec::new(),
+        });
         draft.clear();
         assert!(!draft.is_pending());
+    }
+
+    #[test]
+    fn captured_recording_rejects_a_different_macro_destination() {
+        let capture = RecordingCapture {
+            macro_id: "macro-1".into(),
+            steps: Vec::new(),
+        };
+
+        assert!(capture.steps_for("macro-1").is_ok());
+        let error = capture
+            .steps_for("macro-2")
+            .expect_err("recording destination must remain immutable");
+        assert!(error.contains("macro-1"));
+        assert!(error.contains("macro-2"));
     }
 
     #[test]

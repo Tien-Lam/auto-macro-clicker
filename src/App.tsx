@@ -25,6 +25,7 @@ import { invoke, listen } from "./ipc";
 import {
   createEmptyMacro,
   parseImportedMacroJson,
+  SUPPORTED_GAMEPAD_BUTTONS,
   stepDetail,
   stepTitle,
   targetLabel,
@@ -34,6 +35,7 @@ import type {
   EmergencyStopHotkeyStatus,
   EmergencyStopStatus,
   GamepadInfo,
+  HotkeyRegistrationStatus,
   InputStep,
   MacroProfile,
   PlaybackConfig,
@@ -62,6 +64,13 @@ const errorMessage = (error: unknown): string =>
 const emergencyHotkeyUnavailableMessage = (status: EmergencyStopHotkeyStatus): string =>
   `Emergency stop unavailable: ${status.error ?? status.hotkey}`;
 
+const unavailableHotkeysMessage = (statuses: HotkeyRegistrationStatus[]): string => {
+  const failed = statuses.filter((status) => !status.registered);
+  return `Global hotkey unavailable: ${failed
+    .map((status) => `${status.combo} (${status.error ?? "registration failed"})`)
+    .join(", ")}`;
+};
+
 const isRecordingInactiveError = (error: unknown): boolean =>
   errorMessage(error) === "recording is not active";
 
@@ -72,6 +81,7 @@ export default function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [targets, setTargets] = useState<TargetWindow[]>([]);
   const [gamepads, setGamepads] = useState<GamepadInfo[]>([]);
+  const [hotkeyStatuses, setHotkeyStatuses] = useState<HotkeyRegistrationStatus[]>([]);
   const [query, setQuery] = useState("");
   const [recording, setRecording] = useState(false);
   const [recordingPending, setRecordingPending] = useState(false);
@@ -94,9 +104,11 @@ export default function App() {
   const playbackEventVersion = useRef(0);
   const playbackStartVersion = useRef(0);
   const recordingMutationVersion = useRef(0);
+  const recordingMacroRef = useRef<MacroProfile | null>(null);
   const emergencyEventVersion = useRef(0);
   const emergencyGeneration = useRef(0);
   const emergencyStatusActive = useRef(false);
+  const hotkeyStatusErrorActive = useRef(false);
 
   const showStatus = useCallback((message: string) => {
     emergencyStatusActive.current = false;
@@ -169,6 +181,7 @@ export default function App() {
       loadedMacros,
       loadedTargets,
       loadedGamepads,
+      loadedHotkeyStatuses,
       loadedPlayback,
       loadedRecording,
       loadedEmergencyHotkey,
@@ -176,19 +189,27 @@ export default function App() {
       invoke<MacroProfile[]>("list_macros"),
       invoke<TargetWindow[]>("list_targets"),
       invoke<GamepadInfo[]>("list_gamepads"),
+      invoke<HotkeyRegistrationStatus[]>("list_hotkey_statuses"),
       invoke<PlaybackStatus>("playback_status"),
       invoke<RecordingStatus>("recording_status"),
       invoke<EmergencyStopHotkeyStatus>("emergency_stop_hotkey"),
     ]);
     setMacros(loadedMacros);
-    setSelectedId((current) => current ?? loadedMacros[0]?.id ?? null);
+    const recordingMacro = loadedRecording.macroId
+      ? loadedMacros.find((macro) => macro.id === loadedRecording.macroId) ?? null
+      : null;
+    setSelectedId(
+      (current) => recordingMacro?.id ?? current ?? loadedMacros[0]?.id ?? null,
+    );
     setTargets(loadedTargets);
     setGamepads(loadedGamepads);
+    setHotkeyStatuses(loadedHotkeyStatuses);
     if (playbackEventVersion.current === playbackVersionBeforeLoad) {
       setPlayback(loadedPlayback);
     }
     if (recordingMutationVersion.current === recordingVersionBeforeLoad) {
       setRecording(loadedRecording.active);
+      recordingMacroRef.current = loadedRecording.active ? recordingMacro : null;
       setRecordingPending(false);
       if (loadedRecording.active && statusKindRef.current !== "error") {
         showStatus("Recording");
@@ -198,7 +219,11 @@ export default function App() {
       emergencyGeneration.current = loadedEmergencyHotkey.generation;
       setEmergencyHotkey(loadedEmergencyHotkey);
       if (!loadedEmergencyHotkey.registered) {
+        hotkeyStatusErrorActive.current = false;
         showError(emergencyHotkeyUnavailableMessage(loadedEmergencyHotkey));
+      } else if (loadedHotkeyStatuses.some((status) => !status.registered)) {
+        hotkeyStatusErrorActive.current = true;
+        showError(unavailableHotkeysMessage(loadedHotkeyStatuses));
       }
     }
   }, [showError, showStatus]);
@@ -241,6 +266,7 @@ export default function App() {
         setPlaybackPending(false);
         setRecording(false);
         setRecordingPending(false);
+        recordingMacroRef.current = null;
         setRecordedPreview([]);
         showStatus(
           event.payload.recordingStopped
@@ -257,6 +283,16 @@ export default function App() {
         setEmergencyHotkey(event.payload);
         if (!event.payload.registered) {
           showError(emergencyHotkeyUnavailableMessage(event.payload));
+        }
+      }),
+      listen<HotkeyRegistrationStatus[]>("trigger:status", (event) => {
+        setHotkeyStatuses(event.payload);
+        if (event.payload.some((status) => !status.registered)) {
+          hotkeyStatusErrorActive.current = true;
+          showError(unavailableHotkeysMessage(event.payload));
+        } else if (hotkeyStatusErrorActive.current) {
+          hotkeyStatusErrorActive.current = false;
+          showStatus("Global hotkeys ready");
         }
       }),
       listen<string>("error", (event) => showError(event.payload)),
@@ -319,7 +355,9 @@ export default function App() {
     try {
       if (!recording) {
         setRecordedPreview([]);
+        recordingMacroRef.current = selected;
         await invoke("start_recording", {
+          macroId: selected.id,
           expectedEmergencyGeneration: emergencyGeneration.current,
         });
         if (recordingMutationVersion.current !== mutation) return;
@@ -328,29 +366,41 @@ export default function App() {
         return;
       }
 
+      const recordingMacro = recordingMacroRef.current;
+      if (!recordingMacro) {
+        throw new Error("recording destination is unavailable; discard the recording");
+      }
       const saved = await invoke<MacroProfile>("finish_recording", {
-        macroProfile: { ...selected, updatedAt: new Date().toISOString() },
+        macroProfile: { ...recordingMacro, updatedAt: new Date().toISOString() },
         expectedEmergencyGeneration: emergencyGeneration.current,
       });
       setSelectedMacro(saved);
       if (recordingMutationVersion.current !== mutation) return;
       setRecording(false);
+      recordingMacroRef.current = null;
       setRecordedPreview([]);
       showStatus(`Recorded ${saved.steps.length} events`);
     } catch (error) {
       if (recordingMutationVersion.current !== mutation) return;
+      if (!recording) {
+        recordingMacroRef.current = null;
+      }
       if (recording) {
         try {
           const latest = await invoke<RecordingStatus>("recording_status");
           if (recordingMutationVersion.current !== mutation) return;
           setRecording(latest.active);
-          if (!latest.active) setRecordedPreview([]);
+          if (!latest.active) {
+            recordingMacroRef.current = null;
+            setRecordedPreview([]);
+          }
         } catch {
           // Preserve the local state when authoritative reconciliation is unavailable.
         }
       }
       if (recording && isRecordingInactiveError(error)) {
         setRecording(false);
+        recordingMacroRef.current = null;
         setRecordedPreview([]);
         showStatus("Recording stopped");
         return;
@@ -370,12 +420,14 @@ export default function App() {
       await invoke("discard_recording");
       if (recordingMutationVersion.current !== mutation) return;
       setRecording(false);
+      recordingMacroRef.current = null;
       setRecordedPreview([]);
       showStatus("Recording discarded");
     } catch (error) {
       if (recordingMutationVersion.current !== mutation) return;
       if (isRecordingInactiveError(error)) {
         setRecording(false);
+        recordingMacroRef.current = null;
         setRecordedPreview([]);
         showStatus("Recording discarded");
         return;
@@ -436,8 +488,7 @@ export default function App() {
     if (!selected) return;
     try {
       const saved = await invoke<MacroProfile>("bind_trigger", {
-        id: selected.id,
-        trigger: selected.trigger,
+        macroProfile: selected,
       });
       setSelectedMacro(saved);
       showStatus("Trigger bound");
@@ -449,7 +500,9 @@ export default function App() {
   const unbindTrigger = async () => {
     if (!selected) return;
     try {
-      const saved = await invoke<MacroProfile>("unbind_trigger", { id: selected.id });
+      const saved = await invoke<MacroProfile>("unbind_trigger", {
+        macroProfile: selected,
+      });
       setSelectedMacro(saved);
       showStatus("Trigger cleared");
     } catch (error) {
@@ -522,6 +575,7 @@ export default function App() {
   };
 
   const visibleSteps = recording ? recordedPreview : selected?.steps ?? [];
+  const macroEditingLocked = recording || recordingPending;
   const targetValue =
     selected?.target.kind === "window" ? String(selected.target.hwnd) : "global";
   const triggerKind = selected?.trigger.kind ?? "manual";
@@ -534,7 +588,12 @@ export default function App() {
             <h1>Auto Macro Clicker</h1>
             <p>Windows macro recorder</p>
           </div>
-          <button className="icon-button" onClick={createMacro} title="Create macro">
+          <button
+            className="icon-button"
+            onClick={createMacro}
+            disabled={macroEditingLocked}
+            title="Create macro"
+          >
             <Plus size={18} />
           </button>
         </div>
@@ -554,6 +613,7 @@ export default function App() {
               key={macro.id}
               className={`macro-item ${macro.id === selected?.id ? "selected" : ""}`}
               onClick={() => setSelectedId(macro.id)}
+              disabled={macroEditingLocked}
             >
               <span className="macro-name">{macro.name}</span>
               <span className="macro-meta">
@@ -567,7 +627,11 @@ export default function App() {
         </div>
 
         <div className="sidebar-actions">
-          <button className="secondary-button" onClick={() => fileInputRef.current?.click()}>
+          <button
+            className="secondary-button"
+            onClick={() => fileInputRef.current?.click()}
+            disabled={macroEditingLocked}
+          >
             <Upload size={16} />
             Import
           </button>
@@ -580,6 +644,7 @@ export default function App() {
             className="hidden-input"
             type="file"
             accept="application/json,.json"
+            disabled={macroEditingLocked}
             onChange={(event) => {
               const file = event.target.files?.[0];
               if (file) importMacro(file).catch(showError);
@@ -594,7 +659,11 @@ export default function App() {
           <div className="toolbar">
             <div className="target-control">
               <Crosshair size={17} />
-              <select value={targetValue} onChange={(event) => updateTarget(event.target.value)}>
+              <select
+                value={targetValue}
+                onChange={(event) => updateTarget(event.target.value)}
+                disabled={macroEditingLocked}
+              >
                 <option value="global">Global target</option>
                 {targets.map((target) => (
                   <option key={target.hwnd} value={target.hwnd}>
@@ -681,19 +750,27 @@ export default function App() {
               <p>{selected ? targetLabel(selected.target) : "Create or import a macro."}</p>
             </div>
             <div className="timeline-actions">
-              <button className="secondary-button" onClick={addWaitStep} disabled={!selected}>
+              <button
+                className="secondary-button"
+                onClick={addWaitStep}
+                disabled={!selected || macroEditingLocked}
+              >
                 <Clock3 size={16} />
                 Wait
               </button>
               <button
                 className="secondary-button"
                 onClick={() => selected && persistMacro(selected).catch(showError)}
-                disabled={!selected}
+                disabled={!selected || macroEditingLocked}
               >
                 <Save size={16} />
                 Save
               </button>
-              <button className="icon-button danger" onClick={deleteSelected} disabled={!selected}>
+              <button
+                className="icon-button danger"
+                onClick={deleteSelected}
+                disabled={!selected || macroEditingLocked}
+              >
                 <Trash2 size={16} />
               </button>
             </div>
@@ -705,7 +782,7 @@ export default function App() {
                 key={step.id}
                 step={step}
                 index={index}
-                readonly={recording}
+                readonly={macroEditingLocked}
                 onChange={(patch) => updateStep(step.id, patch)}
                 onDelete={() => deleteStep(step.id)}
               />
@@ -723,6 +800,7 @@ export default function App() {
           macro={selected}
           triggerKind={triggerKind}
           gamepads={gamepads}
+          readonly={macroEditingLocked}
           onPatch={patchSelected}
           onPlaybackPatch={updatePlayback}
           onTriggerChange={updateTrigger}
@@ -740,6 +818,15 @@ export default function App() {
         </span>
         <span title={emergencyHotkey.error ?? undefined}>
           Stop: {emergencyHotkey.registered ? emergencyHotkey.hotkey : "unavailable"}
+        </span>
+        <span
+          title={hotkeyStatuses
+            .filter((item) => !item.registered)
+            .map((item) => `${item.combo}: ${item.error ?? "registration failed"}`)
+            .join("\n") || undefined}
+        >
+          Hotkeys: {hotkeyStatuses.filter((item) => item.registered).length}/
+          {hotkeyStatuses.length}
         </span>
         <span>Gamepads: {gamepads.length}</span>
         <span
@@ -825,6 +912,7 @@ function Inspector({
   macro,
   triggerKind,
   gamepads,
+  readonly,
   onPatch,
   onPlaybackPatch,
   onTriggerChange,
@@ -835,6 +923,7 @@ function Inspector({
   macro: MacroProfile | null;
   triggerKind: TriggerSpec["kind"];
   gamepads: GamepadInfo[];
+  readonly: boolean;
   onPatch: (updater: (macro: MacroProfile) => MacroProfile) => void;
   onPlaybackPatch: (patch: Partial<PlaybackConfig>) => void;
   onTriggerChange: (trigger: TriggerSpec) => void;
@@ -866,6 +955,7 @@ function Inspector({
         <span>Name</span>
         <input
           value={macro.name}
+          disabled={readonly}
           onChange={(event) =>
             onPatch((item) => ({
               ...item,
@@ -884,6 +974,7 @@ function Inspector({
           <button
             key={kind}
             className={triggerKind === kind ? "active" : ""}
+            disabled={readonly}
             onClick={() => {
               if (kind === "manual") onTriggerChange({ kind: "manual" });
               if (kind === "hotkey") onTriggerChange({ kind: "hotkey", combo: "Ctrl+Alt+P" });
@@ -902,6 +993,7 @@ function Inspector({
           <span>Hotkey</span>
           <input
             value={hotkeyCombo}
+            disabled={readonly}
             onChange={(event) => onTriggerChange({ kind: "hotkey", combo: event.target.value })}
             placeholder="Ctrl+Alt+P"
           />
@@ -914,6 +1006,7 @@ function Inspector({
             <span>Device</span>
             <select
               value={gamepadDevice}
+              disabled={readonly}
               onChange={(event) =>
                 onTriggerChange({
                   kind: "gamepadButton",
@@ -932,8 +1025,9 @@ function Inspector({
           </label>
           <label className="field">
             <span>Button</span>
-            <input
+            <select
               value={gamepadButton}
+              disabled={readonly}
               onChange={(event) =>
                 onTriggerChange({
                   kind: "gamepadButton",
@@ -941,10 +1035,15 @@ function Inspector({
                   button: event.target.value,
                 })
               }
-              placeholder="South"
-            />
+            >
+              {SUPPORTED_GAMEPAD_BUTTONS.map((button) => (
+                <option key={button} value={button}>
+                  {button}
+                </option>
+              ))}
+            </select>
           </label>
-          <button className="secondary-button" onClick={onRefreshGamepads}>
+          <button className="secondary-button" onClick={onRefreshGamepads} disabled={readonly}>
             <Gamepad2 size={16} />
             Refresh
           </button>
@@ -952,11 +1051,11 @@ function Inspector({
       )}
 
       <div className="button-row">
-        <button className="secondary-button" onClick={onBindTrigger}>
+        <button className="secondary-button" onClick={onBindTrigger} disabled={readonly}>
           <Save size={16} />
           Bind
         </button>
-        <button className="secondary-button" onClick={onUnbindTrigger}>
+        <button className="secondary-button" onClick={onUnbindTrigger} disabled={readonly}>
           <Ban size={16} />
           Clear
         </button>
@@ -973,6 +1072,7 @@ function Inspector({
             type="number"
             min="0"
             value={macro.playback.repeatCount ?? ""}
+            disabled={readonly}
             onChange={(event) => onPlaybackPatch({ repeatCount: numberOrNull(event.target.value) })}
           />
         </label>
@@ -982,6 +1082,7 @@ function Inspector({
             type="number"
             min="0"
             value={macro.playback.durationMs ?? ""}
+            disabled={readonly}
             onChange={(event) => onPlaybackPatch({ durationMs: numberOrNull(event.target.value) })}
           />
         </label>
@@ -991,6 +1092,7 @@ function Inspector({
             type="number"
             min="0"
             value={macro.playback.initialDelayMs}
+            disabled={readonly}
             onChange={(event) => onPlaybackPatch({ initialDelayMs: clampMs(event.target.value) })}
           />
         </label>
@@ -1000,6 +1102,7 @@ function Inspector({
             type="number"
             min="0"
             value={macro.playback.repeatDelayMs}
+            disabled={readonly}
             onChange={(event) => onPlaybackPatch({ repeatDelayMs: clampMs(event.target.value) })}
           />
         </label>
@@ -1009,6 +1112,7 @@ function Inspector({
         <span>Timing</span>
         <select
           value={macro.playback.timingMode}
+          disabled={readonly}
           onChange={(event) =>
             onPlaybackPatch({ timingMode: event.target.value as PlaybackConfig["timingMode"] })
           }
@@ -1025,6 +1129,7 @@ function Inspector({
             type="number"
             min="0"
             value={macro.playback.fixedStepDelayMs}
+            disabled={readonly}
             onChange={(event) => onPlaybackPatch({ fixedStepDelayMs: clampMs(event.target.value) })}
           />
         </label>
@@ -1034,6 +1139,7 @@ function Inspector({
         <span>Notes</span>
         <textarea
           value={macro.notes}
+          disabled={readonly}
           onChange={(event) =>
             onPatch((item) => ({
               ...item,
