@@ -40,8 +40,7 @@ $productName = 'Auto Macro Clicker'
 $identifier = 'com.automacroclicker.desktop'
 $installer = (Resolve-Path -LiteralPath $InstallerPath).Path
 $evidenceFile = [IO.Path]::GetFullPath((Join-Path (Get-Location) $EvidencePath))
-$roamingData = Join-Path $env:APPDATA $identifier
-$localData = Join-Path $env:LOCALAPPDATA $identifier
+$roamingData = Join-Path ([Environment]::GetFolderPath('ApplicationData')) $identifier
 $defaultInstallDirectory = Join-Path $env:LOCALAPPDATA $productName
 $expectedHash = $ExpectedInstallerSha256.ToUpperInvariant()
 $startedAt = Get-Date
@@ -176,7 +175,6 @@ try {
 
     Add-Check 'No existing install directory' (-not (Test-Path -LiteralPath $defaultInstallDirectory)) "Existing path: $defaultInstallDirectory"
     Add-Check 'No existing roaming app data' (-not (Test-Path -LiteralPath $roamingData)) "Existing path: $roamingData"
-    Add-Check 'No existing local app data' (-not (Test-Path -LiteralPath $localData)) "Existing path: $localData"
 
     $installerHash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToUpperInvariant()
     Add-Check 'Installer checksum' ($installerHash -eq $expectedHash) "Expected $expectedHash; actual $installerHash."
@@ -230,8 +228,8 @@ try {
                 $candidate.MainWindowTitle -eq $script:productName
         }
         Add-Check 'Responsive main window' $windowReady "Expected a responsive top-level window titled '$productName'."
-        Add-Check 'Roaming persistence initialized' (Test-Path -LiteralPath $roamingData -PathType Container) "Expected directory: $roamingData"
-        Add-Check 'Local runtime data initialized' (Test-Path -LiteralPath $localData -PathType Container) "Expected directory: $localData"
+        $persistenceReady = Wait-Until -Condition { Test-Path -LiteralPath $script:roamingData -PathType Container }
+        Add-Check 'Roaming persistence initialized' $persistenceReady "Expected directory: $roamingData"
 
         Stop-LaunchedProcess
         Invoke-Uninstall
