@@ -155,6 +155,64 @@ fn native_harness_replays_mouse_into_disposable_window() {
 
 #[test]
 #[ignore = "requires an interactive Windows desktop and AMC_NATIVE_INTEGRATION=1"]
+fn native_harness_replays_negative_wheel_at_recorded_point() {
+    let _guard = native_test_lock();
+    require_native_integration();
+
+    let target = HarnessTarget::spawn();
+    let action_point = target.client_point(2, 2);
+    let profile = target.profile(
+        "Native negative wheel replay",
+        vec![InputStep::Wheel {
+            id: new_step_id(),
+            enabled: true,
+            delay_ms: 0,
+            delta: -120,
+            x: action_point.screen_x,
+            y: action_point.screen_y,
+        }],
+    );
+    let cancel = Arc::new(AtomicBool::new(false));
+    let paused = Arc::new(AtomicBool::new(false));
+
+    run_profile_against_target(profile, target.hwnd, cancel, paused)
+        .expect("negative native wheel replay should succeed");
+
+    let matched = wait_for_output(&target.output_path, Duration::from_secs(2), |output| {
+        output.lines().any(|line| {
+            mouse_wheel_line_matches(
+                line,
+                "hook:wheel",
+                -120,
+                action_point.hook_x,
+                action_point.hook_y,
+            )
+        }) && output.lines().any(|line| {
+            mouse_wheel_line_matches(
+                line,
+                "target:wheel",
+                -120,
+                action_point.screen_x,
+                action_point.screen_y,
+            )
+        }) && output.lines().any(|line| {
+            mouse_route_line_matches(
+                line,
+                "hook_target:wheel",
+                action_point.hook_x,
+                action_point.hook_y,
+            )
+        })
+    });
+    let output = read_output(&target.output_path);
+    assert!(
+        matched,
+        "expected negative wheel input at the recorded target point, got: {output:?}"
+    );
+}
+
+#[test]
+#[ignore = "requires an interactive Windows desktop and AMC_NATIVE_INTEGRATION=1"]
 fn native_harness_refuses_window_target_mouse_point_outside_target() {
     let _guard = native_test_lock();
     require_native_integration();
@@ -226,7 +284,7 @@ fn native_harness_allows_window_target_title_change() {
 
 #[test]
 #[ignore = "requires an interactive Windows desktop and AMC_NATIVE_INTEGRATION=1"]
-fn native_harness_refuses_window_target_executable_mismatch() {
+fn native_harness_refuses_window_target_executable_path_mismatch() {
     let _guard = native_test_lock();
     require_native_integration();
 
@@ -235,8 +293,9 @@ fn native_harness_refuses_window_target_executable_mismatch() {
         "Native executable identity guard",
         vec![key_down_a(), key_up_a()],
     );
-    if let TargetSpec::Window { exe_name, .. } = &mut profile.target {
-        *exe_name = "unexpected-target.exe".into();
+    let unexpected_path = r"C:\unexpected\target.exe";
+    if let TargetSpec::Window { exe_path, .. } = &mut profile.target {
+        *exe_path = unexpected_path.into();
     }
     let cancel = Arc::new(AtomicBool::new(false));
     let paused = Arc::new(AtomicBool::new(false));
@@ -246,8 +305,8 @@ fn native_harness_refuses_window_target_executable_mismatch() {
 
     assert!(
         error.contains("Target window changed")
-            && error.contains("unexpected-target.exe")
-            && error.contains(&target.exe_name),
+            && error.contains(unexpected_path)
+            && error.contains(&target.exe_path),
         "executable-mismatch error should explain that target identity changed, got: {error}"
     );
 

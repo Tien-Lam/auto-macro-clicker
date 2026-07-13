@@ -100,7 +100,7 @@ Active playback additionally watches the backend's immediate emergency signal ep
 
 Trigger events carry the emergency generation from when the native trigger was observed; the frontend must not relabel delayed events with its current generation. Gamepad polling samples that generation before dequeuing each native event and reuses it for every matching binding from the same press. Macro persistence, trigger refresh, binding reads, and playback profile reads share one transaction lock. Store changes commit before candidate triggers become visible; trigger-refresh failure restores the exact previous store snapshot and bindings. Timed-out hotkey refreshes use a pending/processing handshake, so a command can be cancelled before mutation or awaited to completion after processing begins, but cannot fail and mutate later.
 
-The Windows hotkey loop processes queued Windows messages before at most one bounded refresh command. Targeted mouse button and wheel playback verifies the actual cursor position after the initial move, rechecks target safety, then sends a final move plus action in one `SendInput` batch.
+The Windows hotkey loop processes queued Windows messages before at most one bounded refresh command. Targeted mouse button and wheel playback verifies the actual cursor position after the initial move, rechecks target safety, then encodes the final absolute move and button or wheel action in one `MOUSEINPUT` event. The action event therefore carries the recorded coordinates itself instead of depending on cursor state observed by a subsequent action-only event.
 
 ## Native Input Acceptance
 

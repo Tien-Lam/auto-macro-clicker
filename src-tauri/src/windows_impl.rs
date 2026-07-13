@@ -976,23 +976,12 @@ fn send_mouse_button(button: MouseButton, down: bool) -> Result<(), String> {
 }
 
 fn send_mouse_button_at(x: i32, y: i32, button: MouseButton, down: bool) -> Result<(), String> {
-    let inputs = [mouse_move_input(x, y)?, mouse_button_input(button, down)];
-    send_inputs(&inputs)
+    let (flags, data) = mouse_button_flags(button, down);
+    send_input(mouse_action_at_input(x, y, flags, data)?)
 }
 
 fn mouse_button_input(button: MouseButton, down: bool) -> INPUT {
-    let (flags, data) = match (button, down) {
-        (MouseButton::Left, true) => (MOUSEEVENTF_LEFTDOWN, 0),
-        (MouseButton::Left, false) => (MOUSEEVENTF_LEFTUP, 0),
-        (MouseButton::Right, true) => (MOUSEEVENTF_RIGHTDOWN, 0),
-        (MouseButton::Right, false) => (MOUSEEVENTF_RIGHTUP, 0),
-        (MouseButton::Middle, true) => (MOUSEEVENTF_MIDDLEDOWN, 0),
-        (MouseButton::Middle, false) => (MOUSEEVENTF_MIDDLEUP, 0),
-        (MouseButton::X1, true) => (MOUSEEVENTF_XDOWN, XBUTTON1_VALUE),
-        (MouseButton::X1, false) => (MOUSEEVENTF_XUP, XBUTTON1_VALUE),
-        (MouseButton::X2, true) => (MOUSEEVENTF_XDOWN, XBUTTON2_VALUE),
-        (MouseButton::X2, false) => (MOUSEEVENTF_XUP, XBUTTON2_VALUE),
-    };
+    let (flags, data) = mouse_button_flags(button, down);
 
     INPUT {
         r#type: INPUT_MOUSE,
@@ -1009,25 +998,53 @@ fn mouse_button_input(button: MouseButton, down: bool) -> INPUT {
     }
 }
 
-fn send_mouse_wheel_at(x: i32, y: i32, delta: i32) -> Result<(), String> {
-    let inputs = [mouse_move_input(x, y)?, mouse_wheel_input(delta)];
-    send_inputs(&inputs)
+fn mouse_button_flags(button: MouseButton, down: bool) -> (u32, u32) {
+    match (button, down) {
+        (MouseButton::Left, true) => (MOUSEEVENTF_LEFTDOWN, 0),
+        (MouseButton::Left, false) => (MOUSEEVENTF_LEFTUP, 0),
+        (MouseButton::Right, true) => (MOUSEEVENTF_RIGHTDOWN, 0),
+        (MouseButton::Right, false) => (MOUSEEVENTF_RIGHTUP, 0),
+        (MouseButton::Middle, true) => (MOUSEEVENTF_MIDDLEDOWN, 0),
+        (MouseButton::Middle, false) => (MOUSEEVENTF_MIDDLEUP, 0),
+        (MouseButton::X1, true) => (MOUSEEVENTF_XDOWN, XBUTTON1_VALUE),
+        (MouseButton::X1, false) => (MOUSEEVENTF_XUP, XBUTTON1_VALUE),
+        (MouseButton::X2, true) => (MOUSEEVENTF_XDOWN, XBUTTON2_VALUE),
+        (MouseButton::X2, false) => (MOUSEEVENTF_XUP, XBUTTON2_VALUE),
+    }
 }
 
-fn mouse_wheel_input(delta: i32) -> INPUT {
-    INPUT {
+fn send_mouse_wheel_at(x: i32, y: i32, delta: i32) -> Result<(), String> {
+    send_input(mouse_action_at_input(
+        x,
+        y,
+        MOUSEEVENTF_WHEEL,
+        delta as u32,
+    )?)
+}
+
+fn mouse_action_at_input(
+    x: i32,
+    y: i32,
+    action_flags: u32,
+    mouse_data: u32,
+) -> Result<INPUT, String> {
+    let (dx, dy) = absolute_mouse_coordinates(x, y)?;
+    Ok(INPUT {
         r#type: INPUT_MOUSE,
         Anonymous: INPUT_0 {
             mi: MOUSEINPUT {
-                dx: 0,
-                dy: 0,
-                mouseData: delta as u32,
-                dwFlags: MOUSEEVENTF_WHEEL,
+                dx,
+                dy,
+                mouseData: mouse_data,
+                dwFlags: MOUSEEVENTF_MOVE
+                    | MOUSEEVENTF_ABSOLUTE
+                    | MOUSEEVENTF_VIRTUALDESK
+                    | action_flags,
                 time: 0,
                 dwExtraInfo: 0,
             },
         },
-    }
+    })
 }
 
 fn send_input(input: INPUT) -> Result<(), String> {
@@ -1324,6 +1341,56 @@ mod tests {
             i32::MIN,
             i32::MAX,
         ));
+    }
+
+    #[test]
+    fn pointer_action_combines_absolute_move_and_button_in_one_input() {
+        let input = mouse_action_at_input(100, 200, MOUSEEVENTF_LEFTDOWN, 0)
+            .expect("construct combined pointer action");
+        let mouse = unsafe { input.Anonymous.mi };
+
+        assert_ne!(mouse.dwFlags & MOUSEEVENTF_MOVE, 0);
+        assert_ne!(mouse.dwFlags & MOUSEEVENTF_ABSOLUTE, 0);
+        assert_ne!(mouse.dwFlags & MOUSEEVENTF_VIRTUALDESK, 0);
+        assert_ne!(mouse.dwFlags & MOUSEEVENTF_LEFTDOWN, 0);
+    }
+
+    #[test]
+    fn pointer_action_preserves_x_button_data() {
+        for (button, down, expected_flag, expected_data) in [
+            (MouseButton::X1, true, MOUSEEVENTF_XDOWN, XBUTTON1_VALUE),
+            (MouseButton::X1, false, MOUSEEVENTF_XUP, XBUTTON1_VALUE),
+            (MouseButton::X2, true, MOUSEEVENTF_XDOWN, XBUTTON2_VALUE),
+            (MouseButton::X2, false, MOUSEEVENTF_XUP, XBUTTON2_VALUE),
+        ] {
+            let (flags, data) = mouse_button_flags(button, down);
+            let input = mouse_action_at_input(100, 200, flags, data)
+                .expect("construct combined X-button pointer action");
+            let mouse = unsafe { input.Anonymous.mi };
+
+            assert_ne!(mouse.dwFlags & MOUSEEVENTF_MOVE, 0);
+            assert_ne!(mouse.dwFlags & MOUSEEVENTF_ABSOLUTE, 0);
+            assert_ne!(mouse.dwFlags & MOUSEEVENTF_VIRTUALDESK, 0);
+            assert_ne!(mouse.dwFlags & expected_flag, 0);
+            assert_eq!(mouse.dwFlags & MOUSEEVENTF_WHEEL, 0);
+            assert_eq!(mouse.mouseData, expected_data);
+        }
+    }
+
+    #[test]
+    fn pointer_action_preserves_positive_and_negative_wheel_data() {
+        for delta in [120_i32, -120_i32] {
+            let input = mouse_action_at_input(100, 200, MOUSEEVENTF_WHEEL, delta as u32)
+                .expect("construct combined wheel pointer action");
+            let mouse = unsafe { input.Anonymous.mi };
+
+            assert_ne!(mouse.dwFlags & MOUSEEVENTF_MOVE, 0);
+            assert_ne!(mouse.dwFlags & MOUSEEVENTF_ABSOLUTE, 0);
+            assert_ne!(mouse.dwFlags & MOUSEEVENTF_VIRTUALDESK, 0);
+            assert_ne!(mouse.dwFlags & MOUSEEVENTF_WHEEL, 0);
+            assert_eq!(mouse.dwFlags & (MOUSEEVENTF_XDOWN | MOUSEEVENTF_XUP), 0);
+            assert_eq!(mouse.mouseData as i32, delta);
+        }
     }
 
     #[test]
