@@ -128,7 +128,7 @@ describe("macro utilities", () => {
           {
             type: "keyDown",
             vk: 70_000,
-            scanCode: 9_999_999_999,
+            scanCode: 65_535,
             label: "Oversized",
           },
           {
@@ -149,6 +149,14 @@ describe("macro utilities", () => {
       x: -2_147_483_648,
       y: 2_147_483_647,
     });
+  });
+
+  it("rejects scan codes that do not fit the backend model", () => {
+    expect(() =>
+      parseImportedMacroJson(
+        JSON.stringify({ steps: [{ type: "keyDown", vk: 65, scanCode: 65_536 }] }),
+      ),
+    ).toThrow("step 1 scanCode must be an integer from 0 to 65535");
   });
 
   it("rejects unknown target and trigger kinds instead of coercing them", () => {
@@ -188,6 +196,16 @@ describe("macro utilities", () => {
         JSON.stringify({ trigger: { kind: "gamepadButton", button: "" } }),
       ),
     ).toThrow("gamepad trigger must include");
+  });
+
+  it("rejects non-string gamepad devices instead of broadening to any device", () => {
+    expect(() =>
+      parseImportedMacroJson(
+        JSON.stringify({
+          trigger: { kind: "gamepadButton", device: 123, button: "South" },
+        }),
+      ),
+    ).toThrow("gamepad device must be a string or null");
   });
 
   it("preserves extended keys and defaults legacy keys to non-extended", () => {

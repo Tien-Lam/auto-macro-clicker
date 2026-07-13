@@ -40,6 +40,8 @@ Run it when a change touches:
 - [ ] Occupy one saved macro hotkey while leaving another available; restart the app and confirm the available hotkey still fires while the unavailable combo is reported in startup/status health.
 - [ ] Press a macro trigger immediately before `Ctrl+Alt+Esc` and confirm a delayed trigger event cannot restart playback after emergency stop.
 - [ ] Trigger playback from a gamepad button when relevant hardware is available.
+- [ ] For a device-specific gamepad trigger, restart the app and confirm the prior-session selector is unavailable until that controller is reselected.
+- [ ] When two controllers are available, reconnect or restart with reversed discovery order and confirm neither controller can inherit the other's prior-session binding.
 - [ ] Use the current recording stop/discard controls during recording and confirm recording stops immediately.
 - [ ] Use the current playback stop control during playback and confirm playback stops immediately.
 - [ ] Confirm the elevated/admin target failure message advises a concrete recovery path, such as refreshing targets, bringing the target foreground manually, using matching privileges, selecting a normal foreground target, or switching to Global target.

@@ -1,0 +1,59 @@
+[
+  {
+    "schemaVersion": 1,
+    "id": "parent-u32-scan-code",
+    "name": "Oversized",
+    "target": { "kind": "global" },
+    "trigger": { "kind": "manual" },
+    "playback": {
+      "repeatCount": 1,
+      "durationMs": null,
+      "initialDelayMs": 0,
+      "repeatDelayMs": 250,
+      "timingMode": "recorded",
+      "fixedStepDelayMs": 40
+    },
+    "steps": [
+      {
+        "type": "keyDown",
+        "id": "legacy-key",
+        "enabled": true,
+        "delayMs": 0,
+        "vk": 65,
+        "scanCode": 4294967295,
+        "label": "A"
+      },
+      {
+        "type": "keyUp",
+        "id": "legacy-key-up",
+        "enabled": true,
+        "delay_ms": 4,
+        "vk": 65,
+        "scan_code": 4294967295,
+        "label": "A"
+      }
+    ],
+    "notes": "Exported by the u32 scan-code build",
+    "createdAt": "2026-07-10T00:00:00Z",
+    "updatedAt": "2026-07-10T00:00:00Z"
+  },
+  {
+    "schemaVersion": 1,
+    "id": "valid-peer",
+    "name": "Valid",
+    "target": { "kind": "global" },
+    "trigger": { "kind": "manual" },
+    "playback": {
+      "repeatCount": 1,
+      "durationMs": null,
+      "initialDelayMs": 0,
+      "repeatDelayMs": 250,
+      "timingMode": "recorded",
+      "fixedStepDelayMs": 40
+    },
+    "steps": [],
+    "notes": "",
+    "createdAt": "2026-07-10T00:00:00Z",
+    "updatedAt": "2026-07-10T00:00:00Z"
+  }
+]

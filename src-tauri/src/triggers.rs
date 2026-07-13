@@ -1,7 +1,7 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc, Arc,
     },
     thread,
@@ -14,9 +14,11 @@ use std::sync::atomic::AtomicU8;
 use gilrs::{EventType, Gilrs};
 use parking_lot::{Mutex, RwLock};
 use tauri::{AppHandle, Emitter};
+use uuid::Uuid;
 
 use crate::model::{
-    EmergencyStopHotkeyStatus, GamepadInfo, HotkeyRegistrationStatus, MacroProfile, TriggerFired,
+    EmergencyStopHotkeyStatus, GamepadAvailability, GamepadInfo, GamepadRegistrationStatus,
+    GamepadStatus, HotkeyRegistrationStatus, MacroProfile, TriggerFired, TriggerHealthStatus,
     TriggerSpec,
 };
 use crate::playback::PlaybackRuntime;
@@ -46,10 +48,150 @@ const SUPPORTED_GAMEPAD_BUTTONS: &[&str] = &[
     "Unknown",
 ];
 
+#[derive(Debug, Clone)]
+struct TriggerDispatchState {
+    revision: u64,
+    registrations_ready: bool,
+    dispatch_enabled: bool,
+    error: Option<String>,
+}
+
+impl TriggerDispatchState {
+    fn new() -> Self {
+        Self {
+            revision: 0,
+            registrations_ready: false,
+            dispatch_enabled: false,
+            error: Some("macro triggers have not been initialized".into()),
+        }
+    }
+
+    fn advance(&mut self) {
+        self.revision = self.revision.saturating_add(1);
+    }
+
+    fn begin_refresh(&mut self) {
+        self.advance();
+        self.registrations_ready = false;
+        self.dispatch_enabled = false;
+    }
+
+    fn complete_refresh(&mut self, activate: bool) {
+        self.advance();
+        self.registrations_ready = true;
+        self.dispatch_enabled = activate;
+        self.error = None;
+    }
+
+    fn fail(&mut self, error: String) {
+        self.advance();
+        self.registrations_ready = false;
+        self.dispatch_enabled = false;
+        self.error = Some(error);
+    }
+
+    fn activate(&mut self) -> Result<(), String> {
+        if !self.registrations_ready {
+            return Err("macro trigger registrations are not ready".into());
+        }
+        if let Some(error) = &self.error {
+            return Err(format!("macro triggers are disabled: {error}"));
+        }
+        self.advance();
+        self.dispatch_enabled = true;
+        Ok(())
+    }
+
+    fn event_revision(&self) -> Option<u64> {
+        self.dispatch_enabled.then_some(self.revision)
+    }
+
+    fn validate_event(&self, expected_revision: u64) -> Result<(), String> {
+        if let Some(error) = &self.error {
+            return Err(format!("macro trigger is disabled: {error}"));
+        }
+        if !self.dispatch_enabled {
+            return Err(
+                "macro trigger was cancelled because trigger dispatch is not active".into(),
+            );
+        }
+        if self.revision != expected_revision {
+            return Err("macro trigger was cancelled because trigger configuration changed".into());
+        }
+        Ok(())
+    }
+
+    fn status(&self) -> TriggerHealthStatus {
+        TriggerHealthStatus {
+            revision: self.revision,
+            dispatch_enabled: self.dispatch_enabled,
+            error: self.error.clone(),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct TriggerDispatch {
+    app: AppHandle,
+    state: Arc<RwLock<TriggerDispatchState>>,
+}
+
+impl TriggerDispatch {
+    fn new(app: AppHandle) -> Self {
+        Self {
+            app,
+            state: Arc::new(RwLock::new(TriggerDispatchState::new())),
+        }
+    }
+
+    fn begin_refresh(&self) {
+        self.state.write().begin_refresh();
+        self.emit_status();
+    }
+
+    fn complete_refresh(&self, activate: bool) {
+        self.state.write().complete_refresh(activate);
+        self.emit_status();
+    }
+
+    fn fail(&self, error: String) {
+        self.state.write().fail(error);
+        self.emit_status();
+    }
+
+    fn activate(&self) -> Result<(), String> {
+        self.state.write().activate()?;
+        self.emit_status();
+        Ok(())
+    }
+
+    fn event_revision(&self) -> Option<u64> {
+        self.state.read().event_revision()
+    }
+
+    fn validate_event(&self, expected_revision: u64) -> Result<(), String> {
+        self.state.read().validate_event(expected_revision)
+    }
+
+    fn status(&self) -> TriggerHealthStatus {
+        self.state.read().status()
+    }
+
+    fn emit_status(&self) {
+        let _ = self.app.emit("trigger:health", self.status());
+    }
+}
+
 #[derive(Clone)]
 pub struct TriggerRuntime {
     hotkeys: HotkeyRuntime,
     gamepads: GamepadRuntime,
+    dispatch: TriggerDispatch,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct TriggerRecoveryBaseline {
+    unavailable_hotkeys: HashSet<(String, String)>,
 }
 
 impl TriggerRuntime {
@@ -58,26 +200,67 @@ impl TriggerRuntime {
         emergency_stop_tx: mpsc::Sender<u64>,
         emergency_signal_epoch: Arc<AtomicU64>,
         emergency_generation: Arc<AtomicU64>,
+        emergency_stop_pending: Arc<AtomicBool>,
         emergency_commit_gate: Arc<Mutex<()>>,
         playback: PlaybackRuntime,
     ) -> Self {
         let gamepad_emergency_epoch = emergency_signal_epoch.clone();
+        let gamepad_emergency_pending = emergency_stop_pending.clone();
+        let dispatch = TriggerDispatch::new(app.clone());
+        let emergency_stop = EmergencyStopSignal {
+            tx: emergency_stop_tx,
+            signal_epoch: emergency_signal_epoch,
+            generation: emergency_generation,
+            pending: emergency_stop_pending,
+            commit_gate: emergency_commit_gate,
+            playback,
+        };
         Self {
-            hotkeys: HotkeyRuntime::new(
-                app.clone(),
-                emergency_stop_tx,
-                emergency_signal_epoch,
-                emergency_generation,
-                emergency_commit_gate,
-                playback,
+            hotkeys: HotkeyRuntime::new(app.clone(), emergency_stop, dispatch.clone()),
+            gamepads: GamepadRuntime::new(
+                app,
+                gamepad_emergency_epoch,
+                gamepad_emergency_pending,
+                dispatch.clone(),
             ),
-            gamepads: GamepadRuntime::new(app, gamepad_emergency_epoch),
+            dispatch,
         }
     }
 
     pub fn refresh(&self, macros: &[MacroProfile]) -> Result<(), String> {
+        self.refresh_internal(macros, true, true, None)
+    }
+
+    pub fn restore(&self, macros: &[MacroProfile]) -> Result<(), String> {
+        self.refresh_internal(macros, true, false, None)
+    }
+
+    pub fn recovery_baseline(&self) -> TriggerRecoveryBaseline {
+        TriggerRecoveryBaseline {
+            unavailable_hotkeys: unavailable_hotkey_bindings(&self.hotkeys.registration_statuses()),
+        }
+    }
+
+    pub fn restore_from_baseline(
+        &self,
+        macros: &[MacroProfile],
+        baseline: &TriggerRecoveryBaseline,
+    ) -> Result<(), String> {
+        self.refresh_internal(macros, true, true, Some(baseline))
+    }
+
+    pub fn preflight(&self, macros: &[MacroProfile]) -> Result<(), String> {
+        self.refresh_internal(macros, false, true, None)
+    }
+
+    fn refresh_internal(
+        &self,
+        macros: &[MacroProfile],
+        activate: bool,
+        require_all_registered: bool,
+        recovery_baseline: Option<&TriggerRecoveryBaseline>,
+    ) -> Result<(), String> {
         let mut hotkeys = Vec::new();
-        let mut gamepads = Vec::new();
 
         for macro_profile in macros {
             match &macro_profile.trigger {
@@ -87,25 +270,61 @@ impl TriggerRuntime {
                         combo: combo.clone(),
                     });
                 }
-                TriggerSpec::GamepadButton { device, button } if !button.trim().is_empty() => {
-                    gamepads.push(GamepadBinding {
-                        macro_id: macro_profile.id.clone(),
-                        device: device.clone(),
-                        button: button.clone(),
-                    });
-                }
                 _ => {}
             }
         }
 
-        validate_hotkey_binding_count(hotkeys.len())?;
+        let unavailable_before = recovery_baseline
+            .map(|baseline| baseline.unavailable_hotkeys.clone())
+            .unwrap_or_else(|| unavailable_hotkey_bindings(&self.hotkeys.registration_statuses()));
+        self.dispatch.begin_refresh();
+        if let Err(error) = validate_hotkey_binding_count(hotkeys.len()) {
+            self.dispatch
+                .fail(format!("macro trigger registration failed: {error}"));
+            return Err(error);
+        }
         let hotkey_result = self.hotkeys.refresh(hotkeys);
-        self.gamepads.refresh(gamepads);
-        hotkey_result
+        self.gamepads.refresh(macros);
+        match hotkey_result {
+            Ok(outcome) => {
+                let registration_statuses = self.hotkeys.registration_statuses();
+                let newly_unavailable =
+                    newly_unavailable_hotkeys(&unavailable_before, &registration_statuses);
+                let blocking_errors = if !newly_unavailable.is_empty() {
+                    newly_unavailable
+                } else if !outcome.registration_errors.is_empty()
+                    && registration_statuses.iter().all(|status| status.registered)
+                {
+                    outcome.registration_errors
+                } else {
+                    Vec::new()
+                };
+                if require_all_registered && !blocking_errors.is_empty() {
+                    let error = format!(
+                        "some new or changed hotkeys could not be registered: {}",
+                        blocking_errors.join(", ")
+                    );
+                    self.dispatch
+                        .fail(format!("macro trigger registration failed: {error}"));
+                    return Err(error);
+                }
+                self.dispatch.complete_refresh(activate);
+                Ok(())
+            }
+            Err(error) => {
+                self.dispatch
+                    .fail(format!("macro trigger registration failed: {error}"));
+                Err(error)
+            }
+        }
     }
 
     pub fn list_gamepads(&self) -> Vec<GamepadInfo> {
-        self.gamepads.list_gamepads()
+        self.gamepads.status().devices
+    }
+
+    pub fn gamepad_status(&self) -> GamepadStatus {
+        self.gamepads.status()
     }
 
     pub fn emergency_stop_hotkey_status(&self) -> EmergencyStopHotkeyStatus {
@@ -116,6 +335,22 @@ impl TriggerRuntime {
         self.hotkeys.registration_statuses()
     }
 
+    pub fn health_status(&self) -> TriggerHealthStatus {
+        self.dispatch.status()
+    }
+
+    pub fn activate_preflighted(&self) -> Result<(), String> {
+        self.dispatch.activate()
+    }
+
+    pub fn ensure_trigger_event_current(&self, revision: u64) -> Result<(), String> {
+        self.dispatch.validate_event(revision)
+    }
+
+    pub fn mark_restoration_failure(&self, error: String) {
+        self.dispatch.fail(error);
+    }
+
     pub fn ensure_emergency_stop_available(&self) -> Result<(), String> {
         ensure_emergency_stop_available(&self.emergency_stop_hotkey_status())
     }
@@ -123,6 +358,40 @@ impl TriggerRuntime {
     pub fn validate_profile(&self, macro_profile: &MacroProfile) -> Result<(), String> {
         validate_trigger(&macro_profile.trigger)
     }
+}
+
+fn hotkey_status_identity(status: &HotkeyRegistrationStatus) -> (String, String) {
+    (
+        status.macro_id.clone(),
+        status.combo.trim().to_ascii_lowercase(),
+    )
+}
+
+fn unavailable_hotkey_bindings(statuses: &[HotkeyRegistrationStatus]) -> HashSet<(String, String)> {
+    statuses
+        .iter()
+        .filter(|status| !status.registered)
+        .map(hotkey_status_identity)
+        .collect()
+}
+
+fn newly_unavailable_hotkeys(
+    unavailable_before: &HashSet<(String, String)>,
+    statuses: &[HotkeyRegistrationStatus],
+) -> Vec<String> {
+    statuses
+        .iter()
+        .filter(|status| {
+            !status.registered && !unavailable_before.contains(&hotkey_status_identity(status))
+        })
+        .map(|status| {
+            format!(
+                "{} ({})",
+                status.combo,
+                status.error.as_deref().unwrap_or("registration failed")
+            )
+        })
+        .collect()
 }
 
 fn validate_hotkey_binding_count(count: usize) -> Result<(), String> {
@@ -167,15 +436,19 @@ pub fn validate_trigger(trigger: &TriggerSpec) -> Result<(), String> {
             if button.trim().is_empty() {
                 return Err("gamepad trigger must include a button".into());
             }
-            if !SUPPORTED_GAMEPAD_BUTTONS
-                .iter()
-                .any(|supported| supported.eq_ignore_ascii_case(button.trim()))
-            {
+            if canonical_gamepad_button(button).is_none() {
                 return Err(format!("unsupported gamepad button '{button}'"));
             }
             Ok(())
         }
     }
+}
+
+fn canonical_gamepad_button(button: &str) -> Option<&'static str> {
+    SUPPORTED_GAMEPAD_BUTTONS
+        .iter()
+        .copied()
+        .find(|supported| supported.eq_ignore_ascii_case(button.trim()))
 }
 
 #[derive(Clone)]
@@ -189,50 +462,91 @@ struct GamepadBinding {
     macro_id: String,
     device: Option<String>,
     button: String,
+    validation_error: Option<String>,
+}
+
+struct GamepadRuntimeState {
+    revision: u64,
+    session_id: String,
+    availability: GamepadAvailability,
+    error: Option<String>,
+    devices: Vec<GamepadInfo>,
+    bindings: Vec<GamepadBinding>,
 }
 
 #[derive(Clone)]
 struct GamepadRuntime {
-    bindings: Arc<RwLock<Vec<GamepadBinding>>>,
-    devices: Arc<RwLock<Vec<GamepadInfo>>>,
+    app: AppHandle,
+    state: Arc<RwLock<GamepadRuntimeState>>,
 }
 
 impl GamepadRuntime {
-    fn new(app: AppHandle, emergency_epoch: Arc<AtomicU64>) -> Self {
+    fn new(
+        app: AppHandle,
+        emergency_epoch: Arc<AtomicU64>,
+        emergency_stop_pending: Arc<AtomicBool>,
+        dispatch: TriggerDispatch,
+    ) -> Self {
         let runtime = Self {
-            bindings: Arc::new(RwLock::new(Vec::new())),
-            devices: Arc::new(RwLock::new(Vec::new())),
+            app: app.clone(),
+            state: Arc::new(RwLock::new(GamepadRuntimeState {
+                revision: 0,
+                session_id: Uuid::new_v4().to_string(),
+                availability: GamepadAvailability::Initializing,
+                error: None,
+                devices: Vec::new(),
+                bindings: Vec::new(),
+            })),
         };
 
         spawn_gamepad_thread(
             app,
-            runtime.bindings.clone(),
-            runtime.devices.clone(),
+            runtime.state.clone(),
             emergency_epoch,
+            emergency_stop_pending,
+            dispatch,
         );
         runtime
     }
 
-    fn refresh(&self, bindings: Vec<GamepadBinding>) {
-        *self.bindings.write() = bindings;
+    fn refresh(&self, macros: &[MacroProfile]) {
+        let mut state = self.state.write();
+        state.bindings = gamepad_bindings(macros);
+        state.revision = state.revision.saturating_add(1);
+        drop(state);
+        emit_gamepad_status(&self.app, &self.state);
     }
 
-    fn list_gamepads(&self) -> Vec<GamepadInfo> {
-        self.devices.read().clone()
+    fn status(&self) -> GamepadStatus {
+        gamepad_status_snapshot(&self.state.read())
     }
 }
 
 fn spawn_gamepad_thread(
     app: AppHandle,
-    bindings: Arc<RwLock<Vec<GamepadBinding>>>,
-    devices: Arc<RwLock<Vec<GamepadInfo>>>,
+    state: Arc<RwLock<GamepadRuntimeState>>,
     emergency_epoch: Arc<AtomicU64>,
+    emergency_stop_pending: Arc<AtomicBool>,
+    dispatch: TriggerDispatch,
 ) {
     thread::spawn(move || {
         let mut gilrs = match Gilrs::new() {
-            Ok(gilrs) => gilrs,
+            Ok(gilrs) => {
+                let mut current = state.write();
+                current.availability = GamepadAvailability::Available;
+                current.error = None;
+                current.revision = current.revision.saturating_add(1);
+                drop(current);
+                emit_gamepad_status(&app, &state);
+                gilrs
+            }
             Err(error) => {
-                let _ = app.emit("error", format!("gamepad support unavailable: {error}"));
+                let mut current = state.write();
+                current.availability = GamepadAvailability::Unavailable;
+                current.error = Some(format!("gamepad support unavailable: {error}"));
+                current.revision = current.revision.saturating_add(1);
+                drop(current);
+                emit_gamepad_status(&app, &state);
                 return;
             }
         };
@@ -240,33 +554,50 @@ fn spawn_gamepad_thread(
 
         loop {
             if last_device_refresh.elapsed() >= Duration::from_secs(2) {
+                let session_id = state.read().session_id.clone();
                 let next_devices = gilrs
                     .gamepads()
                     .map(|(id, gamepad)| GamepadInfo {
-                        id: format!("{id:?}"),
+                        id: gamepad_device_selector(&session_id, &format!("{id:?}")),
                         name: gamepad.name().to_string(),
                         power: Some(format!("{:?}", gamepad.power_info())),
                     })
                     .collect();
-                *devices.write() = next_devices;
+                let mut current = state.write();
+                let changed = current.devices != next_devices;
+                current.devices = next_devices;
+                if changed {
+                    current.revision = current.revision.saturating_add(1);
+                }
+                drop(current);
+                if changed {
+                    emit_gamepad_status(&app, &state);
+                }
                 last_device_refresh = Instant::now();
             }
 
-            loop {
-                let trigger_generation = emergency_epoch.load(Ordering::SeqCst);
-                let Some(event) = gilrs.next_event() else {
-                    break;
-                };
+            while let Some(event) = gilrs.next_event() {
                 if let EventType::ButtonPressed(button, _) = event.event {
+                    let Some((trigger_generation, trigger_revision)) = trigger_event_snapshot(
+                        &emergency_stop_pending,
+                        &emergency_epoch,
+                        &dispatch,
+                    ) else {
+                        continue;
+                    };
                     let button_name = format!("{button:?}");
-                    let device_id = format!("{:?}", event.id);
-                    let device_name = gilrs.gamepad(event.id).name().to_string();
-                    let bindings = bindings.read().clone();
+                    let current = state.read();
+                    let device_id =
+                        gamepad_device_selector(&current.session_id, &format!("{:?}", event.id));
+                    let bindings = current.bindings.clone();
+                    drop(current);
 
                     for binding in bindings {
-                        let device_matches = binding.device.as_ref().is_none_or(|expected| {
-                            expected == &device_id || expected == &device_name
-                        });
+                        if binding.validation_error.is_some() {
+                            continue;
+                        }
+                        let device_matches =
+                            gamepad_device_matches(binding.device.as_deref(), &device_id);
                         if device_matches && binding.button.eq_ignore_ascii_case(&button_name) {
                             let _ = app.emit(
                                 "trigger:fired",
@@ -274,6 +605,7 @@ fn spawn_gamepad_thread(
                                     macro_id: binding.macro_id,
                                     source: format!("gamepad:{button_name}"),
                                     generation: trigger_generation,
+                                    trigger_revision,
                                 },
                             );
                         }
@@ -286,6 +618,87 @@ fn spawn_gamepad_thread(
     });
 }
 
+fn emit_gamepad_status(app: &AppHandle, state: &RwLock<GamepadRuntimeState>) {
+    let _ = app.emit("gamepad:status", gamepad_status_snapshot(&state.read()));
+}
+
+fn gamepad_bindings(macros: &[MacroProfile]) -> Vec<GamepadBinding> {
+    macros
+        .iter()
+        .filter_map(|macro_profile| {
+            let TriggerSpec::GamepadButton { device, button } = &macro_profile.trigger else {
+                return None;
+            };
+            Some(GamepadBinding {
+                macro_id: macro_profile.id.clone(),
+                device: device.clone(),
+                button: canonical_gamepad_button(button)
+                    .unwrap_or_else(|| button.trim())
+                    .to_string(),
+                validation_error: validate_trigger(&macro_profile.trigger).err(),
+            })
+        })
+        .collect()
+}
+
+fn gamepad_device_matches(expected: Option<&str>, actual_id: &str) -> bool {
+    expected.is_none_or(|expected| expected == actual_id)
+}
+
+fn gamepad_device_selector(session_id: &str, gilrs_id: &str) -> String {
+    format!("session:{session_id}:gilrs:{gilrs_id}")
+}
+
+fn gamepad_status_snapshot(state: &GamepadRuntimeState) -> GamepadStatus {
+    let registrations = state
+        .bindings
+        .iter()
+        .map(|binding| {
+            let (registered, error) = if let Some(error) = &binding.validation_error {
+                (false, Some(error.clone()))
+            } else {
+                match state.availability {
+                    GamepadAvailability::Initializing => {
+                        (false, Some("gamepad support is initializing".into()))
+                    }
+                    GamepadAvailability::Available => match binding.device.as_deref() {
+                        None => (true, None),
+                        Some(expected)
+                            if state.devices.iter().any(|device| device.id == expected) =>
+                        {
+                            (true, None)
+                        }
+                        Some(_) => (
+                            false,
+                            Some(
+                                "selected gamepad is not connected or belongs to an earlier app session; reselect the device"
+                                    .into(),
+                            ),
+                        ),
+                    },
+                    GamepadAvailability::Unavailable => (false, state.error.clone()),
+                }
+            };
+            GamepadRegistrationStatus {
+                macro_id: binding.macro_id.clone(),
+                device: binding.device.clone(),
+                button: binding.button.clone(),
+                registered,
+                error,
+            }
+        })
+        .collect();
+
+    GamepadStatus {
+        revision: state.revision,
+        availability: state.availability,
+        error: state.error.clone(),
+        restart_required: state.availability == GamepadAvailability::Unavailable,
+        devices: state.devices.clone(),
+        registrations,
+    }
+}
+
 #[cfg(windows)]
 #[derive(Clone)]
 struct HotkeyRuntime {
@@ -295,11 +708,16 @@ struct HotkeyRuntime {
     emergency_generation: Arc<AtomicU64>,
 }
 
+#[derive(Debug, Default)]
+struct HotkeyRefreshOutcome {
+    registration_errors: Vec<String>,
+}
+
 #[cfg(windows)]
 enum HotkeyCommand {
     Refresh {
         bindings: Vec<HotkeyBinding>,
-        reply_tx: mpsc::Sender<Result<(), String>>,
+        reply_tx: mpsc::Sender<Result<HotkeyRefreshOutcome, String>>,
         state: Arc<AtomicU8>,
     },
 }
@@ -311,12 +729,12 @@ const REFRESH_PROCESSING: u8 = 1;
 #[cfg(windows)]
 const REFRESH_CANCELLED: u8 = 2;
 
-#[cfg(windows)]
 #[derive(Clone)]
 struct EmergencyStopSignal {
     tx: mpsc::Sender<u64>,
     signal_epoch: Arc<AtomicU64>,
     generation: Arc<AtomicU64>,
+    pending: Arc<AtomicBool>,
     commit_gate: Arc<Mutex<()>>,
     playback: PlaybackRuntime,
 }
@@ -325,11 +743,8 @@ struct EmergencyStopSignal {
 impl HotkeyRuntime {
     fn new(
         app: AppHandle,
-        emergency_stop_tx: mpsc::Sender<u64>,
-        emergency_signal_epoch: Arc<AtomicU64>,
-        emergency_generation: Arc<AtomicU64>,
-        emergency_commit_gate: Arc<Mutex<()>>,
-        playback: PlaybackRuntime,
+        emergency_stop: EmergencyStopSignal,
+        trigger_dispatch: TriggerDispatch,
     ) -> Self {
         let (tx, rx) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::channel();
@@ -340,14 +755,7 @@ impl HotkeyRuntime {
             error: Some("emergency stop hotkey has not been registered yet".into()),
         }));
         let registration_statuses = Arc::new(RwLock::new(Vec::new()));
-        let thread_emergency_generation = emergency_generation.clone();
-        let emergency_stop = EmergencyStopSignal {
-            tx: emergency_stop_tx,
-            signal_epoch: emergency_signal_epoch,
-            generation: thread_emergency_generation,
-            commit_gate: emergency_commit_gate,
-            playback,
-        };
+        let emergency_generation = emergency_stop.generation.clone();
         thread::spawn({
             let status = emergency_stop_status.clone();
             let registration_statuses = registration_statuses.clone();
@@ -359,6 +767,7 @@ impl HotkeyRuntime {
                     status,
                     registration_statuses,
                     ready_tx,
+                    trigger_dispatch,
                 )
             }
         });
@@ -380,7 +789,7 @@ impl HotkeyRuntime {
         }
     }
 
-    fn refresh(&self, bindings: Vec<HotkeyBinding>) -> Result<(), String> {
+    fn refresh(&self, bindings: Vec<HotkeyBinding>) -> Result<HotkeyRefreshOutcome, String> {
         let (reply_tx, reply_rx) = mpsc::channel();
         let state = Arc::new(AtomicU8::new(REFRESH_PENDING));
         self.tx
@@ -426,17 +835,14 @@ struct HotkeyRuntime;
 impl HotkeyRuntime {
     fn new(
         _app: AppHandle,
-        _emergency_stop_tx: mpsc::Sender<u64>,
-        _emergency_signal_epoch: Arc<AtomicU64>,
-        _emergency_generation: Arc<AtomicU64>,
-        _emergency_commit_gate: Arc<Mutex<()>>,
-        _playback: PlaybackRuntime,
+        _emergency_stop: EmergencyStopSignal,
+        _trigger_dispatch: TriggerDispatch,
     ) -> Self {
         Self
     }
 
-    fn refresh(&self, _bindings: Vec<HotkeyBinding>) -> Result<(), String> {
-        Ok(())
+    fn refresh(&self, _bindings: Vec<HotkeyBinding>) -> Result<HotkeyRefreshOutcome, String> {
+        Ok(HotkeyRefreshOutcome::default())
     }
 
     fn emergency_stop_hotkey_status(&self) -> EmergencyStopHotkeyStatus {
@@ -461,6 +867,7 @@ fn hotkey_thread(
     emergency_stop_status: Arc<RwLock<EmergencyStopHotkeyStatus>>,
     registration_statuses: Arc<RwLock<Vec<HotkeyRegistrationStatus>>>,
     ready_tx: mpsc::Sender<()>,
+    trigger_dispatch: TriggerDispatch,
 ) {
     use std::{mem::zeroed, ptr::null_mut};
     use windows_sys::Win32::UI::{
@@ -527,6 +934,7 @@ fn hotkey_thread(
             emergency_stop_registered,
             &emergency_stop,
             EMERGENCY_STOP_ID,
+            &trigger_dispatch,
         );
 
         if let Ok(command) = rx.try_recv() {
@@ -568,15 +976,9 @@ fn hotkey_thread(
                                 .map(|error| format!("{} ({error})", status.combo))
                         })
                         .collect::<Vec<_>>();
-                    let result = if errors.is_empty() {
-                        Ok(())
-                    } else {
-                        Err(format!(
-                            "some hotkeys could not be registered: {}",
-                            errors.join(", ")
-                        ))
-                    };
-                    let _ = reply_tx.send(result);
+                    let _ = reply_tx.send(Ok(HotkeyRefreshOutcome {
+                        registration_errors: errors,
+                    }));
                 }
             }
         }
@@ -654,6 +1056,7 @@ fn process_hotkey_messages(
     emergency_stop_registered: bool,
     emergency_stop: &EmergencyStopSignal,
     emergency_stop_id: i32,
+    trigger_dispatch: &TriggerDispatch,
 ) {
     use std::{mem::zeroed, ptr::null_mut};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -667,13 +1070,21 @@ fn process_hotkey_messages(
                 let id = msg.wParam as i32;
                 if id == emergency_stop_id && emergency_stop_registered {
                     let _ = signal_emergency_stop(emergency_stop);
-                } else if let Some(binding) = registered.get(&id) {
+                } else if let (Some(binding), Some((generation, trigger_revision))) = (
+                    registered.get(&id),
+                    trigger_event_snapshot(
+                        &emergency_stop.pending,
+                        &emergency_stop.signal_epoch,
+                        trigger_dispatch,
+                    ),
+                ) {
                     let _ = app.emit(
                         "trigger:fired",
                         TriggerFired {
                             macro_id: binding.macro_id.clone(),
                             source: format!("hotkey:{}", binding.combo),
-                            generation: emergency_stop.signal_epoch.load(Ordering::SeqCst),
+                            generation,
+                            trigger_revision,
                         },
                     );
                 }
@@ -685,18 +1096,44 @@ fn process_hotkey_messages(
     }
 }
 
+fn trigger_event_snapshot(
+    emergency_stop_pending: &AtomicBool,
+    emergency_epoch: &AtomicU64,
+    trigger_dispatch: &TriggerDispatch,
+) -> Option<(u64, u64)> {
+    let generation = trigger_event_generation(emergency_stop_pending, emergency_epoch)?;
+    let trigger_revision = trigger_dispatch.event_revision()?;
+    (!emergency_stop_pending.load(Ordering::SeqCst)).then_some((generation, trigger_revision))
+}
+
+fn trigger_event_generation(
+    emergency_stop_pending: &AtomicBool,
+    emergency_epoch: &AtomicU64,
+) -> Option<u64> {
+    if emergency_stop_pending.load(Ordering::SeqCst) {
+        return None;
+    }
+    let generation = emergency_epoch.load(Ordering::SeqCst);
+    (!emergency_stop_pending.load(Ordering::SeqCst)).then_some(generation)
+}
+
 #[cfg(windows)]
 fn signal_emergency_stop(emergency_stop: &EmergencyStopSignal) -> Result<(), String> {
+    if emergency_stop.pending.swap(true, Ordering::SeqCst) {
+        emergency_stop.playback.request_cancel();
+        return Ok(());
+    }
     let generation = emergency_stop.signal_epoch.fetch_add(1, Ordering::SeqCst) + 1;
     emergency_stop.playback.request_cancel();
     let _gate = emergency_stop.commit_gate.lock();
     emergency_stop
         .generation
         .store(generation, Ordering::SeqCst);
-    emergency_stop
-        .tx
-        .send(generation)
-        .map_err(|error| format!("failed to queue emergency stop: {error}"))
+    if let Err(error) = emergency_stop.tx.send(generation) {
+        emergency_stop.pending.store(false, Ordering::SeqCst);
+        return Err(format!("failed to queue emergency stop: {error}"));
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -853,10 +1290,185 @@ mod tests {
     #[test]
     fn accepts_supported_gamepad_binding() {
         assert!(validate_trigger(&TriggerSpec::GamepadButton {
-            device: Some("GamepadId(0)".into()),
+            device: Some("session:test-session:gilrs:GamepadId(0)".into()),
             button: "South".into(),
         })
         .is_ok());
+    }
+
+    #[test]
+    fn canonicalizes_supported_gamepad_button_whitespace_and_case() {
+        let mut profile = MacroProfile::empty("Canonical gamepad");
+        profile.trigger = TriggerSpec::GamepadButton {
+            device: None,
+            button: " south ".into(),
+        };
+
+        assert!(validate_trigger(&profile.trigger).is_ok());
+        let bindings = gamepad_bindings(&[profile]);
+        assert_eq!(bindings[0].button, "South");
+        assert!(bindings[0].validation_error.is_none());
+    }
+
+    #[test]
+    fn invalid_legacy_gamepad_binding_does_not_disable_valid_binding() {
+        let state = GamepadRuntimeState {
+            revision: 7,
+            session_id: "test-session".into(),
+            availability: GamepadAvailability::Available,
+            error: None,
+            devices: Vec::new(),
+            bindings: vec![
+                GamepadBinding {
+                    macro_id: "valid".into(),
+                    device: None,
+                    button: "South".into(),
+                    validation_error: None,
+                },
+                GamepadBinding {
+                    macro_id: "legacy-invalid".into(),
+                    device: None,
+                    button: "LaunchMissiles".into(),
+                    validation_error: Some("unsupported gamepad button 'LaunchMissiles'".into()),
+                },
+            ],
+        };
+
+        let status = gamepad_status_snapshot(&state);
+
+        assert_eq!(status.revision, 7);
+        assert!(status.registrations[0].registered);
+        assert!(!status.registrations[1].registered);
+        assert!(status.registrations[1]
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("unsupported gamepad button"));
+    }
+
+    #[test]
+    fn gamepad_initialization_failure_is_retained_for_startup_queries() {
+        let status = gamepad_status_snapshot(&GamepadRuntimeState {
+            revision: 3,
+            session_id: "test-session".into(),
+            availability: GamepadAvailability::Unavailable,
+            error: Some("gamepad support unavailable: driver failed".into()),
+            devices: Vec::new(),
+            bindings: vec![GamepadBinding {
+                macro_id: "bound".into(),
+                device: None,
+                button: "South".into(),
+                validation_error: None,
+            }],
+        });
+
+        assert_eq!(status.availability, GamepadAvailability::Unavailable);
+        assert!(status.restart_required);
+        assert!(!status.registrations[0].registered);
+        assert_eq!(status.registrations[0].error, status.error);
+    }
+
+    #[test]
+    fn stored_gamepad_bindings_use_validation_and_device_ids_only() {
+        let mut valid = MacroProfile::empty("Valid");
+        valid.trigger = TriggerSpec::GamepadButton {
+            device: Some("session:test-session:gilrs:GamepadId(0)".into()),
+            button: "South".into(),
+        };
+        let mut invalid = MacroProfile::empty("Invalid");
+        invalid.trigger = TriggerSpec::GamepadButton {
+            device: None,
+            button: "LaunchMissiles".into(),
+        };
+        let bindings = gamepad_bindings(&[valid, invalid]);
+
+        assert_eq!(bindings.len(), 2);
+        assert!(bindings[0].validation_error.is_none());
+        assert!(bindings[1]
+            .validation_error
+            .as_deref()
+            .unwrap()
+            .contains("unsupported gamepad button"));
+        assert!(gamepad_device_matches(
+            Some("session:test-session:gilrs:GamepadId(0)"),
+            "session:test-session:gilrs:GamepadId(0)"
+        ));
+        assert!(!gamepad_device_matches(
+            Some("Xbox Wireless Controller"),
+            "session:test-session:gilrs:GamepadId(0)"
+        ));
+    }
+
+    #[test]
+    fn legacy_name_selector_is_inactive_and_visible_as_unavailable() {
+        let status = gamepad_status_snapshot(&GamepadRuntimeState {
+            revision: 1,
+            session_id: "current-session".into(),
+            availability: GamepadAvailability::Available,
+            error: None,
+            devices: vec![GamepadInfo {
+                id: "session:current-session:gilrs:GamepadId(0)".into(),
+                name: "Xbox Wireless Controller".into(),
+                power: None,
+            }],
+            bindings: vec![GamepadBinding {
+                macro_id: "legacy-name".into(),
+                device: Some("Xbox Wireless Controller".into()),
+                button: "South".into(),
+                validation_error: None,
+            }],
+        });
+
+        assert!(!status.registrations[0].registered);
+        assert!(status.registrations[0]
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("earlier app session"));
+    }
+
+    #[test]
+    fn prior_process_gamepad_selector_is_inactive_after_restart() {
+        let current = gamepad_device_selector("current-session", "GamepadId(0)");
+        let previous = gamepad_device_selector("previous-session", "GamepadId(0)");
+
+        assert_ne!(current, previous);
+        assert!(!gamepad_device_matches(Some(&previous), &current));
+        assert!(gamepad_device_matches(Some(&current), &current));
+    }
+
+    #[test]
+    fn trigger_dispatch_rejects_stale_and_failed_revisions() {
+        let mut state = TriggerDispatchState::new();
+        state.begin_refresh();
+        state.complete_refresh(true);
+        let active_revision = state.event_revision().unwrap();
+        assert!(state.validate_event(active_revision).is_ok());
+
+        state.begin_refresh();
+        state.complete_refresh(true);
+        assert!(state
+            .validate_event(active_revision)
+            .unwrap_err()
+            .contains("configuration changed"));
+
+        state.fail("persisted trigger restoration failed".into());
+        assert!(state.event_revision().is_none());
+        assert!(state
+            .validate_event(state.revision)
+            .unwrap_err()
+            .contains("persisted trigger restoration failed"));
+    }
+
+    #[test]
+    fn successful_preflight_stays_suspended_until_activation() {
+        let mut state = TriggerDispatchState::new();
+        state.begin_refresh();
+        state.complete_refresh(false);
+        assert!(state.event_revision().is_none());
+
+        state.activate().unwrap();
+        assert_eq!(state.event_revision(), Some(state.revision));
     }
 
     #[test]
@@ -892,6 +1504,62 @@ mod tests {
         assert!(statuses[0].registered);
         assert!(!statuses[1].registered);
         assert_eq!(statuses[1].error.as_deref(), Some("already registered"));
+    }
+
+    #[test]
+    fn unchanged_unavailable_hotkeys_do_not_block_incremental_recovery() {
+        let baseline = vec![
+            HotkeyRegistrationStatus {
+                macro_id: "macro-a".into(),
+                combo: "Ctrl+Alt+A".into(),
+                registered: false,
+                error: Some("already registered".into()),
+            },
+            HotkeyRegistrationStatus {
+                macro_id: "macro-b".into(),
+                combo: "Ctrl+Alt+B".into(),
+                registered: false,
+                error: Some("already registered".into()),
+            },
+        ];
+        let unavailable_before = unavailable_hotkey_bindings(&baseline);
+        let after_clearing_a = vec![HotkeyRegistrationStatus {
+            macro_id: "macro-b".into(),
+            combo: " ctrl+alt+b ".into(),
+            registered: false,
+            error: Some("already registered".into()),
+        }];
+
+        assert!(newly_unavailable_hotkeys(&unavailable_before, &after_clearing_a).is_empty());
+    }
+
+    #[test]
+    fn new_or_changed_unavailable_hotkey_still_blocks_candidate() {
+        let baseline = vec![HotkeyRegistrationStatus {
+            macro_id: "macro-a".into(),
+            combo: "Ctrl+Alt+A".into(),
+            registered: false,
+            error: Some("already registered".into()),
+        }];
+        let unavailable_before = unavailable_hotkey_bindings(&baseline);
+        let candidate = vec![
+            HotkeyRegistrationStatus {
+                macro_id: "macro-a".into(),
+                combo: "Ctrl+Alt+C".into(),
+                registered: false,
+                error: Some("already registered".into()),
+            },
+            HotkeyRegistrationStatus {
+                macro_id: "manual-unrelated".into(),
+                combo: "Ctrl+Alt+M".into(),
+                registered: true,
+                error: None,
+            },
+        ];
+
+        let errors = newly_unavailable_hotkeys(&unavailable_before, &candidate);
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains("Ctrl+Alt+C"));
     }
 
     #[test]
@@ -968,6 +1636,7 @@ mod tests {
             tx,
             signal_epoch: Arc::new(epoch),
             generation: Arc::new(generation),
+            pending: Arc::new(AtomicBool::new(false)),
             commit_gate: Arc::new(commit_gate),
             playback,
         };
@@ -976,7 +1645,22 @@ mod tests {
 
         assert_eq!(emergency_stop.signal_epoch.load(Ordering::SeqCst), 8);
         assert_eq!(emergency_stop.generation.load(Ordering::SeqCst), 8);
+        assert!(emergency_stop.pending.load(Ordering::SeqCst));
         assert_eq!(rx.try_recv().expect("emergency stop should be queued"), 8);
+        assert_eq!(
+            trigger_event_generation(&emergency_stop.pending, &emergency_stop.signal_epoch),
+            None
+        );
+
+        signal_emergency_stop(&emergency_stop).unwrap();
+        assert_eq!(emergency_stop.signal_epoch.load(Ordering::SeqCst), 8);
+        assert!(rx.try_recv().is_err());
+
+        emergency_stop.pending.store(false, Ordering::SeqCst);
+        assert_eq!(
+            trigger_event_generation(&emergency_stop.pending, &emergency_stop.signal_epoch),
+            Some(8)
+        );
     }
 
     #[test]
@@ -988,6 +1672,7 @@ mod tests {
             tx,
             signal_epoch: Arc::new(AtomicU64::new(2)),
             generation: Arc::new(AtomicU64::new(2)),
+            pending: Arc::new(AtomicBool::new(false)),
             commit_gate: commit_gate.clone(),
             playback: PlaybackRuntime::new(),
         };
@@ -999,6 +1684,7 @@ mod tests {
             thread::yield_now();
         }
         assert_eq!(emergency_stop.signal_epoch.load(Ordering::SeqCst), 3);
+        assert!(emergency_stop.pending.load(Ordering::SeqCst));
         assert_eq!(emergency_stop.generation.load(Ordering::SeqCst), 2);
         assert!(rx.try_recv().is_err());
 

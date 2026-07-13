@@ -58,28 +58,41 @@ pub mod native_test {
 }
 
 use model::{
-    EmergencyStopHotkeyStatus, EmergencyStopStatus, GamepadInfo, HotkeyRegistrationStatus,
-    InputStep, MacroProfile, PlaybackState, PlaybackStatus, RecordingStatus, TargetWindow,
-    TriggerSpec,
+    EmergencyStopHotkeyStatus, EmergencyStopStatus, GamepadInfo, GamepadStatus,
+    HotkeyRegistrationStatus, InputStep, MacroProfile, PlaybackState, PlaybackStatus,
+    RecordingStatus, TargetWindow, TriggerHealthStatus, TriggerSpec,
 };
 use parking_lot::Mutex;
 use platform::Recorder;
 use playback::PlaybackRuntime;
 use storage::MacroStore;
 use tauri::{AppHandle, Emitter, Manager, State};
-use triggers::{TriggerRuntime, DEFAULT_EMERGENCY_STOP_HOTKEY};
+use triggers::{TriggerRecoveryBaseline, TriggerRuntime, DEFAULT_EMERGENCY_STOP_HOTKEY};
 
 pub struct AppState {
     store: MacroStore,
     recorder: Recorder,
     playback: PlaybackRuntime,
     triggers: TriggerRuntime,
+    recording_profile: Arc<Mutex<Option<MacroProfile>>>,
+    recording_trigger_baseline: Arc<Mutex<Option<TriggerRecoveryBaseline>>>,
     macro_transaction_gate: Arc<Mutex<()>>,
     record_play_gate: Arc<Mutex<()>>,
     emergency_signal_epoch: Arc<AtomicU64>,
     emergency_generation: Arc<AtomicU64>,
+    emergency_stop_pending: Arc<AtomicBool>,
     emergency_commit_gate: Arc<Mutex<()>>,
     shutting_down: AtomicBool,
+}
+
+#[derive(Clone)]
+struct RecordingRuntime {
+    recorder: Recorder,
+    store: MacroStore,
+    triggers: TriggerRuntime,
+    profile: Arc<Mutex<Option<MacroProfile>>>,
+    trigger_baseline: Arc<Mutex<Option<TriggerRecoveryBaseline>>>,
+    transaction_gate: Arc<Mutex<()>>,
 }
 
 impl AppState {
@@ -90,13 +103,34 @@ impl AppState {
         let record_play_gate = Arc::new(Mutex::new(()));
         let emergency_signal_epoch = Arc::new(AtomicU64::new(0));
         let emergency_generation = Arc::new(AtomicU64::new(0));
+        let emergency_stop_pending = Arc::new(AtomicBool::new(false));
         let emergency_commit_gate = Arc::new(Mutex::new(()));
+        let recording_profile = Arc::new(Mutex::new(None));
+        let recording_trigger_baseline = Arc::new(Mutex::new(None));
         let (emergency_stop_tx, emergency_stop_rx) = mpsc::channel();
+        let triggers = TriggerRuntime::new(
+            app.clone(),
+            emergency_stop_tx,
+            emergency_signal_epoch.clone(),
+            emergency_generation.clone(),
+            emergency_stop_pending.clone(),
+            emergency_commit_gate.clone(),
+            playback.clone(),
+        );
+        let recording_runtime = RecordingRuntime {
+            recorder: recorder.clone(),
+            store: store.clone(),
+            triggers: triggers.clone(),
+            profile: recording_profile.clone(),
+            trigger_baseline: recording_trigger_baseline.clone(),
+            transaction_gate: macro_transaction_gate.clone(),
+        };
         spawn_emergency_stop_thread(
             app.clone(),
-            recorder.clone(),
             playback.clone(),
+            recording_runtime,
             record_play_gate.clone(),
+            emergency_stop_pending.clone(),
             emergency_stop_rx,
         );
 
@@ -104,18 +138,14 @@ impl AppState {
             store,
             recorder,
             playback: playback.clone(),
-            triggers: TriggerRuntime::new(
-                app,
-                emergency_stop_tx,
-                emergency_signal_epoch.clone(),
-                emergency_generation.clone(),
-                emergency_commit_gate.clone(),
-                playback,
-            ),
+            triggers,
+            recording_profile,
+            recording_trigger_baseline,
             macro_transaction_gate,
             record_play_gate,
             emergency_signal_epoch,
             emergency_generation,
+            emergency_stop_pending,
             emergency_commit_gate,
             shutting_down: AtomicBool::new(false),
         }
@@ -128,7 +158,10 @@ impl AppState {
 
         let _gate = self.record_play_gate.lock();
         self.playback.cancel_and_wait();
-        self.recorder.discard_active().map(|_| ())
+        let result = self.recorder.discard_active().map(|_| ());
+        *self.recording_profile.lock() = None;
+        *self.recording_trigger_baseline.lock() = None;
+        result
     }
 }
 
@@ -152,6 +185,7 @@ fn delete_macro(state: State<'_, AppState>, id: String) -> Result<bool, String> 
         return Err("stop or discard the active recording before changing macros".into());
     }
     let previous_macros = state.store.list();
+    let trigger_baseline = state.triggers.recovery_baseline();
     let candidate_macros = previous_macros
         .iter()
         .filter(|profile| profile.id != id)
@@ -167,6 +201,7 @@ fn delete_macro(state: State<'_, AppState>, id: String) -> Result<bool, String> 
         Err(error) => Err(rollback_store_and_triggers(
             &state,
             previous_macros,
+            trigger_baseline,
             format!("failed to refresh triggers after deleting macro: {error}"),
         )),
     }
@@ -176,35 +211,73 @@ fn delete_macro(state: State<'_, AppState>, id: String) -> Result<bool, String> 
 fn start_recording(
     app: AppHandle,
     state: State<'_, AppState>,
-    macro_id: String,
+    macro_profile: MacroProfile,
     expected_emergency_generation: u64,
 ) -> Result<RecordingStatus, String> {
     let _gate = state.record_play_gate.lock();
+    let _transaction = state.macro_transaction_gate.lock();
     ensure_app_running(&state)?;
     ensure_emergency_command_current(expected_emergency_generation, &state)?;
     state.triggers.ensure_emergency_stop_available()?;
     if state.playback.status().state != PlaybackState::Idle {
         return Err("stop playback before recording".into());
     }
-    if state.store.get(&macro_id).is_none() {
-        return Err(format!("macro '{macro_id}' was not found"));
+    ensure_recording_inactive(
+        state.recorder.is_active(),
+        state.recording_profile.lock().is_some(),
+    )?;
+    if state.store.get(&macro_profile.id).is_none() {
+        return Err(format!("macro '{}' was not found", macro_profile.id));
+    }
+    validate_macro_profile(&state, &macro_profile)?;
+    let previous_macros = state.store.list();
+    let trigger_baseline = state.triggers.recovery_baseline();
+    let candidate_macros = macro_list_after_save(&previous_macros, macro_profile.clone());
+    if let Err(error) = state.triggers.preflight(&candidate_macros) {
+        return Err(restore_trigger_snapshot_after_recording_error(
+            &state,
+            &previous_macros,
+            &trigger_baseline,
+            format!("recording trigger preflight failed: {error}"),
+        ));
     }
 
-    state.recorder.start(app, macro_id)?;
+    let recording_session_id = match state.recorder.start(app, macro_profile.id.clone()) {
+        Ok(session_id) => session_id,
+        Err(error) => {
+            return Err(restore_trigger_snapshot_after_recording_error(
+                &state,
+                &previous_macros,
+                &trigger_baseline,
+                error,
+            ))
+        }
+    };
+    *state.recording_profile.lock() = Some(macro_profile.clone());
+    *state.recording_trigger_baseline.lock() = Some(trigger_baseline.clone());
     if let Err(error) = ensure_emergency_command_current(expected_emergency_generation, &state) {
         let _ = state.recorder.discard_active();
-        return Err(error);
+        *state.recording_profile.lock() = None;
+        *state.recording_trigger_baseline.lock() = None;
+        return Err(restore_trigger_snapshot_after_recording_error(
+            &state,
+            &previous_macros,
+            &trigger_baseline,
+            error,
+        ));
     }
     Ok(RecordingStatus {
         active: true,
-        macro_id: state.recorder.macro_id(),
+        macro_id: Some(macro_profile.id.clone()),
+        macro_profile: Some(macro_profile),
+        session_id: Some(recording_session_id),
+        steps: Vec::new(),
     })
 }
 
 #[tauri::command]
 fn finish_recording(
     state: State<'_, AppState>,
-    mut macro_profile: MacroProfile,
     expected_emergency_generation: u64,
 ) -> Result<MacroProfile, String> {
     let _gate = state.record_play_gate.lock();
@@ -212,8 +285,11 @@ fn finish_recording(
     let _transaction = state.macro_transaction_gate.lock();
     ensure_emergency_command_current(expected_emergency_generation, &state)?;
 
-    validate_macro_profile(&state, &macro_profile)?;
-    let previous_macros = state.store.list();
+    let mut macro_profile = state
+        .recording_profile
+        .lock()
+        .clone()
+        .ok_or_else(|| "recording profile is unavailable; discard the recording".to_string())?;
     macro_profile.steps = state.recorder.capture_for_finalization(&macro_profile.id)?;
 
     let emergency_commit = state.emergency_commit_gate.lock();
@@ -222,31 +298,66 @@ fn finish_recording(
         return Err(error);
     }
     let save_result = state.store.save(macro_profile);
+    let activation_result = match &save_result {
+        Ok(_) => state.triggers.activate_preflighted(),
+        Err(_) => Ok(()),
+    };
     drop(emergency_commit);
 
-    match save_result {
-        Ok(saved) => {
-            let saved = refresh_triggers_after_saved_macro(&state, saved, previous_macros)?;
+    match (save_result, activation_result) {
+        (Ok(saved), Ok(())) => {
             state.recorder.complete_finalization();
+            *state.recording_profile.lock() = None;
+            *state.recording_trigger_baseline.lock() = None;
             Ok(saved)
         }
-        Err(error) => Err(error.to_string()),
+        (Ok(_), Err(error)) => Err(format!(
+            "recording was saved, but macro triggers could not be activated: {error}"
+        )),
+        (Err(error), _) => Err(error.to_string()),
     }
 }
 
 #[tauri::command]
 fn stop_recording(state: State<'_, AppState>) -> Result<Vec<InputStep>, String> {
     let _gate = state.record_play_gate.lock();
-    state.recorder.stop()
+    let macro_id = state
+        .recording_profile
+        .lock()
+        .as_ref()
+        .map(|profile| profile.id.clone())
+        .ok_or_else(|| "recording is not active".to_string())?;
+    state.recorder.capture_for_finalization(&macro_id)
 }
 
 #[tauri::command]
 fn discard_recording(state: State<'_, AppState>) -> Result<RecordingStatus, String> {
     let _gate = state.record_play_gate.lock();
+    let _transaction = state.macro_transaction_gate.lock();
+    let trigger_baseline = state
+        .recording_trigger_baseline
+        .lock()
+        .clone()
+        .ok_or_else(|| "recording trigger baseline is unavailable".to_string())?;
     state.recorder.discard()?;
+    *state.recording_profile.lock() = None;
+    *state.recording_trigger_baseline.lock() = None;
+    if let Err(error) = state
+        .triggers
+        .restore_from_baseline(&state.store.list(), &trigger_baseline)
+    {
+        let message = format!(
+            "recording was discarded, but persisted triggers could not be restored: {error}"
+        );
+        state.triggers.mark_restoration_failure(message.clone());
+        return Err(message);
+    }
     Ok(RecordingStatus {
         active: false,
         macro_id: None,
+        macro_profile: None,
+        session_id: None,
+        steps: Vec::new(),
     })
 }
 
@@ -256,15 +367,17 @@ fn play_macro(
     state: State<'_, AppState>,
     id: String,
     expected_emergency_generation: u64,
+    expected_trigger_revision: Option<u64>,
 ) -> Result<PlaybackStatus, String> {
     let _gate = state.record_play_gate.lock();
     ensure_app_running(&state)?;
     let _transaction = state.macro_transaction_gate.lock();
     ensure_emergency_command_current(expected_emergency_generation, &state)?;
-    state.triggers.ensure_emergency_stop_available()?;
-    if state.recorder.is_active() {
-        return Err("stop or discard the active recording before playback".into());
+    if let Some(revision) = expected_trigger_revision {
+        state.triggers.ensure_trigger_event_current(revision)?;
     }
+    state.triggers.ensure_emergency_stop_available()?;
+    ensure_recording_allows_action(state.recorder.is_active(), "playback")?;
 
     let profile = state
         .store
@@ -322,6 +435,16 @@ fn list_gamepads(state: State<'_, AppState>) -> Result<Vec<GamepadInfo>, String>
 }
 
 #[tauri::command]
+fn gamepad_status(state: State<'_, AppState>) -> Result<GamepadStatus, String> {
+    Ok(state.triggers.gamepad_status())
+}
+
+#[tauri::command]
+fn trigger_health_status(state: State<'_, AppState>) -> Result<TriggerHealthStatus, String> {
+    Ok(state.triggers.health_status())
+}
+
+#[tauri::command]
 fn list_hotkey_statuses(
     state: State<'_, AppState>,
 ) -> Result<Vec<HotkeyRegistrationStatus>, String> {
@@ -335,9 +458,24 @@ fn playback_status(state: State<'_, AppState>) -> Result<PlaybackStatus, String>
 
 #[tauri::command]
 fn recording_status(state: State<'_, AppState>) -> Result<RecordingStatus, String> {
+    let _gate = state.record_play_gate.lock();
+    let macro_profile = state.recording_profile.lock().clone();
+    let active = state.recorder.is_active();
+    let steps = if active {
+        macro_profile
+            .as_ref()
+            .map(|profile| state.recorder.preview_steps_for(&profile.id))
+            .transpose()?
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     Ok(RecordingStatus {
-        active: state.recorder.is_active(),
-        macro_id: state.recorder.macro_id(),
+        active,
+        macro_id: macro_profile.as_ref().map(|profile| profile.id.clone()),
+        macro_profile,
+        session_id: state.recorder.active_session_id(),
+        steps,
     })
 }
 
@@ -358,16 +496,15 @@ fn save_macro_and_refresh_triggers_locked(
     state: &State<'_, AppState>,
     macro_profile: MacroProfile,
 ) -> Result<MacroProfile, String> {
-    if state.recorder.is_active() {
-        return Err("stop or discard the active recording before changing macros".into());
-    }
+    ensure_recording_allows_action(state.recorder.is_active(), "changing macros")?;
     validate_macro_profile(state, &macro_profile)?;
     let previous_macros = state.store.list();
+    let trigger_baseline = state.triggers.recovery_baseline();
     let saved = state
         .store
         .save(macro_profile)
         .map_err(|error| error.to_string())?;
-    refresh_triggers_after_saved_macro(state, saved, previous_macros)
+    refresh_triggers_after_saved_macro(state, saved, previous_macros, trigger_baseline)
 }
 
 fn validate_macro_profile(
@@ -387,6 +524,7 @@ fn refresh_triggers_after_saved_macro(
     state: &State<'_, AppState>,
     saved: MacroProfile,
     previous_macros: Vec<MacroProfile>,
+    trigger_baseline: TriggerRecoveryBaseline,
 ) -> Result<MacroProfile, String> {
     let candidate_macros = macro_list_after_save(&previous_macros, saved.clone());
     match state.triggers.refresh(&candidate_macros) {
@@ -394,6 +532,7 @@ fn refresh_triggers_after_saved_macro(
         Err(error) => Err(rollback_store_and_triggers(
             state,
             previous_macros,
+            trigger_baseline,
             format!("failed to refresh triggers after saving macro: {error}"),
         )),
     }
@@ -402,24 +541,39 @@ fn refresh_triggers_after_saved_macro(
 fn rollback_store_and_triggers(
     state: &State<'_, AppState>,
     previous_macros: Vec<MacroProfile>,
+    trigger_baseline: TriggerRecoveryBaseline,
     primary_error: String,
 ) -> String {
     match state.store.restore_snapshot(previous_macros.clone()) {
-        Ok(()) => match state.triggers.refresh(&previous_macros) {
+        Ok(()) => match state
+            .triggers
+            .restore_from_baseline(&previous_macros, &trigger_baseline)
+        {
             Ok(()) => primary_error,
-            Err(error) => format!(
-                "{primary_error}; trigger rollback failed: {error}. Restart Auto Macro Clicker before using macro triggers"
-            ),
+            Err(error) => {
+                let message = format!(
+                    "{primary_error}; trigger rollback failed: {error}. Refresh a macro trigger or restart Auto Macro Clicker before using macro triggers"
+                );
+                state.triggers.mark_restoration_failure(message.clone());
+                message
+            }
         },
         Err(store_error) => {
             let current_macros = state.store.list();
-            match state.triggers.refresh(&current_macros) {
+            match state
+                .triggers
+                .restore_from_baseline(&current_macros, &trigger_baseline)
+            {
                 Ok(()) => format!(
                     "{primary_error}; store rollback failed: {store_error}. The committed macro state was retained"
                 ),
-                Err(trigger_error) => format!(
-                    "{primary_error}; store rollback failed: {store_error}; trigger realignment failed: {trigger_error}. Restart Auto Macro Clicker before using macro triggers"
-                ),
+                Err(trigger_error) => {
+                    let message = format!(
+                        "{primary_error}; store rollback failed: {store_error}; trigger realignment failed: {trigger_error}. Refresh a macro trigger or restart Auto Macro Clicker before using macro triggers"
+                    );
+                    state.triggers.mark_restoration_failure(message.clone());
+                    message
+                }
             }
         }
     }
@@ -450,21 +604,47 @@ fn macro_list_after_save(
 
 fn spawn_emergency_stop_thread(
     app: AppHandle,
-    recorder: Recorder,
     playback: PlaybackRuntime,
+    recording: RecordingRuntime,
     record_play_gate: Arc<Mutex<()>>,
+    emergency_stop_pending: Arc<AtomicBool>,
     rx: mpsc::Receiver<u64>,
 ) {
     thread::spawn(move || {
         while let Ok(generation) = rx.recv() {
             let _gate = record_play_gate.lock();
+            let _transaction = recording.transaction_gate.lock();
             let playback_status = playback.stop(&app);
-            let recording_stopped = match recorder.discard_active() {
+            let recording_stopped = match recording.recorder.discard_active() {
                 Ok(recording_stopped) => recording_stopped,
                 Err(error) => {
                     let _ = app.emit("error", error);
                     false
                 }
+            };
+            let trigger_restoration_error = if recording_stopped {
+                *recording.profile.lock() = None;
+                let baseline = recording.trigger_baseline.lock().take();
+                let restoration = baseline
+                    .as_ref()
+                    .ok_or_else(|| "recording trigger baseline is unavailable".to_string())
+                    .and_then(|baseline| {
+                        recording
+                            .triggers
+                            .restore_from_baseline(&recording.store.list(), baseline)
+                    });
+                if let Err(error) = restoration {
+                    let message = format!(
+                        "recording was discarded by emergency stop, but persisted triggers could not be restored: {error}"
+                    );
+                    recording.triggers.mark_restoration_failure(message.clone());
+                    let _ = app.emit("error", message.clone());
+                    Some(message)
+                } else {
+                    None
+                }
+            } else {
+                None
             };
 
             let _ = app.emit(
@@ -473,11 +653,34 @@ fn spawn_emergency_stop_thread(
                     hotkey: DEFAULT_EMERGENCY_STOP_HOTKEY.to_string(),
                     generation,
                     recording_stopped,
+                    trigger_restoration_error,
                     playback: playback_status,
                 },
             );
+            emergency_stop_pending.store(false, Ordering::SeqCst);
         }
     });
+}
+
+fn restore_trigger_snapshot_after_recording_error(
+    state: &AppState,
+    previous_macros: &[MacroProfile],
+    trigger_baseline: &TriggerRecoveryBaseline,
+    primary_error: String,
+) -> String {
+    match state
+        .triggers
+        .restore_from_baseline(previous_macros, trigger_baseline)
+    {
+        Ok(()) => primary_error,
+        Err(restore_error) => {
+            let message = format!(
+                "{primary_error}; failed to restore persisted triggers: {restore_error}. Refresh a macro trigger or restart Auto Macro Clicker before using macro triggers"
+            );
+            state.triggers.mark_restoration_failure(message.clone());
+            message
+        }
+    }
 }
 
 fn ensure_emergency_command_current(
@@ -486,7 +689,12 @@ fn ensure_emergency_command_current(
 ) -> Result<(), String> {
     let signal_epoch = state.emergency_signal_epoch.load(Ordering::SeqCst);
     let committed_generation = state.emergency_generation.load(Ordering::SeqCst);
-    if emergency_command_is_current(expected_generation, signal_epoch, committed_generation) {
+    if emergency_command_is_current(
+        expected_generation,
+        signal_epoch,
+        committed_generation,
+        state.emergency_stop_pending.load(Ordering::SeqCst),
+    ) {
         Ok(())
     } else {
         Err("native input command was cancelled by emergency stop".into())
@@ -501,12 +709,33 @@ fn ensure_app_running(state: &AppState) -> Result<(), String> {
     }
 }
 
+fn ensure_recording_inactive(recorder_active: bool, profile_present: bool) -> Result<(), String> {
+    if recorder_active || profile_present {
+        Err("recording is already active".into())
+    } else {
+        Ok(())
+    }
+}
+
+fn ensure_recording_allows_action(recording_active: bool, action: &str) -> Result<(), String> {
+    if recording_active {
+        Err(format!(
+            "stop or discard the active recording before {action}"
+        ))
+    } else {
+        Ok(())
+    }
+}
+
 fn emergency_command_is_current(
     expected_generation: u64,
     signal_epoch: u64,
     committed_generation: u64,
+    emergency_stop_pending: bool,
 ) -> bool {
-    signal_epoch == expected_generation && committed_generation == expected_generation
+    !emergency_stop_pending
+        && signal_epoch == expected_generation
+        && committed_generation == expected_generation
 }
 
 pub fn run() {
@@ -524,7 +753,7 @@ pub fn run() {
             let data_dir = app.path().app_data_dir()?;
             let store = MacroStore::open(data_dir.join("macros.json"))?;
             let state = AppState::new(store, app.handle().clone());
-            if let Err(error) = state.triggers.refresh(&state.store.list()) {
+            if let Err(error) = state.triggers.restore(&state.store.list()) {
                 let _ = app.emit("error", error);
             }
             app.manage(state);
@@ -546,6 +775,8 @@ pub fn run() {
             bind_trigger,
             unbind_trigger,
             list_gamepads,
+            gamepad_status,
+            trigger_health_status,
             list_hotkey_statuses,
             playback_status,
             recording_status,
@@ -571,9 +802,34 @@ mod tests {
 
     #[test]
     fn emergency_epoch_rejects_commands_queued_before_or_during_stop() {
-        assert!(emergency_command_is_current(0, 0, 0));
-        assert!(!emergency_command_is_current(0, 1, 0));
-        assert!(!emergency_command_is_current(0, 1, 1));
-        assert!(emergency_command_is_current(1, 1, 1));
+        assert!(emergency_command_is_current(0, 0, 0, false));
+        assert!(!emergency_command_is_current(0, 1, 0, true));
+        assert!(!emergency_command_is_current(0, 1, 1, true));
+        assert!(!emergency_command_is_current(1, 1, 1, true));
+        assert!(emergency_command_is_current(1, 1, 1, false));
+    }
+
+    #[test]
+    fn duplicate_recording_start_is_rejected_before_preflight() {
+        assert_eq!(
+            ensure_recording_inactive(true, true).unwrap_err(),
+            "recording is already active"
+        );
+        assert!(ensure_recording_inactive(false, true).is_err());
+        assert!(ensure_recording_inactive(true, false).is_err());
+        assert!(ensure_recording_inactive(false, false).is_ok());
+    }
+
+    #[test]
+    fn active_recording_blocks_playback_and_macro_mutation() {
+        assert_eq!(
+            ensure_recording_allows_action(true, "playback").unwrap_err(),
+            "stop or discard the active recording before playback"
+        );
+        assert_eq!(
+            ensure_recording_allows_action(true, "changing macros").unwrap_err(),
+            "stop or discard the active recording before changing macros"
+        );
+        assert!(ensure_recording_allows_action(false, "playback").is_ok());
     }
 }

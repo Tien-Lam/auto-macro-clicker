@@ -1,7 +1,8 @@
 use auto_macro_clicker_lib::model::{
-    EmergencyStopHotkeyStatus, EmergencyStopStatus, HotkeyRegistrationStatus, InputStep,
-    MacroProfile, MouseButton, PlaybackConfig, PlaybackState, PlaybackStatus, TargetSpec,
-    TimingMode, TriggerFired, UNVERSIONED_LEGACY_SCHEMA_VERSION,
+    EmergencyStopHotkeyStatus, EmergencyStopStatus, GamepadAvailability, GamepadRegistrationStatus,
+    GamepadStatus, HotkeyRegistrationStatus, InputStep, MacroProfile, MouseButton, PlaybackConfig,
+    PlaybackState, PlaybackStatus, RecordingEvent, RecordingStatus, TargetSpec, TimingMode,
+    TriggerFired, TriggerHealthStatus, UNVERSIONED_LEGACY_SCHEMA_VERSION,
 };
 
 #[test]
@@ -264,6 +265,7 @@ fn emergency_stop_status_serializes_for_frontend_events() {
         hotkey: "Ctrl+Alt+Esc".into(),
         generation: 4,
         recording_stopped: true,
+        trigger_restoration_error: Some("persisted triggers could not be restored".into()),
         playback: PlaybackStatus {
             state: PlaybackState::Stopping,
             macro_id: Some("macro-1".into()),
@@ -273,6 +275,7 @@ fn emergency_stop_status_serializes_for_frontend_events() {
     let raw = serde_json::to_string(&status).expect("serialize emergency stop status");
 
     assert!(raw.contains("recordingStopped"));
+    assert!(raw.contains("triggerRestorationError"));
     assert!(raw.contains("Ctrl+Alt+Esc"));
     assert!(raw.contains("macro-1"));
 }
@@ -307,14 +310,96 @@ fn macro_hotkey_status_serializes_for_startup_health_query() {
 }
 
 #[test]
+fn gamepad_status_serializes_retained_health_and_binding_failures() {
+    let status = GamepadStatus {
+        revision: 4,
+        availability: GamepadAvailability::Unavailable,
+        error: Some("driver initialization failed".into()),
+        restart_required: true,
+        devices: Vec::new(),
+        registrations: vec![GamepadRegistrationStatus {
+            macro_id: "macro-1".into(),
+            device: None,
+            button: "South".into(),
+            registered: false,
+            error: Some("driver initialization failed".into()),
+        }],
+    };
+
+    let raw = serde_json::to_string(&status).expect("serialize gamepad status");
+    assert!(raw.contains("\"availability\":\"unavailable\""));
+    assert!(raw.contains("\"revision\":4"));
+    assert!(raw.contains("\"restartRequired\":true"));
+    assert!(raw.contains("\"macroId\":\"macro-1\""));
+}
+
+#[test]
+fn recording_status_serializes_the_backend_owned_draft() {
+    let mut draft = MacroProfile::empty("Unsaved recording draft");
+    draft.notes = "renderer reload must retain this".into();
+    let status = RecordingStatus {
+        active: true,
+        macro_id: Some(draft.id.clone()),
+        macro_profile: Some(draft),
+        session_id: Some("recording-session-1".into()),
+        steps: vec![InputStep::Wait {
+            id: "preview-wait".into(),
+            enabled: true,
+            delay_ms: 10,
+            duration_ms: 25,
+        }],
+    };
+
+    let raw = serde_json::to_string(&status).expect("serialize recording status");
+    assert!(raw.contains("\"active\":true"));
+    assert!(raw.contains("\"macroProfile\""));
+    assert!(raw.contains("renderer reload must retain this"));
+    assert!(raw.contains("\"sessionId\":\"recording-session-1\""));
+    assert!(raw.contains("\"steps\":[{\"type\":\"wait\""));
+}
+
+#[test]
+fn recording_preview_event_serializes_capture_session() {
+    let event = RecordingEvent {
+        session_id: "recording-session-1".into(),
+        step: InputStep::Wait {
+            id: "step-1".into(),
+            enabled: true,
+            delay_ms: 0,
+            duration_ms: 10,
+        },
+    };
+
+    let raw = serde_json::to_string(&event).expect("serialize recording event");
+    assert!(raw.contains("\"sessionId\":\"recording-session-1\""));
+    assert!(raw.contains("\"step\""));
+}
+
+#[test]
 fn trigger_event_serializes_creation_generation() {
     let fired = TriggerFired {
         macro_id: "macro-1".into(),
         source: "hotkey:Ctrl+Alt+P".into(),
         generation: 7,
+        trigger_revision: 12,
     };
 
     let raw = serde_json::to_string(&fired).expect("serialize trigger event");
     assert!(raw.contains("\"generation\":7"));
+    assert!(raw.contains("\"triggerRevision\":12"));
     assert!(raw.contains("\"macroId\":\"macro-1\""));
+}
+
+#[test]
+fn trigger_health_serializes_fail_closed_state() {
+    let status = TriggerHealthStatus {
+        revision: 13,
+        dispatch_enabled: false,
+        error: Some("persisted trigger restoration failed".into()),
+    };
+
+    let raw = serde_json::to_string(&status).expect("serialize trigger health");
+    assert!(raw.contains("\"revision\":13"));
+    assert!(raw.contains("\"dispatchEnabled\":false"));
+    assert!(raw.contains("persisted trigger restoration failed"));
 }

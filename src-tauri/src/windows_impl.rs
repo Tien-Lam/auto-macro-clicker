@@ -13,6 +13,7 @@ use std::{
 
 use parking_lot::Mutex;
 use tauri::{AppHandle, Emitter};
+use uuid::Uuid;
 use windows_sys::Win32::{
     Foundation::{CloseHandle, BOOL, FILETIME, HWND, LPARAM, LRESULT, POINT, TRUE, WPARAM},
     System::Threading::{
@@ -22,7 +23,7 @@ use windows_sys::Win32::{
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
-use crate::model::{new_step_id, InputStep, MouseButton, TargetSpec, TargetWindow};
+use crate::model::{new_step_id, InputStep, MouseButton, RecordingEvent, TargetSpec, TargetWindow};
 
 const XBUTTON1_VALUE: u32 = 0x0001;
 const XBUTTON2_VALUE: u32 = 0x0002;
@@ -69,6 +70,7 @@ impl RecordingDraft {
 #[derive(Clone)]
 struct RecordingCapture {
     macro_id: String,
+    session_id: String,
     steps: Vec<InputStep>,
 }
 
@@ -85,6 +87,7 @@ enum HookThreadStart {
 struct RecordingContext {
     app: AppHandle,
     macro_id: String,
+    session_id: String,
     input_filter: RecordingInputFilter,
     last_event: Instant,
     last_mouse: Option<(i32, i32)>,
@@ -111,15 +114,17 @@ impl Recorder {
         Self::default()
     }
 
-    pub fn start(&self, app: AppHandle, macro_id: String) -> Result<(), String> {
+    pub fn start(&self, app: AppHandle, macro_id: String) -> Result<String, String> {
         let mut active = self.handle.lock();
         if active.is_some() || self.pending_steps.is_pending() {
             return Err("recording is already active".into());
         }
 
+        let session_id = Uuid::new_v4().to_string();
         *recording_context().lock() = Some(RecordingContext {
             app,
             macro_id,
+            session_id: session_id.clone(),
             input_filter: RecordingInputFilter::default(),
             last_event: Instant::now(),
             last_mouse: None,
@@ -143,14 +148,7 @@ impl Recorder {
             thread_id,
             join: Some(join),
         });
-        Ok(())
-    }
-
-    pub fn stop(&self) -> Result<Vec<InputStep>, String> {
-        if let Some(capture) = self.pending_steps.take() {
-            return Ok(capture.steps);
-        }
-        self.stop_hook().map(|capture| capture.steps)
+        Ok(session_id)
     }
 
     pub fn capture_for_finalization(
@@ -189,6 +187,7 @@ impl Recorder {
             .take()
             .map(|context| RecordingCapture {
                 macro_id: context.macro_id,
+                session_id: context.session_id,
                 steps: context.steps,
             })
             .ok_or_else(|| "recording context was unavailable during stop".to_string())?;
@@ -221,16 +220,34 @@ impl Recorder {
         self.handle.lock().is_some() || self.pending_steps.is_pending()
     }
 
-    pub fn macro_id(&self) -> Option<String> {
+    pub fn active_session_id(&self) -> Option<String> {
         self.pending_steps
             .get()
-            .map(|capture| capture.macro_id)
+            .map(|capture| capture.session_id)
             .or_else(|| {
                 recording_context()
                     .lock()
                     .as_ref()
-                    .map(|context| context.macro_id.clone())
+                    .map(|context| context.session_id.clone())
             })
+    }
+
+    pub fn preview_steps_for(&self, expected_macro_id: &str) -> Result<Vec<InputStep>, String> {
+        if let Some(capture) = self.pending_steps.get() {
+            return capture.steps_for(expected_macro_id);
+        }
+
+        let context = recording_context().lock();
+        let context = context
+            .as_ref()
+            .ok_or_else(|| "recording is not active".to_string())?;
+        if context.macro_id != expected_macro_id {
+            return Err(format!(
+                "recording belongs to macro '{}', not '{}'",
+                context.macro_id, expected_macro_id
+            ));
+        }
+        Ok(context.steps.clone())
     }
 }
 
@@ -688,11 +705,17 @@ fn push_recorded_step(step: InputStep) {
 
         let step = step.with_delay(delay_ms);
         context.steps.push(step.clone());
-        Some((context.app.clone(), step))
+        Some((
+            context.app.clone(),
+            RecordingEvent {
+                session_id: context.session_id.clone(),
+                step,
+            },
+        ))
     };
 
-    if let Some((app, step)) = maybe_event {
-        let _ = app.emit("recording:event", step);
+    if let Some((app, event)) = maybe_event {
+        let _ = app.emit("recording:event", event);
     }
 }
 
@@ -1736,6 +1759,7 @@ mod tests {
         }];
         draft.replace(RecordingCapture {
             macro_id: "macro-1".into(),
+            session_id: "session-1".into(),
             steps: steps.clone(),
         });
         assert!(draft.is_pending());
@@ -1747,6 +1771,7 @@ mod tests {
 
         draft.replace(RecordingCapture {
             macro_id: "macro-1".into(),
+            session_id: "session-2".into(),
             steps: Vec::new(),
         });
         draft.clear();
@@ -1757,6 +1782,7 @@ mod tests {
     fn captured_recording_rejects_a_different_macro_destination() {
         let capture = RecordingCapture {
             macro_id: "macro-1".into(),
+            session_id: "session-1".into(),
             steps: Vec::new(),
         };
 
@@ -1766,6 +1792,27 @@ mod tests {
             .expect_err("recording destination must remain immutable");
         assert!(error.contains("macro-1"));
         assert!(error.contains("macro-2"));
+    }
+
+    #[test]
+    fn pending_recording_exposes_preview_steps_for_renderer_rehydration() {
+        let recorder = Recorder::new();
+        recorder.pending_steps.replace(RecordingCapture {
+            macro_id: "macro-a".into(),
+            session_id: "session-a".into(),
+            steps: vec![InputStep::Wait {
+                id: "wait-a".into(),
+                enabled: true,
+                delay_ms: 5,
+                duration_ms: 10,
+            }],
+        });
+
+        let steps = recorder.preview_steps_for("macro-a").unwrap();
+
+        assert_eq!(steps.len(), 1);
+        assert!(matches!(steps[0], InputStep::Wait { .. }));
+        assert!(recorder.preview_steps_for("macro-b").is_err());
     }
 
     #[test]

@@ -110,14 +110,7 @@ impl MacroStore {
     }
 
     fn persist_locked(&self, macros: &[MacroProfile]) -> Result<()> {
-        let mut values = macros
-            .iter()
-            .map(serde_json::to_value)
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .context("failed to serialize macros")?;
-        values.extend(self.unsupported_macros.read().iter().cloned());
-        let raw = serde_json::to_string_pretty(&values).context("failed to serialize macros")?;
-        atomic_write(&self.path, raw.as_bytes())
+        persist_values(&self.path, macros, &self.unsupported_macros.read())
     }
 }
 
@@ -128,12 +121,26 @@ fn parse_macro_file(raw: &str) -> Result<(Vec<MacroProfile>, Vec<Value>)> {
 
     for value in values {
         match classify_stored_schema(&value) {
-            StoredSchema::Load => macros.push(serde_json::from_value(value)?),
+            StoredSchema::Load => match serde_json::from_value(value.clone()) {
+                Ok(profile) => macros.push(profile),
+                Err(_) => unsupported.push(value),
+            },
             StoredSchema::PreserveUnsupported => unsupported.push(value),
         }
     }
 
     Ok((macros, unsupported))
+}
+
+fn persist_values(path: &Path, macros: &[MacroProfile], unsupported: &[Value]) -> Result<()> {
+    let mut values = macros
+        .iter()
+        .map(serde_json::to_value)
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .context("failed to serialize macros")?;
+    values.extend(unsupported.iter().cloned());
+    let raw = serde_json::to_string_pretty(&values).context("failed to serialize macros")?;
+    atomic_write(path, raw.as_bytes())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -337,6 +344,63 @@ mod tests {
         let raw = fs::read_to_string(&path).unwrap();
         assert!(raw.contains("Invalid schema macro"));
         assert!(raw.contains("New supported"));
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn preserves_oversized_legacy_scan_codes_without_loading_them() {
+        let path = std::env::temp_dir().join(format!(
+            "auto_macro_clicker_test_{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        fs::write(
+            &path,
+            include_str!("../tests/fixtures/schema-v1-u32-scan-code.json"),
+        )
+        .unwrap();
+
+        let store = MacroStore::open(&path).unwrap();
+        assert_eq!(store.list().len(), 1);
+        assert_eq!(store.list()[0].name, "Valid");
+        assert!(store.get("parent-u32-scan-code").is_none());
+
+        store.save(MacroProfile::empty("New supported")).unwrap();
+        let persisted: Vec<Value> =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let preserved = persisted
+            .iter()
+            .find(|value| value["id"] == "parent-u32-scan-code")
+            .unwrap();
+        assert_eq!(preserved["steps"][0]["scanCode"], u32::MAX);
+        assert_eq!(preserved["steps"][1]["scan_code"], u32::MAX);
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn preserves_one_malformed_current_profile_without_hiding_valid_profiles() {
+        let path = std::env::temp_dir().join(format!(
+            "auto_macro_clicker_test_{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let malformed = serde_json::json!({
+            "schemaVersion": CURRENT_MACRO_SCHEMA_VERSION,
+            "id": "malformed",
+            "name": "Malformed"
+        });
+        let valid = serde_json::to_value(MacroProfile::empty("Valid")).unwrap();
+        fs::write(
+            &path,
+            serde_json::to_string_pretty(&vec![malformed, valid]).unwrap(),
+        )
+        .unwrap();
+
+        let store = MacroStore::open(&path).unwrap();
+        assert_eq!(store.list().len(), 1);
+        assert_eq!(store.list()[0].name, "Valid");
+        store.save(MacroProfile::empty("Another valid")).unwrap();
+        assert!(fs::read_to_string(&path).unwrap().contains("Malformed"));
 
         let _ = fs::remove_file(path);
     }

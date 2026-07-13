@@ -1,16 +1,23 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen as tauriListen, type EventCallback, type UnlistenFn } from "@tauri-apps/api/event";
-import { createEmptyMacro } from "./macro-utils";
+import {
+  createEmptyMacro,
+  CURRENT_MACRO_SCHEMA_VERSION,
+  SUPPORTED_GAMEPAD_BUTTONS,
+} from "./macro-utils";
 import type {
   EmergencyStopHotkeyStatus,
   EmergencyStopStatus,
   GamepadInfo,
+  GamepadStatus,
   HotkeyRegistrationStatus,
   InputStep,
   MacroProfile,
   PlaybackStatus,
+  RecordingEvent,
   RecordingStatus,
   TargetWindow,
+  TriggerHealthStatus,
   TriggerSpec,
 } from "./types";
 
@@ -18,6 +25,7 @@ type CommandArgs = Record<string, unknown> | undefined;
 
 const isTauri = "__TAURI_INTERNALS__" in window;
 const emergencyStopHotkey = "Ctrl+Alt+Esc";
+const mockGamepadDeviceId = "session:mock-current:gilrs:GamepadId(0)";
 const defaultEmergencyStopHotkeyStatus = {
   hotkey: emergencyStopHotkey,
   generation: 0,
@@ -78,9 +86,66 @@ let mockMacros: MacroProfile[] = [
     ],
   },
 ];
+if (new URLSearchParams(window.location.search).has("mockInvalidStoredGamepad")) {
+  mockMacros[0].trigger = {
+    kind: "gamepadButton",
+    device: null,
+    button: "LaunchMissiles",
+  };
+}
+if (new URLSearchParams(window.location.search).has("mockLegacyNamedGamepad")) {
+  mockMacros[0].trigger = {
+    kind: "gamepadButton",
+    device: "Xbox Wireless Controller",
+    button: "South",
+  };
+}
+if (new URLSearchParams(window.location.search).has("mockPreviousSessionGamepad")) {
+  mockMacros[0].trigger = {
+    kind: "gamepadButton",
+    device: "session:mock-previous:gilrs:GamepadId(0)",
+    button: "South",
+  };
+}
+if (new URLSearchParams(window.location.search).has("mockHotkeyRegistrationFailure")) {
+  mockMacros[0].trigger = { kind: "hotkey", combo: "Ctrl+Alt+P" };
+}
+if (new URLSearchParams(window.location.search).has("mockHotkeyLimit")) {
+  for (let index = 0; index < 256; index += 1) {
+    mockMacros.push({
+      ...createEmptyMacro(`Bound hotkey ${index + 1}`),
+      trigger: { kind: "hotkey", combo: "Ctrl+Shift+A" },
+    });
+  }
+}
 let mockRecording = false;
 let mockRecordingMacroId: string | null = null;
+let mockRecordingProfile: MacroProfile | null = null;
+let mockRecordingSessionId: string | null = null;
+let mockRecordingPreview: InputStep[] = [];
+let mockGamepadRevision = 1;
+if (mockPersistRecordingAcrossReloadEnabled()) {
+  const persisted = window.sessionStorage.getItem("mockRecordingProfile");
+  if (persisted) {
+    mockRecordingProfile = JSON.parse(persisted) as MacroProfile;
+    mockRecordingMacroId = mockRecordingProfile.id;
+    mockRecordingSessionId =
+      window.sessionStorage.getItem("mockRecordingSessionId") ?? crypto.randomUUID();
+    mockRecordingPreview = JSON.parse(
+      window.sessionStorage.getItem("mockRecordingPreview") ?? "[]",
+    ) as InputStep[];
+    mockRecording = true;
+    mockMacros[0] = { ...mockMacros[0], id: mockRecordingProfile.id };
+  }
+}
 let mockEmergencyGeneration = 0;
+let mockEmergencyStopPending = false;
+let mockTriggerRevision = 1;
+let mockTriggerHealth: TriggerHealthStatus = {
+  revision: mockTriggerRevision,
+  dispatchEnabled: !mockRecording,
+  error: null,
+};
 let mockDelayedTriggerScheduled = false;
 let mockPlayback: PlaybackStatus = { state: "idle", macroId: null };
 let mockPlaybackRunId = 0;
@@ -141,6 +206,10 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       const recordingWasActive = mockRecording;
       mockRecording = false;
       mockRecordingMacroId = null;
+      mockRecordingProfile = null;
+      mockRecordingSessionId = null;
+      mockRecordingPreview = [];
+      persistMockRecordingProfile();
       emitMockEmergencyStop(
         emergencyStopDuringStartRecording ||
           emergencyStopDuringRecordingFinalization ||
@@ -155,13 +224,18 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
   switch (command) {
     case "list_macros":
       scheduleDelayedPreStopTrigger();
+      schedulePostSignalTriggerDuringEmergencyStop();
       return structuredClone(mockMacros) as T;
     case "save_macro": {
       if (mockRecording) {
         throw new Error("stop or discard the active recording before changing macros");
       }
       const macroProfile = args?.macroProfile as MacroProfile;
-      assertTriggerIsAllowed(macroProfile.trigger);
+      assertCandidateTriggersCanRegister(macroProfile);
+      if (mockStaleTriggerAfterSaveRollbackEnabled()) {
+        queueMockStaleTrigger("hotkey:Ctrl+Alt+P");
+        throw new Error("failed to refresh triggers after saving macro: mock registration failure");
+      }
       const next = { ...macroProfile, updatedAt: new Date().toISOString() };
       const index = mockMacros.findIndex((item) => item.id === next.id);
       if (index >= 0) {
@@ -169,6 +243,7 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       } else {
         mockMacros.unshift(next);
       }
+      emitMockTriggerStatuses();
       return structuredClone(next) as T;
     }
     case "delete_macro": {
@@ -178,20 +253,43 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       const id = args?.id as string;
       const before = mockMacros.length;
       mockMacros = mockMacros.filter((item) => item.id !== id);
-      return (mockMacros.length !== before) as T;
+      const removed = mockMacros.length !== before;
+      if (removed) emitMockTriggerStatuses();
+      return removed as T;
     }
     case "start_recording": {
       assertCurrentEmergencyGeneration(args);
       if (emergencyStopDuringStartRecording) {
         throw new Error("native input command was cancelled by emergency stop");
       }
-      const macroId = args?.macroId as string;
+      if (mockRecording || mockRecordingProfile) {
+        throw new Error("recording is already active");
+      }
+      const macroProfile = args?.macroProfile as MacroProfile;
+      assertCandidateTriggersCanRegister(macroProfile);
+      if (mockStaleTriggerAfterRecordingPreflightEnabled()) {
+        queueMockStaleTrigger("gamepad:South");
+        throw new Error("recording hooks failed after trigger preflight");
+      }
+      const macroId = macroProfile.id;
       if (!mockMacros.some((macro) => macro.id === macroId)) {
         throw new Error(`macro '${macroId}' was not found`);
       }
       mockRecording = true;
       mockRecordingMacroId = macroId;
-      return { active: true, macroId } as RecordingStatus as T;
+      mockRecordingProfile = structuredClone(macroProfile);
+      mockRecordingSessionId = crypto.randomUUID();
+      mockRecordingPreview = [];
+      persistMockRecordingProfile();
+      emitMockTriggerStatuses(false);
+      scheduleMockRecordingPreview(mockRecordingSessionId);
+      return {
+        active: true,
+        macroId,
+        macroProfile: structuredClone(mockRecordingProfile),
+        sessionId: mockRecordingSessionId,
+        steps: [],
+      } as RecordingStatus as T;
     }
     case "finish_recording": {
       assertCurrentEmergencyGeneration(args);
@@ -201,14 +299,10 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       if (mockRecordingFinalizationFailureEnabled()) {
         throw new Error("failed to persist finalized recording");
       }
-      const macroProfile = args?.macroProfile as MacroProfile;
-      if (macroProfile.id !== mockRecordingMacroId) {
-        throw new Error(
-          `recording belongs to macro '${mockRecordingMacroId}', not '${macroProfile.id}'`,
-        );
+      const macroProfile = mockRecordingProfile;
+      if (!mockRecording || !macroProfile || macroProfile.id !== mockRecordingMacroId) {
+        throw new Error("recording profile is unavailable; discard the recording");
       }
-      mockRecording = false;
-      mockRecordingMacroId = null;
       const next = {
         ...macroProfile,
         steps: mockRecordedSteps(),
@@ -220,25 +314,54 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       } else {
         mockMacros.unshift(next);
       }
+      mockRecording = false;
+      mockRecordingMacroId = null;
+      mockRecordingProfile = null;
+      mockRecordingSessionId = null;
+      mockRecordingPreview = [];
+      persistMockRecordingProfile();
+      emitMockTriggerStatuses();
       return structuredClone(next) as T;
     }
     case "stop_recording":
-      mockRecording = false;
-      mockRecordingMacroId = null;
       return mockRecordedSteps() as T;
     case "discard_recording":
       mockRecording = false;
       mockRecordingMacroId = null;
-      return { active: false, macroId: null } as RecordingStatus as T;
+      mockRecordingProfile = null;
+      mockRecordingSessionId = null;
+      mockRecordingPreview = [];
+      persistMockRecordingProfile();
+      emitMockTriggerStatuses();
+      return {
+        active: false,
+        macroId: null,
+        macroProfile: null,
+        sessionId: null,
+        steps: [],
+      } as RecordingStatus as T;
     case "recording_status":
       return {
         active: mockRecording || mockRecordingActiveHydrationEnabled(),
         macroId:
           mockRecordingMacroId ??
           (mockRecordingActiveHydrationEnabled() ? (mockMacros[0]?.id ?? null) : null),
+        macroProfile:
+          mockRecordingProfile ??
+          (mockRecordingActiveHydrationEnabled()
+              ? structuredClone(mockMacros[0] ?? null)
+              : null),
+        sessionId:
+          mockRecordingSessionId ??
+          (mockRecordingActiveHydrationEnabled() ? "mock-hydrated-recording" : null),
+        steps: structuredClone(mockRecordingPreview),
       } as RecordingStatus as T;
     case "play_macro": {
       assertCurrentEmergencyGeneration(args);
+      assertCurrentTriggerRevision(args);
+      if (mockRecording) {
+        throw new Error("stop or discard the active recording before playback");
+      }
       clearMockPlaybackIdleTimer();
       mockPlaybackRunId += 1;
       const runId = mockPlaybackRunId;
@@ -315,6 +438,8 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       return mockPlayback as T;
     case "emergency_stop_hotkey":
       return mockEmergencyStopHotkeyStatus() as T;
+    case "trigger_health_status":
+      return structuredClone(mockTriggerHealth) as T;
     case "list_targets":
     case "refresh_targets":
       return [
@@ -344,28 +469,55 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
         },
       ] as TargetWindow[] as T;
     case "bind_trigger": {
+      if (mockRecording) {
+        throw new Error("stop or discard the active recording before changing macros");
+      }
       const macroProfile = args?.macroProfile as MacroProfile;
-      assertTriggerIsAllowed(macroProfile.trigger);
+      assertCandidateTriggersCanRegister(macroProfile);
       const index = mockMacros.findIndex((item) => item.id === macroProfile.id);
       if (index < 0) throw new Error("macro not found");
       mockMacros[index] = structuredClone(macroProfile);
-      emitMock("trigger:status", mockHotkeyRegistrationStatuses());
+      emitMockTriggerStatuses();
       return structuredClone(mockMacros[index]) as T;
     }
     case "unbind_trigger": {
+      if (mockRecording) {
+        throw new Error("stop or discard the active recording before changing macros");
+      }
       const macroProfile = args?.macroProfile as MacroProfile;
       const index = mockMacros.findIndex((item) => item.id === macroProfile.id);
       if (index < 0) throw new Error("macro not found");
       mockMacros[index] = { ...structuredClone(macroProfile), trigger: { kind: "manual" } };
-      emitMock("trigger:status", mockHotkeyRegistrationStatuses());
+      emitMockTriggerStatuses();
       return structuredClone(mockMacros[index]) as T;
     }
     case "list_hotkey_statuses":
       return mockHotkeyRegistrationStatuses() as T;
     case "list_gamepads":
-      return [
-        { id: "GamepadId(0)", name: "Xbox Wireless Controller", power: "Wired" },
-      ] as GamepadInfo[] as T;
+      return mockGamepadStatus().devices as GamepadInfo[] as T;
+    case "gamepad_status":
+      if (mockStaleGamepadHydrationEnabled()) {
+        const stale = mockGamepadStatus();
+        mockGamepadRevision += 1;
+        emitMock("gamepad:status", {
+          revision: mockGamepadRevision,
+          availability: "unavailable",
+          error: "gamepad support unavailable: late initialization failure",
+          restartRequired: true,
+          devices: [],
+          registrations: [],
+        } satisfies GamepadStatus);
+        return stale as T;
+      }
+      {
+        const status = mockGamepadStatus();
+        if (mockReverseGamepadEventEnabled()) {
+          window.setTimeout(() => {
+            emitMock("gamepad:status", { ...status, revision: status.revision - 1 });
+          }, 20);
+        }
+        return status as T;
+      }
     default:
       throw new Error(`Unknown command: ${command}`);
   }
@@ -388,6 +540,14 @@ function emitMock<T>(event: string, payload: T) {
 
 function mockStalePlaybackHydrationEnabled(): boolean {
   return new URLSearchParams(window.location.search).has("mockStalePlaybackHydration");
+}
+
+function mockStaleGamepadHydrationEnabled(): boolean {
+  return new URLSearchParams(window.location.search).has("mockStaleGamepadHydration");
+}
+
+function mockReverseGamepadEventEnabled(): boolean {
+  return new URLSearchParams(window.location.search).has("mockReverseGamepadEvent");
 }
 
 function mockEmergencyStopDuringStartRecordingEnabled(): boolean {
@@ -420,8 +580,49 @@ function mockDelayedPreStopTriggerEnabled(): boolean {
   return new URLSearchParams(window.location.search).has("mockDelayedPreStopTrigger");
 }
 
+function mockStaleTriggerAfterRecordingPreflightEnabled(): boolean {
+  return new URLSearchParams(window.location.search).has(
+    "mockStaleTriggerAfterRecordingPreflight",
+  );
+}
+
+function mockStaleTriggerAfterSaveRollbackEnabled(): boolean {
+  return new URLSearchParams(window.location.search).has("mockStaleTriggerAfterSaveRollback");
+}
+
+function mockEmergencyTriggerRestoreFailureEnabled(): boolean {
+  return new URLSearchParams(window.location.search).has(
+    "mockEmergencyTriggerRestoreFailure",
+  );
+}
+
 function mockRecordingActiveHydrationEnabled(): boolean {
   return new URLSearchParams(window.location.search).has("mockRecordingActiveHydration");
+}
+
+function mockPersistRecordingAcrossReloadEnabled(): boolean {
+  return new URLSearchParams(window.location.search).has("mockPersistRecordingAcrossReload");
+}
+
+function persistMockRecordingProfile(): void {
+  if (!mockPersistRecordingAcrossReloadEnabled()) return;
+  if (mockRecording && mockRecordingProfile) {
+    window.sessionStorage.setItem(
+      "mockRecordingProfile",
+      JSON.stringify(mockRecordingProfile),
+    );
+    if (mockRecordingSessionId) {
+      window.sessionStorage.setItem("mockRecordingSessionId", mockRecordingSessionId);
+    }
+    window.sessionStorage.setItem(
+      "mockRecordingPreview",
+      JSON.stringify(mockRecordingPreview),
+    );
+  } else {
+    window.sessionStorage.removeItem("mockRecordingProfile");
+    window.sessionStorage.removeItem("mockRecordingSessionId");
+    window.sessionStorage.removeItem("mockRecordingPreview");
+  }
 }
 
 function mockRecordingFinalizationFailureEnabled(): boolean {
@@ -438,12 +639,8 @@ function mockHotkeyRegistrationStatuses(): HotkeyRegistrationStatus[] {
       error: null,
     }));
   if (mockHotkeyRegistrationFailureEnabled()) {
-    const first = statuses[0] ?? {
-      macroId: mockMacros[0]?.id ?? "macro-1",
-      combo: "Ctrl+Alt+P",
-      registered: true,
-      error: null,
-    };
+    const first = statuses[0];
+    if (!first) return [];
     return [
       {
         ...first,
@@ -456,8 +653,96 @@ function mockHotkeyRegistrationStatuses(): HotkeyRegistrationStatus[] {
   return statuses;
 }
 
+function unavailableMockHotkeyIdentities(
+  macros: MacroProfile[],
+  includeCandidateOnlyFailure = false,
+): Set<string> {
+  if (
+    !mockHotkeyRegistrationFailureEnabled() &&
+    !(includeCandidateOnlyFailure && mockNewHotkeyRegistrationFailureEnabled())
+  ) {
+    return new Set();
+  }
+  const first = macros.find((macro) => macro.trigger.kind === "hotkey");
+  if (!first || first.trigger.kind !== "hotkey") return new Set();
+  return new Set([`${first.id}\u0000${hotkeyFingerprint(first.trigger.combo)}`]);
+}
+
+function mockGamepadStatus(): GamepadStatus {
+  const unavailable = new URLSearchParams(window.location.search).has(
+    "mockGamepadUnavailable",
+  );
+  const registrations = mockMacros.flatMap((macro) => {
+    const trigger = macro.trigger;
+    if (trigger.kind !== "gamepadButton") return [];
+    const canonicalButton = SUPPORTED_GAMEPAD_BUTTONS.find(
+      (button) => button.toLowerCase() === trigger.button.trim().toLowerCase(),
+    );
+    const devices = mockGamepadDevices(unavailable);
+    const selectedDeviceAvailable =
+      trigger.device == null || devices.some((device) => device.id === trigger.device);
+    const error = !canonicalButton
+      ? `unsupported gamepad button '${trigger.button}'`
+      : unavailable
+        ? "gamepad support unavailable: mock initialization failure"
+        : !selectedDeviceAvailable
+          ? "selected gamepad is not connected or belongs to an earlier app session; reselect the device"
+        : null;
+    return [
+      {
+        macroId: macro.id,
+        device: trigger.device ?? null,
+        button: canonicalButton ?? trigger.button.trim(),
+        registered: error === null,
+        error,
+      },
+    ];
+  });
+
+  return {
+    revision: mockGamepadRevision,
+    availability: unavailable ? "unavailable" : "available",
+    error: unavailable ? "gamepad support unavailable: mock initialization failure" : null,
+    restartRequired: unavailable,
+    devices: mockGamepadDevices(unavailable),
+    registrations,
+  };
+}
+
+function mockGamepadDevices(unavailable: boolean): GamepadInfo[] {
+  if (
+    unavailable ||
+    new URLSearchParams(window.location.search).has("mockNoGamepads")
+  ) {
+    return [];
+  }
+  return [{ id: mockGamepadDeviceId, name: "Xbox Wireless Controller", power: "Wired" }];
+}
+
+function emitMockTriggerStatuses(dispatchEnabled = true): void {
+  mockGamepadRevision += 1;
+  publishMockTriggerHealth(dispatchEnabled, null);
+  emitMock("trigger:status", mockHotkeyRegistrationStatuses());
+  emitMock("gamepad:status", mockGamepadStatus());
+}
+
+function publishMockTriggerHealth(dispatchEnabled: boolean, error: string | null): number {
+  mockTriggerRevision += 1;
+  mockTriggerHealth = {
+    revision: mockTriggerRevision,
+    dispatchEnabled,
+    error,
+  };
+  emitMock("trigger:health", structuredClone(mockTriggerHealth));
+  return mockTriggerRevision;
+}
+
 function mockHotkeyRegistrationFailureEnabled(): boolean {
   return new URLSearchParams(window.location.search).has("mockHotkeyRegistrationFailure");
+}
+
+function mockNewHotkeyRegistrationFailureEnabled(): boolean {
+  return new URLSearchParams(window.location.search).has("mockNewHotkeyRegistrationFailure");
 }
 
 function mockEmergencyStopHotkeyStatus(): EmergencyStopHotkeyStatus {
@@ -474,8 +759,25 @@ function mockEmergencyStopHotkeyStatus(): EmergencyStopHotkeyStatus {
 }
 
 function assertCurrentEmergencyGeneration(args: CommandArgs): void {
-  if (args?.expectedEmergencyGeneration !== mockEmergencyGeneration) {
+  if (
+    mockEmergencyStopPending ||
+    args?.expectedEmergencyGeneration !== mockEmergencyGeneration
+  ) {
     throw new Error("native input command was cancelled by emergency stop");
+  }
+}
+
+function assertCurrentTriggerRevision(args: CommandArgs): void {
+  const expected = args?.expectedTriggerRevision;
+  if (expected == null) return;
+  if (mockTriggerHealth.error) {
+    throw new Error(`macro trigger is disabled: ${mockTriggerHealth.error}`);
+  }
+  if (!mockTriggerHealth.dispatchEnabled) {
+    throw new Error("macro trigger was cancelled because trigger dispatch is not active");
+  }
+  if (expected !== mockTriggerHealth.revision) {
+    throw new Error("macro trigger was cancelled because trigger configuration changed");
   }
 }
 
@@ -483,27 +785,83 @@ function emitMockEmergencyStop(
   recordingStopped: boolean,
   playback: PlaybackStatus,
 ): void {
+  mockEmergencyStopPending = true;
   mockEmergencyGeneration += 1;
+  const triggerRestorationError =
+    recordingStopped && mockEmergencyTriggerRestoreFailureEnabled()
+      ? "recording was discarded by emergency stop, but persisted triggers could not be restored: mock refresh failure"
+      : null;
+  if (triggerRestorationError) {
+    publishMockTriggerHealth(false, triggerRestorationError);
+  } else if (recordingStopped) {
+    publishMockTriggerHealth(true, null);
+  }
   emitMock("emergency-stop:fired", {
     hotkey: emergencyStopHotkey,
     generation: mockEmergencyGeneration,
     recordingStopped,
+    triggerRestorationError,
     playback,
   } satisfies EmergencyStopStatus);
+  mockEmergencyStopPending = false;
+}
+
+function schedulePostSignalTriggerDuringEmergencyStop(): void {
+  const enabled = new URLSearchParams(window.location.search).has(
+    "mockPostSignalTriggerDuringEmergencyStop",
+  );
+  if (!enabled || mockDelayedTriggerScheduled) return;
+  mockDelayedTriggerScheduled = true;
+  window.setTimeout(() => {
+    mockEmergencyStopPending = true;
+    mockEmergencyGeneration += 1;
+    emitMock("trigger:fired", {
+      macroId: mockMacros[0]?.id ?? "macro-1",
+      source: "hotkey:Ctrl+Alt+P",
+      generation: mockEmergencyGeneration,
+      triggerRevision: mockTriggerHealth.revision,
+    });
+    window.setTimeout(() => {
+      emitMock("emergency-stop:fired", {
+        hotkey: emergencyStopHotkey,
+        generation: mockEmergencyGeneration,
+        recordingStopped: false,
+        triggerRestorationError: null,
+        playback: mockPlayback,
+      } satisfies EmergencyStopStatus);
+      mockEmergencyStopPending = false;
+    }, 250);
+  }, 40);
 }
 
 function scheduleDelayedPreStopTrigger(): void {
   if (!mockDelayedPreStopTriggerEnabled() || mockDelayedTriggerScheduled) return;
   mockDelayedTriggerScheduled = true;
   const triggerGeneration = mockEmergencyGeneration;
+  const triggerRevision = mockTriggerHealth.revision;
   window.setTimeout(() => emitMockEmergencyStop(false, mockPlayback), 20);
   window.setTimeout(() => {
     emitMock("trigger:fired", {
       macroId: mockMacros[0]?.id ?? "macro-1",
       source: "hotkey:Ctrl+Alt+P",
       generation: triggerGeneration,
+      triggerRevision,
     });
   }, 40);
+}
+
+function queueMockStaleTrigger(source: string): void {
+  const triggerGeneration = mockEmergencyGeneration;
+  const staleRevision = publishMockTriggerHealth(true, null);
+  window.setTimeout(() => {
+    emitMock("trigger:fired", {
+      macroId: mockMacros[0]?.id ?? "macro-1",
+      source,
+      generation: triggerGeneration,
+      triggerRevision: staleRevision,
+    });
+  }, 20);
+  publishMockTriggerHealth(true, null);
 }
 
 function clearMockPlaybackIdleTimer() {
@@ -513,9 +871,122 @@ function clearMockPlaybackIdleTimer() {
   }
 }
 
+function assertCandidateTriggersCanRegister(macroProfile: MacroProfile): void {
+  assertMacroProfileAllowed(macroProfile);
+  const candidateMacros = mockMacros.some((item) => item.id === macroProfile.id)
+    ? mockMacros.map((item) => (item.id === macroProfile.id ? macroProfile : item))
+    : [...mockMacros, macroProfile];
+  for (const candidate of candidateMacros) assertMacroProfileAllowed(candidate);
+
+  const hotkeyCount = candidateMacros.filter(
+    (candidate) => candidate.trigger.kind === "hotkey",
+  ).length;
+  if (hotkeyCount > 256) {
+    throw new Error(
+      `too many global hotkey triggers: ${hotkeyCount}; V1 supports at most 256`,
+    );
+  }
+  const unavailableBefore = unavailableMockHotkeyIdentities(mockMacros);
+  const newlyUnavailable = [
+    ...unavailableMockHotkeyIdentities(candidateMacros, true),
+  ].filter(
+    (identity) => !unavailableBefore.has(identity),
+  );
+  if (newlyUnavailable.length > 0) {
+    throw new Error(
+      "some new or changed hotkeys could not be registered: already registered by another application",
+    );
+  }
+}
+
+function assertMacroProfileAllowed(macroProfile: MacroProfile): void {
+  if (macroProfile.schemaVersion !== CURRENT_MACRO_SCHEMA_VERSION) {
+    throw new Error(
+      `macro '${macroProfile.name}' uses unsupported schema version ${macroProfile.schemaVersion}`,
+    );
+  }
+  assertTriggerIsAllowed(macroProfile.trigger);
+}
+
 function assertTriggerIsAllowed(trigger: TriggerSpec): void {
-  if (trigger.kind === "hotkey" && sameHotkey(trigger.combo, emergencyStopHotkey)) {
-    throw new Error(`${emergencyStopHotkey} is reserved for emergency stop`);
+  if (trigger.kind === "manual") return;
+  if (trigger.kind === "hotkey") {
+    if (!trigger.combo.trim()) {
+      throw new Error("hotkey trigger must include a key combination");
+    }
+    validateMockHotkey(trigger.combo);
+    if (sameHotkey(trigger.combo, emergencyStopHotkey)) {
+      throw new Error(`${emergencyStopHotkey} is reserved for emergency stop`);
+    }
+    return;
+  }
+  if (trigger.device != null && !trigger.device.trim()) {
+    throw new Error("gamepad device must be non-empty or null");
+  }
+  if (!trigger.button.trim()) {
+    throw new Error("gamepad trigger must include a button");
+  }
+  if (
+    !SUPPORTED_GAMEPAD_BUTTONS.some(
+      (button) => button.toLowerCase() === trigger.button.trim().toLowerCase(),
+    )
+  ) {
+    throw new Error(`unsupported gamepad button '${trigger.button}'`);
+  }
+}
+
+function validateMockHotkey(combo: string): void {
+  const keys = combo
+    .split("+")
+    .map((part) => part.trim().toLowerCase())
+    .filter(Boolean)
+    .filter(
+      (part) =>
+        ![
+          "ctrl",
+          "control",
+          "alt",
+          "option",
+          "shift",
+          "win",
+          "windows",
+          "meta",
+          "cmd",
+          "command",
+        ].includes(part),
+    );
+  if (keys.length === 0) throw new Error("hotkey must include a key");
+  if (keys.length > 1) {
+    throw new Error("hotkey must contain only one non-modifier key");
+  }
+
+  const key = keys[0];
+  const functionKey = /^f([1-9]|1\d|2[0-4])$/.test(key);
+  const namedKey = [
+    "escape",
+    "esc",
+    "space",
+    "enter",
+    "return",
+    "tab",
+    "backspace",
+    "delete",
+    "del",
+    "insert",
+    "ins",
+    "home",
+    "end",
+    "pageup",
+    "pgup",
+    "pagedown",
+    "pgdn",
+    "left",
+    "right",
+    "up",
+    "down",
+  ].includes(key);
+  if (!/^[a-z0-9]$/.test(key) && !functionKey && !namedKey) {
+    throw new Error(`unsupported hotkey key '${key}'`);
   }
 }
 
@@ -569,4 +1040,22 @@ function mockRecordedSteps(): InputStep[] {
       y: 320,
     },
   ];
+}
+
+function scheduleMockRecordingPreview(sessionId: string): void {
+  const delay = new URLSearchParams(window.location.search).has("mockDelayedRecordingPreview")
+    ? 500
+    : 0;
+  if (delay === 0) return;
+  window.setTimeout(() => {
+    const step = mockRecordedSteps()[0];
+    if (mockRecording && mockRecordingSessionId === sessionId) {
+      mockRecordingPreview.push(step);
+      persistMockRecordingProfile();
+    }
+    emitMock("recording:event", {
+      sessionId,
+      step,
+    } satisfies RecordingEvent);
+  }, delay);
 }

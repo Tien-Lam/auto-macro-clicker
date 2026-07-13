@@ -73,19 +73,9 @@ Use `bundle.windows.signCommand` instead when the certificate is only available 
 - Update `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml` versions together.
 - Run `bun run test`, `cargo test --manifest-path src-tauri/Cargo.toml`, and `bun run build`.
 - Run the native input acceptance checklist in `docs/native-input-acceptance.md` before declaring a V1 release candidate.
-- For public distribution, sign both the executable and installer and verify both with `signtool verify /pa /all` before the final installer smoke. An unsigned smoke is preliminary evidence only.
-- From a disposable Windows user profile or VM with no existing Auto Macro Clicker data, run the guarded installer smoke test. It refuses a dirty profile, verifies install, launch, persistence initialization, uninstall cleanup, and Authenticode state, then writes JSON evidence under `test-results/`:
-
-```powershell
-bun run test:installer:windows -- `
-  -InstallerPath "src-tauri/target/release/bundle/nsis/Auto Macro Clicker_0.1.0_x64-setup.exe" `
-  -BuildCommit (git rev-parse HEAD) `
-  -ExpectedInstallerSha256 <SHA256> `
-  -DisposableProfile
-```
-
-Use `-RequireSigned` for a public distribution candidate. The script checks Windows Authenticode status; retain the separate `signtool verify /pa /all` output as signing evidence. The signed installer tested here must be byte-for-byte the installer attached to the release.
-
-Packaging-sensitive pull requests run the same gate in `.github/workflows/windows-installer-smoke.yml`. A GitHub-hosted `windows-latest` job is a fresh disposable VM; the workflow builds the checked-out commit, runs the smoke script, and retains the JSON evidence plus test-candidate installer as a private Actions artifact for 14 days. Use manual workflow dispatch for a named release commit, and enable `require_signed` only after signing is configured.
+- Use the reusable [Windows Installer Acceptance](windows-installer-acceptance.md) document for manual release evidence; do not reuse a Linear issue description as the checklist.
+- Run the unsigned `Windows Installer Smoke` workflow for the release tag or by manual dispatch. It installs, launches, checks local-data initialization, uninstalls, and uploads JSON evidence with the candidate installer.
+- Run the manual installer checklist on a clean Windows profile. The hosted smoke complements this check; it does not replace ordinary user validation.
+- For public distribution, sign both the executable and installer and verify both with `signtool verify /pa /all`. Record that result in the manual installer checklist; the hosted workflow does not manage signing credentials.
 - Attach the signed installer, checksum, and release notes to the GitHub release.
 - Keep the repo/Linear PR evidence linked for CI, manual native acceptance, and adversarial review.

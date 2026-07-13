@@ -340,12 +340,49 @@ pub struct TargetWindow {
     pub title: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct GamepadInfo {
     pub id: String,
     pub name: String,
     pub power: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum GamepadAvailability {
+    Initializing,
+    Available,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GamepadRegistrationStatus {
+    pub macro_id: String,
+    pub device: Option<String>,
+    pub button: String,
+    pub registered: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GamepadStatus {
+    pub revision: u64,
+    pub availability: GamepadAvailability,
+    pub error: Option<String>,
+    pub restart_required: bool,
+    pub devices: Vec<GamepadInfo>,
+    pub registrations: Vec<GamepadRegistrationStatus>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TriggerHealthStatus {
+    pub revision: u64,
+    pub dispatch_enabled: bool,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -362,6 +399,17 @@ pub struct HotkeyRegistrationStatus {
 pub struct RecordingStatus {
     pub active: bool,
     pub macro_id: Option<String>,
+    pub macro_profile: Option<MacroProfile>,
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub steps: Vec<InputStep>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordingEvent {
+    pub session_id: String,
+    pub step: InputStep,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -386,6 +434,7 @@ pub struct TriggerFired {
     pub macro_id: String,
     pub source: String,
     pub generation: u64,
+    pub trigger_revision: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -394,6 +443,7 @@ pub struct EmergencyStopStatus {
     pub hotkey: String,
     pub generation: u64,
     pub recording_stopped: bool,
+    pub trigger_restoration_error: Option<String>,
     pub playback: PlaybackStatus,
 }
 

@@ -162,6 +162,9 @@ function normalizeTrigger(value: unknown): TriggerSpec {
   }
 
   if (value.kind === "gamepadButton") {
+    if (value.device !== undefined && value.device !== null && typeof value.device !== "string") {
+      throw new Error("Import failed: gamepad device must be a string or null.");
+    }
     if (typeof value.device === "string" && !value.device.trim()) {
       throw new Error("Import failed: gamepad device must be non-empty or null.");
     }
@@ -235,15 +238,23 @@ function normalizeStep(value: unknown, index: number): InputStep {
 
   switch (value.type) {
     case "keyDown":
-    case "keyUp":
+    case "keyUp": {
+      const scanCode = strictBoundedInteger(
+        value.scanCode,
+        0,
+        0,
+        U16_MAX,
+        `step ${index + 1} scanCode`,
+      );
       return {
         ...base,
         type: value.type,
         vk: boundedInteger(value.vk, 0, 0, U16_MAX),
-        scanCode: boundedInteger(value.scanCode, 0, 0, U16_MAX),
+        scanCode,
         extended: value.extended === true,
         label: stringValue(value.label, `VK ${boundedInteger(value.vk, 0, 0, U16_MAX)}`),
       };
+    }
     case "mouseMove":
       return {
         ...base,
@@ -377,6 +388,25 @@ function boundedInteger(value: unknown, fallback: number, min: number, max: numb
   }
 
   return Math.min(max, Math.max(min, Math.round(value)));
+}
+
+function strictBoundedInteger(
+  value: unknown,
+  fallback: number,
+  min: number,
+  max: number,
+  field: string,
+): number {
+  if (value === undefined) return fallback;
+  if (
+    typeof value !== "number" ||
+    !Number.isInteger(value) ||
+    value < min ||
+    value > max
+  ) {
+    throw new Error(`Import failed: ${field} must be an integer from ${min} to ${max}.`);
+  }
+  return value;
 }
 
 function nullableBoundedInteger(

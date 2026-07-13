@@ -13,6 +13,7 @@ V1 supports:
 - Repeat count, duration-limited playback, initial delay, repeat delay, and fixed or recorded timing modes.
 - Local JSON macro storage with schema-version handling.
 - Import/export and browser-mocked UI test coverage.
+- Session-scoped recording previews and incremental recovery from unavailable persisted hotkeys.
 
 ## Windows Limitations
 
@@ -22,6 +23,7 @@ V1 intentionally does not claim to bypass Windows input restrictions.
 - Elevated target windows may reject input from a non-elevated Auto Macro Clicker process.
 - Anti-cheat, protected desktop, secure desktop, UAC prompts, and remote desktop edge cases are not supported targets.
 - Virtual gamepad replay is out of scope; gamepads are trigger controls only.
+- Device-specific gamepad selectors are session-scoped and must be reselected after restart; this prevents a different controller from inheriting a context-local gilrs ID.
 - Image recognition, scripting, cloud sync, and cross-device macro sync are out of scope.
 - Clean Windows machines without WebView2 already installed need network access during installation because the V1 installer uses the WebView2 download bootstrapper.
 
@@ -32,7 +34,8 @@ Before tagging V1:
 - CI must pass: Bun, TypeScript, Rust.
 - `bun run test` must pass locally.
 - `bun run build` must produce the configured Windows NSIS installer.
-- The exact generated NSIS installer intended for release must pass `bun run test:installer:windows` on a disposable Windows user profile or VM, with its JSON evidence retained.
+- The exact generated NSIS installer intended for release must pass the GitHub Actions `Windows Installer Smoke` workflow, with its JSON evidence retained.
+- The reusable `docs/windows-installer-acceptance.md` checklist must pass for the release candidate.
 - Native input acceptance must be completed from `docs/native-input-acceptance.md`.
 - Adversarial review must be recorded for release-candidate or packaging/signing changes.
 - The Windows installer and executable must be Authenticode-signed and verified before the final public-distribution smoke; the tested installer must be the one attached to the release.

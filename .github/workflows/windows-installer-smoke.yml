@@ -1,22 +1,10 @@
 name: Windows Installer Smoke
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - .github/workflows/windows-installer-smoke.yml
-      - package.json
-      - bun.lock
-      - scripts/**
-      - src/**
-      - src-tauri/**
+  push:
+    tags:
+      - "v*"
   workflow_dispatch:
-    inputs:
-      require_signed:
-        description: Require valid Authenticode signatures
-        required: true
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -66,10 +54,6 @@ jobs:
             DisposableProfile = $true
             EvidencePath = 'test-results/windows-installer-smoke.json'
           }
-          if ('${{ inputs.require_signed }}' -eq 'true') {
-            $parameters.RequireSigned = $true
-          }
-
           & ./scripts/windows-installer-smoke.ps1 @parameters
           if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE

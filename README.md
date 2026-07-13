@@ -11,6 +11,7 @@ Windows-first desktop macro recorder built with Tauri 2, Rust, React, TypeScript
 - Testing: [docs/TESTING.md](docs/TESTING.md)
 - Macro schema: [docs/macro-schema.md](docs/macro-schema.md)
 - Windows distribution: [docs/WINDOWS_DISTRIBUTION.md](docs/WINDOWS_DISTRIBUTION.md)
+- Windows installer acceptance: [docs/windows-installer-acceptance.md](docs/windows-installer-acceptance.md)
 - V1 release notes: [docs/RELEASE_NOTES_V1.md](docs/RELEASE_NOTES_V1.md)
 - Security: [SECURITY.md](SECURITY.md)
 
@@ -35,6 +36,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 - Replay input through `SendInput`.
 - Focus a selected target window before playback.
 - Run manually, by global hotkey, or by gamepad button trigger.
+- Device-specific gamepad triggers require reselection after each app restart because V1 fails closed rather than treating context-local controller IDs as stable hardware identity. An any-device binding remains available across restarts.
 - Configure repeat count, duration, initial delay, repeat delay, and timing mode.
 - Stop recording or playback globally with `Ctrl+Alt+Esc`.
 - Store macros locally as JSON under the app data directory.
@@ -49,4 +51,6 @@ cargo test --manifest-path src-tauri/Cargo.toml
 - Windows can block `SendInput` to elevated/admin or secure-desktop targets through UIPI. Run Auto Macro Clicker at the same privilege level as the target or use a normal foreground target.
 - V1 caps registered macro hotkeys at 256 so trigger refresh work cannot starve the emergency-stop message loop.
 - If one macro hotkey is occupied, other valid hotkeys remain registered and the failed combo is reported in the UI.
+- Persisted unavailable hotkeys do not block unrelated edits or recording; each failed binding can be corrected incrementally, while a new or changed unavailable combo is rejected before commit.
+- Supported gamepad button names are trimmed and canonicalized before registration, so imported casing or surrounding whitespace cannot create a binding that validates but never fires.
 - Elevated-window guarantees, image recognition, scripting, cloud sync, and virtual gamepad replay are out of scope for V1.

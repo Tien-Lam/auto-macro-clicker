@@ -15,9 +15,10 @@ The Linear workspace does not currently expose a separate Testing issue status. 
 - Automated gate: CI must pass on GitHub.
 - Local gate: run `bun run lint`, `bun run web:build`, and the relevant test tier from [Testing Strategy](TESTING.md).
 - Unit gate: `bun run test:unit` and Rust library tests for pure logic.
-- Integration gate: `bun run test:integration` for current Rust data-contract smoke coverage, with command-level integration coverage tracked as follow-up work.
+- Integration gate: `bun run test:integration` for Rust data-contract smoke coverage, including recording-session event payloads; command-state policy is covered by Rust unit contracts and browser-mock E2E flows.
 - Browser E2E gate: `bun run test:e2e` for browser-level workflows with mocked Tauri IPC; this is not a Tauri/native input E2E substitute.
 - Manual native-input gate: run [Native Input Acceptance](native-input-acceptance.md) when recording, playback, targets, hotkeys, gamepads, or stop behavior change.
+- Installer gate: for packaging changes or release candidates, run the hosted installer smoke and record [Windows Installer Acceptance](windows-installer-acceptance.md). It is not a routine product-PR gate.
 - Adversarial review gate: run [Adversarial Review](reviews/adversarial-review.md) from a separate clean-context Codex agent for broad, native-input, security-sensitive, or release-candidate changes.
 
 ## GitHub Flow

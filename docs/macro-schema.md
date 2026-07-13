@@ -23,10 +23,14 @@ Version 1 stores:
 - Imported steps always receive new local step IDs.
 - Missing optional sections are filled with V1 defaults.
 - Imported or previously stored window targets without durable identity remain readable but are refused for replay until the user refreshes targets and reselects the intended window. This prevents stale HWND/PID reuse from redirecting input.
-- Numeric fields are bounded before save. Integer fields with Rust sizes smaller than JavaScript's safe integer range use the Rust bounds; `u64`-backed millisecond fields are capped at JavaScript's `Number.MAX_SAFE_INTEGER` for JSON precision safety.
+- Numeric fields are bounded before save. Integer fields with Rust sizes smaller than JavaScript's safe integer range use the Rust bounds; `u64`-backed millisecond fields are capped at JavaScript's `Number.MAX_SAFE_INTEGER` for JSON precision safety. Imported `scanCode` values outside the Windows `u16` range are rejected instead of clamped to a potentially unrelated key.
 - Unsupported step types are rejected instead of silently dropped.
 - Unknown target kinds, trigger kinds, and mouse button names are rejected instead of being coerced to Global, Manual, or left-click behavior.
 - Empty or unsupported hotkey and gamepad bindings are rejected instead of being saved as dead triggers.
+- Supported gamepad button values are trimmed and canonicalized before native registration and dispatch.
+- A non-null gamepad `device` is an opaque selector scoped to the current app process and gilrs context. Device-specific bindings deliberately become unavailable after restart because gilrs IDs are not stable hardware identities; reselect the connected controller after each restart. Stored legacy names, bare gilrs IDs, and selectors from earlier sessions remain editable but never activate a trigger. Use `null` only when any connected controller is intended.
+- Native trigger events carry the registration revision that observed them. Playback rejects an event if trigger registration was refreshed, suspended, rolled back, or failed before the command executes.
+- Native recording preview events carry an opaque capture-session ID. The frontend accepts only events for the active session, so delayed events cannot cross recording boundaries.
 - Keyboard steps store the Windows extended-key bit separately from the scan code; legacy keys without this field default to non-extended.
 
 These rules keep exports forward-compatible without letting unknown future data mutate the local macro store.
@@ -42,3 +46,5 @@ These rules keep exports forward-compatible without letting unknown future data 
 ## Stored Unsupported Versions
 
 If the local `macros.json` file already contains a macro with an unsupported explicit `schemaVersion`, V1 keeps that raw entry out of the editable macro list and writes it back unchanged on the next save. This applies to future versions and invalid older versions such as `0`. Compatible macros still load normally. This avoids startup failure, trigger registration from unsupported data, and silent data loss.
+
+Malformed current-version entries are also preserved raw without preventing other valid macros from loading. This includes keyboard scan codes above the Windows `u16` range: V1 keeps the original JSON but does not load or replay that macro, avoiding silent key substitution or data loss when another valid macro is saved.

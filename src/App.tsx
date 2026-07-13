@@ -35,15 +35,18 @@ import type {
   EmergencyStopHotkeyStatus,
   EmergencyStopStatus,
   GamepadInfo,
+  GamepadStatus,
   HotkeyRegistrationStatus,
   InputStep,
   MacroProfile,
   PlaybackConfig,
   PlaybackStatus,
+  RecordingEvent,
   RecordingStatus,
   TargetSpec,
   TargetWindow,
   TriggerFired,
+  TriggerHealthStatus,
   TriggerSpec,
 } from "./types";
 
@@ -71,8 +74,33 @@ const unavailableHotkeysMessage = (statuses: HotkeyRegistrationStatus[]): string
     .join(", ")}`;
 };
 
+const gamepadIssueMessage = (status: GamepadStatus): string | null => {
+  if (status.availability === "unavailable") {
+    return `${status.error ?? "Gamepad support is unavailable"}${
+      status.restartRequired ? ". Restart the app to retry." : ""
+    }`;
+  }
+  if (status.availability !== "available") return null;
+  const failed = status.registrations.filter((registration) => !registration.registered);
+  if (failed.length === 0) return null;
+  return `Gamepad trigger unavailable: ${failed
+    .map(
+      (registration) =>
+        `${registration.button} (${registration.error ?? "registration failed"})`,
+    )
+    .join(", ")}`;
+};
+
 const isRecordingInactiveError = (error: unknown): boolean =>
   errorMessage(error) === "recording is not active";
+
+const mergeRecordingSteps = (...groups: InputStep[][]): InputStep[] => {
+  const byId = new Map<string, InputStep>();
+  for (const group of groups) {
+    for (const step of group) byId.set(step.id, step);
+  }
+  return [...byId.values()];
+};
 
 type StatusKind = "info" | "error";
 
@@ -80,8 +108,20 @@ export default function App() {
   const [macros, setMacros] = useState<MacroProfile[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [targets, setTargets] = useState<TargetWindow[]>([]);
-  const [gamepads, setGamepads] = useState<GamepadInfo[]>([]);
+  const [gamepadStatus, setGamepadStatus] = useState<GamepadStatus>({
+    revision: 0,
+    availability: "initializing",
+    error: null,
+    restartRequired: false,
+    devices: [],
+    registrations: [],
+  });
   const [hotkeyStatuses, setHotkeyStatuses] = useState<HotkeyRegistrationStatus[]>([]);
+  const [triggerHealth, setTriggerHealth] = useState<TriggerHealthStatus>({
+    revision: 0,
+    dispatchEnabled: false,
+    error: "not loaded",
+  });
   const [query, setQuery] = useState("");
   const [recording, setRecording] = useState(false);
   const [recordingPending, setRecordingPending] = useState(false);
@@ -105,10 +145,32 @@ export default function App() {
   const playbackStartVersion = useRef(0);
   const recordingMutationVersion = useRef(0);
   const recordingMacroRef = useRef<MacroProfile | null>(null);
+  const recordingSessionRef = useRef<string | null>(null);
+  const recordingPreviewBuffer = useRef(new Map<string, InputStep[]>());
   const emergencyEventVersion = useRef(0);
+  const gamepadRevision = useRef(0);
+  const triggerHealthRevision = useRef(0);
   const emergencyGeneration = useRef(0);
   const emergencyStatusActive = useRef(false);
   const hotkeyStatusErrorActive = useRef(false);
+  const gamepadStatusErrorActive = useRef(false);
+  const triggerHealthErrorActive = useRef(false);
+
+  const gamepads = gamepadStatus.devices;
+
+  const persistentHealthIssue = useMemo(() => {
+    if (!emergencyHotkey.registered && emergencyHotkey.error !== "not loaded") {
+      return emergencyHotkeyUnavailableMessage(emergencyHotkey);
+    }
+    if (triggerHealth.error && triggerHealth.error !== "not loaded") {
+      return `Macro triggers disabled: ${triggerHealth.error}`;
+    }
+    if (hotkeyStatuses.some((item) => !item.registered)) {
+      return unavailableHotkeysMessage(hotkeyStatuses);
+    }
+    return gamepadIssueMessage(gamepadStatus);
+  }, [emergencyHotkey, gamepadStatus, hotkeyStatuses, triggerHealth]);
+  const visibleIssue = statusKind === "error" ? status : persistentHealthIssue;
 
   const showStatus = useCallback((message: string) => {
     emergencyStatusActive.current = false;
@@ -169,9 +231,19 @@ export default function App() {
   }, []);
 
   const refreshGamepads = useCallback(async () => {
-    const next = await invoke<GamepadInfo[]>("list_gamepads");
-    setGamepads(next);
-  }, []);
+    const next = await invoke<GamepadStatus>("gamepad_status");
+    if (next.revision < gamepadRevision.current) return;
+    gamepadRevision.current = next.revision;
+    setGamepadStatus(next);
+    const issue = gamepadIssueMessage(next);
+    if (issue) {
+      gamepadStatusErrorActive.current = true;
+      showError(issue);
+    } else if (gamepadStatusErrorActive.current) {
+      gamepadStatusErrorActive.current = false;
+      showStatus("Gamepad support ready");
+    }
+  }, [showError, showStatus]);
 
   const load = useCallback(async () => {
     const playbackVersionBeforeLoad = playbackEventVersion.current;
@@ -180,36 +252,66 @@ export default function App() {
     const [
       loadedMacros,
       loadedTargets,
-      loadedGamepads,
+      loadedGamepadStatus,
       loadedHotkeyStatuses,
       loadedPlayback,
       loadedRecording,
       loadedEmergencyHotkey,
+      loadedTriggerHealth,
     ] = await Promise.all([
       invoke<MacroProfile[]>("list_macros"),
       invoke<TargetWindow[]>("list_targets"),
-      invoke<GamepadInfo[]>("list_gamepads"),
+      invoke<GamepadStatus>("gamepad_status"),
       invoke<HotkeyRegistrationStatus[]>("list_hotkey_statuses"),
       invoke<PlaybackStatus>("playback_status"),
       invoke<RecordingStatus>("recording_status"),
       invoke<EmergencyStopHotkeyStatus>("emergency_stop_hotkey"),
+      invoke<TriggerHealthStatus>("trigger_health_status"),
     ]);
-    setMacros(loadedMacros);
-    const recordingMacro = loadedRecording.macroId
-      ? loadedMacros.find((macro) => macro.id === loadedRecording.macroId) ?? null
+    const recordingMacro = loadedRecording.active
+      ? (loadedRecording.macroProfile ??
+        loadedMacros.find((macro) => macro.id === loadedRecording.macroId) ??
+        null)
       : null;
+    const hydratedMacros = recordingMacro
+      ? loadedMacros.some((macro) => macro.id === recordingMacro.id)
+        ? loadedMacros.map((macro) =>
+            macro.id === recordingMacro.id ? recordingMacro : macro,
+          )
+        : [recordingMacro, ...loadedMacros]
+      : loadedMacros;
+    setMacros(hydratedMacros);
     setSelectedId(
-      (current) => recordingMacro?.id ?? current ?? loadedMacros[0]?.id ?? null,
+      (current) => recordingMacro?.id ?? current ?? hydratedMacros[0]?.id ?? null,
     );
     setTargets(loadedTargets);
-    setGamepads(loadedGamepads);
+    if (loadedGamepadStatus.revision >= gamepadRevision.current) {
+      gamepadRevision.current = loadedGamepadStatus.revision;
+      setGamepadStatus(loadedGamepadStatus);
+    }
     setHotkeyStatuses(loadedHotkeyStatuses);
+    if (loadedTriggerHealth.revision >= triggerHealthRevision.current) {
+      triggerHealthRevision.current = loadedTriggerHealth.revision;
+      setTriggerHealth(loadedTriggerHealth);
+    }
     if (playbackEventVersion.current === playbackVersionBeforeLoad) {
       setPlayback(loadedPlayback);
     }
     if (recordingMutationVersion.current === recordingVersionBeforeLoad) {
       setRecording(loadedRecording.active);
       recordingMacroRef.current = loadedRecording.active ? recordingMacro : null;
+      recordingSessionRef.current = loadedRecording.active
+        ? (loadedRecording.sessionId ?? null)
+        : null;
+      const bufferedPreview = loadedRecording.sessionId
+        ? (recordingPreviewBuffer.current.get(loadedRecording.sessionId) ?? [])
+        : [];
+      recordingPreviewBuffer.current.clear();
+      setRecordedPreview(
+        loadedRecording.active
+          ? mergeRecordingSteps(loadedRecording.steps ?? [], bufferedPreview)
+          : [],
+      );
       setRecordingPending(false);
       if (loadedRecording.active && statusKindRef.current !== "error") {
         showStatus("Recording");
@@ -233,8 +335,18 @@ export default function App() {
     const unlisteners: Array<() => void> = [];
 
     Promise.all([
-      listen<InputStep>("recording:event", (event) => {
-        setRecordedPreview((items) => [...items, event.payload]);
+      listen<RecordingEvent>("recording:event", (event) => {
+        if (event.payload.sessionId === recordingSessionRef.current) {
+          setRecordedPreview((items) => [...items, event.payload.step]);
+          return;
+        }
+        const buffered = recordingPreviewBuffer.current.get(event.payload.sessionId) ?? [];
+        if (buffered.length < 10_000) {
+          recordingPreviewBuffer.current.set(event.payload.sessionId, [
+            ...buffered,
+            event.payload.step,
+          ]);
+        }
       }),
       listen<PlaybackStatus>("playback:state", (event) => {
         playbackEventVersion.current += 1;
@@ -250,6 +362,7 @@ export default function App() {
           await invoke<PlaybackStatus>("play_macro", {
             id: event.payload.macroId,
             expectedEmergencyGeneration: event.payload.generation,
+            expectedTriggerRevision: event.payload.triggerRevision,
           });
         } catch (error) {
           showError(error);
@@ -267,13 +380,20 @@ export default function App() {
         setRecording(false);
         setRecordingPending(false);
         recordingMacroRef.current = null;
+        recordingSessionRef.current = null;
+        recordingPreviewBuffer.current.clear();
         setRecordedPreview([]);
-        showStatus(
-          event.payload.recordingStopped
-            ? `Emergency stop: recording discarded (${event.payload.hotkey})`
+        if (event.payload.triggerRestorationError) {
+          showError(event.payload.triggerRestorationError);
+          emergencyStatusActive.current = false;
+        } else {
+          showStatus(
+            event.payload.recordingStopped
+              ? `Emergency stop: recording discarded (${event.payload.hotkey})`
               : `Emergency stop (${event.payload.hotkey})`,
-        );
-        emergencyStatusActive.current = true;
+          );
+          emergencyStatusActive.current = true;
+        }
       }),
       listen<EmergencyStopHotkeyStatus>("emergency-stop:status", (event) => {
         emergencyGeneration.current = Math.max(
@@ -293,6 +413,31 @@ export default function App() {
         } else if (hotkeyStatusErrorActive.current) {
           hotkeyStatusErrorActive.current = false;
           showStatus("Global hotkeys ready");
+        }
+      }),
+      listen<GamepadStatus>("gamepad:status", (event) => {
+        if (event.payload.revision < gamepadRevision.current) return;
+        gamepadRevision.current = event.payload.revision;
+        setGamepadStatus(event.payload);
+        const issue = gamepadIssueMessage(event.payload);
+        if (issue) {
+          gamepadStatusErrorActive.current = true;
+          showError(issue);
+        } else if (gamepadStatusErrorActive.current) {
+          gamepadStatusErrorActive.current = false;
+          showStatus("Gamepad support ready");
+        }
+      }),
+      listen<TriggerHealthStatus>("trigger:health", (event) => {
+        if (event.payload.revision < triggerHealthRevision.current) return;
+        triggerHealthRevision.current = event.payload.revision;
+        setTriggerHealth(event.payload);
+        if (event.payload.error) {
+          triggerHealthErrorActive.current = true;
+          showError(`Macro triggers disabled: ${event.payload.error}`);
+        } else if (triggerHealthErrorActive.current && event.payload.dispatchEnabled) {
+          triggerHealthErrorActive.current = false;
+          showStatus("Macro triggers ready");
         }
       }),
       listen<string>("error", (event) => showError(event.payload)),
@@ -355,12 +500,20 @@ export default function App() {
     try {
       if (!recording) {
         setRecordedPreview([]);
-        recordingMacroRef.current = selected;
-        await invoke("start_recording", {
-          macroId: selected.id,
+        recordingPreviewBuffer.current.clear();
+        const recordingMacro = selected;
+        const started = await invoke<RecordingStatus>("start_recording", {
+          macroProfile: recordingMacro,
           expectedEmergencyGeneration: emergencyGeneration.current,
         });
         if (recordingMutationVersion.current !== mutation) return;
+        recordingMacroRef.current = started.macroProfile ?? recordingMacro;
+        recordingSessionRef.current = started.sessionId ?? null;
+        const bufferedPreview = started.sessionId
+          ? (recordingPreviewBuffer.current.get(started.sessionId) ?? [])
+          : [];
+        recordingPreviewBuffer.current.clear();
+        setRecordedPreview(mergeRecordingSteps(started.steps ?? [], bufferedPreview));
         setRecording(true);
         showStatus("Recording");
         return;
@@ -371,27 +524,36 @@ export default function App() {
         throw new Error("recording destination is unavailable; discard the recording");
       }
       const saved = await invoke<MacroProfile>("finish_recording", {
-        macroProfile: { ...recordingMacro, updatedAt: new Date().toISOString() },
         expectedEmergencyGeneration: emergencyGeneration.current,
       });
       setSelectedMacro(saved);
       if (recordingMutationVersion.current !== mutation) return;
       setRecording(false);
       recordingMacroRef.current = null;
+      recordingSessionRef.current = null;
+      recordingPreviewBuffer.current.clear();
       setRecordedPreview([]);
       showStatus(`Recorded ${saved.steps.length} events`);
     } catch (error) {
       if (recordingMutationVersion.current !== mutation) return;
       if (!recording) {
         recordingMacroRef.current = null;
+        recordingSessionRef.current = null;
+        recordingPreviewBuffer.current.clear();
       }
       if (recording) {
         try {
           const latest = await invoke<RecordingStatus>("recording_status");
           if (recordingMutationVersion.current !== mutation) return;
           setRecording(latest.active);
-          if (!latest.active) {
-            recordingMacroRef.current = null;
+          recordingMacroRef.current = latest.active
+            ? (latest.macroProfile ?? recordingMacroRef.current)
+            : null;
+          recordingSessionRef.current = latest.active ? (latest.sessionId ?? null) : null;
+          if (latest.active) {
+            setRecordedPreview((items) => mergeRecordingSteps(latest.steps ?? [], items));
+          } else {
+            recordingPreviewBuffer.current.clear();
             setRecordedPreview([]);
           }
         } catch {
@@ -401,6 +563,8 @@ export default function App() {
       if (recording && isRecordingInactiveError(error)) {
         setRecording(false);
         recordingMacroRef.current = null;
+        recordingSessionRef.current = null;
+        recordingPreviewBuffer.current.clear();
         setRecordedPreview([]);
         showStatus("Recording stopped");
         return;
@@ -421,13 +585,32 @@ export default function App() {
       if (recordingMutationVersion.current !== mutation) return;
       setRecording(false);
       recordingMacroRef.current = null;
+      recordingSessionRef.current = null;
+      recordingPreviewBuffer.current.clear();
       setRecordedPreview([]);
       showStatus("Recording discarded");
     } catch (error) {
       if (recordingMutationVersion.current !== mutation) return;
+      try {
+        const latest = await invoke<RecordingStatus>("recording_status");
+        if (recordingMutationVersion.current !== mutation) return;
+        setRecording(latest.active);
+        recordingMacroRef.current = latest.active ? (latest.macroProfile ?? null) : null;
+        recordingSessionRef.current = latest.active ? (latest.sessionId ?? null) : null;
+        if (latest.active) {
+          setRecordedPreview((items) => mergeRecordingSteps(latest.steps ?? [], items));
+        } else {
+          recordingPreviewBuffer.current.clear();
+          setRecordedPreview([]);
+        }
+      } catch {
+        // Preserve local state when authoritative reconciliation is unavailable.
+      }
       if (isRecordingInactiveError(error)) {
         setRecording(false);
         recordingMacroRef.current = null;
+        recordingSessionRef.current = null;
+        recordingPreviewBuffer.current.clear();
         setRecordedPreview([]);
         showStatus("Recording discarded");
         return;
@@ -592,6 +775,7 @@ export default function App() {
             className="icon-button"
             onClick={createMacro}
             disabled={macroEditingLocked}
+            aria-label="Create macro"
             title="Create macro"
           >
             <Plus size={18} />
@@ -736,11 +920,11 @@ export default function App() {
             </div>
           </div>
 
-          {statusKind === "error" && (
+          {visibleIssue && (
             <div className="status-alert" role="alert" aria-live="assertive">
               <strong>Issue:</strong>
               {" "}
-              <span>{status}</span>
+              <span>{visibleIssue}</span>
             </div>
           )}
 
@@ -828,7 +1012,18 @@ export default function App() {
           Hotkeys: {hotkeyStatuses.filter((item) => item.registered).length}/
           {hotkeyStatuses.length}
         </span>
-        <span>Gamepads: {gamepads.length}</span>
+        <span title={gamepadIssueMessage(gamepadStatus) ?? undefined}>
+          Gamepads:{" "}
+          {gamepadStatus.availability === "initializing"
+            ? "checking"
+            : gamepadStatus.availability === "unavailable"
+              ? "unavailable"
+              : gamepads.length}
+          {gamepadStatus.registrations.length > 0 &&
+            ` (${gamepadStatus.registrations.filter((item) => item.registered).length}/${
+              gamepadStatus.registrations.length
+            } triggers)`}
+        </span>
         <span
           className={`status-message ${statusKind === "error" ? "error" : ""}`}
           role="status"
@@ -943,6 +1138,11 @@ function Inspector({
   const hotkeyCombo = macro.trigger.kind === "hotkey" ? macro.trigger.combo : "";
   const gamepadDevice = macro.trigger.kind === "gamepadButton" ? macro.trigger.device ?? "" : "";
   const gamepadButton = macro.trigger.kind === "gamepadButton" ? macro.trigger.button : "";
+  const gamepadDeviceKnown =
+    !gamepadDevice || gamepads.some((gamepad) => gamepad.id === gamepadDevice);
+  const gamepadButtonKnown = SUPPORTED_GAMEPAD_BUTTONS.some(
+    (button) => button.toLowerCase() === gamepadButton.toLowerCase(),
+  );
 
   return (
     <aside className="inspector">
@@ -1016,6 +1216,11 @@ function Inspector({
               }
             >
               <option value="">Any connected gamepad</option>
+              {!gamepadDeviceKnown && (
+                <option value={gamepadDevice} disabled>
+                  Unavailable: {gamepadDevice}
+                </option>
+              )}
               {gamepads.map((gamepad) => (
                 <option key={gamepad.id} value={gamepad.id}>
                   {gamepad.name}
@@ -1036,6 +1241,11 @@ function Inspector({
                 })
               }
             >
+              {!gamepadButtonKnown && gamepadButton && (
+                <option value={gamepadButton} disabled>
+                  Unsupported: {gamepadButton}
+                </option>
+              )}
               {SUPPORTED_GAMEPAD_BUTTONS.map((button) => (
                 <option key={button} value={button}>
                   {button}

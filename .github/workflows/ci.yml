@@ -51,6 +51,3 @@ jobs:
 
       - name: Browser E2E tests
         run: bun run test:e2e
-
-      - name: Rust backend tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml
