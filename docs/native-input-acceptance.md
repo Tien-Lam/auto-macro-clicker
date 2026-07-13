@@ -24,6 +24,9 @@ Run it when a change touches:
 - [ ] Record a short keyboard sequence and replay it globally.
 - [ ] Record a short mouse click sequence and replay it globally.
 - [ ] Select a normal Notepad window target and confirm playback focuses it before input.
+- [ ] Change the selected window's title without replacing the process and confirm playback remains allowed.
+- [ ] Close the selected target, reopen the same executable, and confirm the stale saved target is refused until targets are refreshed and the new window is selected.
+- [ ] Cover the recorded mouse point with another window before a targeted click or wheel action and confirm input is refused instead of being routed to the covering window.
 - [ ] While Auto Macro Clicker is non-elevated, select or attempt to replay into a known elevated/admin target and confirm the status bar reports an actionable target, focus, or permission failure.
 - [ ] Run the same macro once.
 - [ ] Run the same macro with repeat count greater than one.
@@ -35,6 +38,7 @@ Run it when a change touches:
 - [ ] Confirm the elevated/admin target failure message advises a concrete recovery path, such as refreshing targets, bringing the target foreground manually, using matching privileges, selecting a normal foreground target, or switching to Global target.
 - [ ] Press `Ctrl+Alt+Esc` during recording and confirm recording is discarded immediately.
 - [ ] Press `Ctrl+Alt+Esc` during playback and confirm playback stops immediately.
+- [ ] Press `Ctrl+Alt+Esc` while Stop Rec is finalizing and confirm the result is coherent: the recording either saved before the stop or was discarded, without a hidden active recording or partial macro update.
 - [ ] Press `Ctrl+Alt+Esc` while a macro key or mouse button is held and confirm no replayed key or mouse button remains held after stop.
 - [ ] Attempt to bind `Ctrl+Alt+Esc` as a macro hotkey and confirm it is rejected as reserved.
 - [ ] Start a second app instance or otherwise occupy `Ctrl+Alt+Esc`; confirm the app reports emergency stop unavailable and disables starting recording or playback while existing stop/discard controls remain usable.

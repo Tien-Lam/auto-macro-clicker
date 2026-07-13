@@ -263,7 +263,7 @@ test("emergency stop cancels pending recording finalization", async ({ page }) =
   await expect(page.locator(".timeline-row")).toHaveCount(5);
 });
 
-test("reconciles recording idle after finalization persistence fails", async ({ page }) => {
+test("keeps captured recording retryable after finalization persistence fails", async ({ page }) => {
   await page.goto("/?mockRecordingFinalizationFailure=1");
   await expect(page.getByRole("heading", { name: "Demo text click" })).toBeVisible();
   await expect(page.locator(".timeline-row")).toHaveCount(5);
@@ -273,8 +273,12 @@ test("reconciles recording idle after finalization persistence fails", async ({ 
   await page.getByRole("button", { name: "Stop Rec" }).click();
 
   await expect(page.getByRole("alert")).toContainText("failed to persist finalized recording");
+  await expect(page.locator(".status-bar")).toContainText("Recording: active");
+  await expect(page.getByRole("button", { name: "Stop Rec" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Discard" })).toBeEnabled();
+
+  await page.getByRole("button", { name: "Discard" }).click();
   await expect(page.locator(".status-bar")).toContainText("Recording: idle");
-  await expect(page.getByRole("button", { name: "Record" })).toBeEnabled();
   await expect(page.locator(".timeline-row")).toHaveCount(5);
 });
 

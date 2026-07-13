@@ -34,6 +34,12 @@ mod fallback {
             Err("recording is only implemented on Windows in v1".into())
         }
 
+        pub fn capture_for_finalization(&self) -> Result<Vec<InputStep>, String> {
+            self.stop()
+        }
+
+        pub fn complete_finalization(&self) {}
+
         pub fn discard(&self) -> Result<(), String> {
             self.discard_active().map(|_| ())
         }
@@ -62,7 +68,11 @@ mod fallback {
         Ok(())
     }
 
-    pub fn play_step(_step: &InputStep) -> Result<(), String> {
+    pub fn play_step(
+        _target: &TargetSpec,
+        _step: &InputStep,
+        _is_cancelled: impl Fn() -> bool,
+    ) -> Result<bool, String> {
         Err("input replay is only implemented on Windows in v1".into())
     }
 

@@ -72,6 +72,8 @@ fn window_targets_and_input_steps_use_documented_camel_case_json() {
             "hwnd": 12345,
             "processId": 6789,
             "exeName": "notepad.exe",
+            "exePath": "C:\\\\Windows\\\\System32\\\\notepad.exe",
+            "processStartedAt": "133700000000000001",
             "title": "Untitled - Notepad"
         },
         "trigger": { "kind": "manual" },
@@ -154,6 +156,8 @@ fn window_targets_and_input_steps_use_documented_camel_case_json() {
     let serialized = serde_json::to_string(&parsed).expect("serialize camelCase macro");
     assert!(serialized.contains("\"processId\""));
     assert!(serialized.contains("\"exeName\""));
+    assert!(serialized.contains("\"exePath\""));
+    assert!(serialized.contains("\"processStartedAt\""));
     assert!(serialized.contains("\"delayMs\""));
     assert!(serialized.contains("\"scanCode\""));
     assert!(serialized.contains("\"durationMs\""));
@@ -254,6 +258,7 @@ fn legacy_backend_snake_case_window_targets_and_steps_still_load() {
 fn emergency_stop_status_serializes_for_frontend_events() {
     let status = EmergencyStopStatus {
         hotkey: "Ctrl+Alt+Esc".into(),
+        generation: 4,
         recording_stopped: true,
         playback: PlaybackStatus {
             state: PlaybackState::Stopping,
@@ -272,6 +277,7 @@ fn emergency_stop_status_serializes_for_frontend_events() {
 fn emergency_stop_hotkey_status_serializes_registration_state() {
     let status = EmergencyStopHotkeyStatus {
         hotkey: "Ctrl+Alt+Esc".into(),
+        generation: 4,
         registered: false,
         error: Some("already registered by another process".into()),
     };

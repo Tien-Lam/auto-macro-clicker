@@ -83,6 +83,7 @@ export default function App() {
   });
   const [emergencyHotkey, setEmergencyHotkey] = useState<EmergencyStopHotkeyStatus>({
     hotkey: "Ctrl+Alt+Esc",
+    generation: 0,
     registered: false,
     error: "not loaded",
   });
@@ -93,6 +94,8 @@ export default function App() {
   const playbackEventVersion = useRef(0);
   const playbackStartVersion = useRef(0);
   const recordingMutationVersion = useRef(0);
+  const emergencyEventVersion = useRef(0);
+  const emergencyGeneration = useRef(0);
   const emergencyStatusActive = useRef(false);
 
   const showStatus = useCallback((message: string) => {
@@ -161,6 +164,7 @@ export default function App() {
   const load = useCallback(async () => {
     const playbackVersionBeforeLoad = playbackEventVersion.current;
     const recordingVersionBeforeLoad = recordingMutationVersion.current;
+    const emergencyVersionBeforeLoad = emergencyEventVersion.current;
     const [
       loadedMacros,
       loadedTargets,
@@ -190,9 +194,12 @@ export default function App() {
         showStatus("Recording");
       }
     }
-    setEmergencyHotkey(loadedEmergencyHotkey);
-    if (!loadedEmergencyHotkey.registered) {
-      showError(emergencyHotkeyUnavailableMessage(loadedEmergencyHotkey));
+    if (emergencyEventVersion.current === emergencyVersionBeforeLoad) {
+      emergencyGeneration.current = loadedEmergencyHotkey.generation;
+      setEmergencyHotkey(loadedEmergencyHotkey);
+      if (!loadedEmergencyHotkey.registered) {
+        showError(emergencyHotkeyUnavailableMessage(loadedEmergencyHotkey));
+      }
     }
   }, [showError, showStatus]);
 
@@ -217,12 +224,18 @@ export default function App() {
         try {
           await invoke<PlaybackStatus>("play_macro", {
             id: event.payload.macroId,
+            expectedEmergencyGeneration: emergencyGeneration.current,
           });
         } catch (error) {
           showError(error);
         }
       }),
       listen<EmergencyStopStatus>("emergency-stop:fired", (event) => {
+        emergencyEventVersion.current += 1;
+        emergencyGeneration.current = Math.max(
+          emergencyGeneration.current,
+          event.payload.generation,
+        );
         playbackStartVersion.current += 1;
         recordingMutationVersion.current += 1;
         setPlaybackPending(false);
@@ -237,6 +250,10 @@ export default function App() {
         emergencyStatusActive.current = true;
       }),
       listen<EmergencyStopHotkeyStatus>("emergency-stop:status", (event) => {
+        emergencyGeneration.current = Math.max(
+          emergencyGeneration.current,
+          event.payload.generation,
+        );
         setEmergencyHotkey(event.payload);
         if (!event.payload.registered) {
           showError(emergencyHotkeyUnavailableMessage(event.payload));
@@ -302,7 +319,9 @@ export default function App() {
     try {
       if (!recording) {
         setRecordedPreview([]);
-        await invoke("start_recording");
+        await invoke("start_recording", {
+          expectedEmergencyGeneration: emergencyGeneration.current,
+        });
         if (recordingMutationVersion.current !== mutation) return;
         setRecording(true);
         showStatus("Recording");
@@ -311,6 +330,7 @@ export default function App() {
 
       const saved = await invoke<MacroProfile>("finish_recording", {
         macroProfile: { ...selected, updatedAt: new Date().toISOString() },
+        expectedEmergencyGeneration: emergencyGeneration.current,
       });
       setSelectedMacro(saved);
       if (recordingMutationVersion.current !== mutation) return;
@@ -377,7 +397,10 @@ export default function App() {
       if (playbackStartVersion.current !== mutation) return;
       setSelectedMacro(saved);
       showStatus("Saved");
-      await invoke<PlaybackStatus>("play_macro", { id: saved.id });
+      await invoke<PlaybackStatus>("play_macro", {
+        id: saved.id,
+        expectedEmergencyGeneration: emergencyGeneration.current,
+      });
     } catch (error) {
       if (playbackStartVersion.current !== mutation) return;
       throw error;

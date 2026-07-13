@@ -50,6 +50,11 @@ pub mod native_test {
     ) -> Result<(), String> {
         playback::run_profile_with_runtime_stop_during_input_guard_for_native_test(profile, paused)
     }
+
+    #[cfg(windows)]
+    pub fn target_process_identity(process_id: u32) -> Option<(String, String)> {
+        crate::platform::process_identity_for_native_test(process_id)
+    }
 }
 
 use model::{
@@ -69,7 +74,9 @@ pub struct AppState {
     playback: PlaybackRuntime,
     triggers: TriggerRuntime,
     record_play_gate: Arc<Mutex<()>>,
-    emergency_epoch: Arc<AtomicU64>,
+    emergency_signal_epoch: Arc<AtomicU64>,
+    emergency_generation: Arc<AtomicU64>,
+    emergency_commit_gate: Arc<Mutex<()>>,
 }
 
 impl AppState {
@@ -77,7 +84,9 @@ impl AppState {
         let recorder = Recorder::new();
         let playback = PlaybackRuntime::new();
         let record_play_gate = Arc::new(Mutex::new(()));
-        let emergency_epoch = Arc::new(AtomicU64::new(0));
+        let emergency_signal_epoch = Arc::new(AtomicU64::new(0));
+        let emergency_generation = Arc::new(AtomicU64::new(0));
+        let emergency_commit_gate = Arc::new(Mutex::new(()));
         let (emergency_stop_tx, emergency_stop_rx) = mpsc::channel();
         spawn_emergency_stop_thread(
             app.clone(),
@@ -90,10 +99,19 @@ impl AppState {
         Self {
             store,
             recorder,
-            playback,
-            triggers: TriggerRuntime::new(app, emergency_stop_tx, emergency_epoch.clone()),
+            playback: playback.clone(),
+            triggers: TriggerRuntime::new(
+                app,
+                emergency_stop_tx,
+                emergency_signal_epoch.clone(),
+                emergency_generation.clone(),
+                emergency_commit_gate.clone(),
+                playback,
+            ),
             record_play_gate,
-            emergency_epoch,
+            emergency_signal_epoch,
+            emergency_generation,
+            emergency_commit_gate,
         }
     }
 }
@@ -113,22 +131,42 @@ fn save_macro(
 
 #[tauri::command]
 fn delete_macro(state: State<'_, AppState>, id: String) -> Result<bool, String> {
-    let removed = state.store.delete(&id).map_err(|error| error.to_string())?;
-    refresh_triggers(&state)?;
-    Ok(removed)
+    let previous_macros = state.store.list();
+    let candidate_macros = previous_macros
+        .iter()
+        .filter(|profile| profile.id != id)
+        .cloned()
+        .collect::<Vec<_>>();
+    state.triggers.refresh(&candidate_macros)?;
+
+    match state.store.delete(&id) {
+        Ok(removed) => Ok(removed),
+        Err(error) => Err(error_after_trigger_rollback(
+            &state,
+            &previous_macros,
+            error.to_string(),
+        )),
+    }
 }
 
 #[tauri::command]
-fn start_recording(app: AppHandle, state: State<'_, AppState>) -> Result<RecordingStatus, String> {
-    let expected_epoch = state.emergency_epoch.load(Ordering::SeqCst);
+fn start_recording(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    expected_emergency_generation: u64,
+) -> Result<RecordingStatus, String> {
     let _gate = state.record_play_gate.lock();
-    ensure_emergency_epoch_unchanged(expected_epoch, &state.emergency_epoch)?;
+    ensure_emergency_command_current(expected_emergency_generation, &state)?;
     state.triggers.ensure_emergency_stop_available()?;
     if state.playback.status().state != PlaybackState::Idle {
         return Err("stop playback before recording".into());
     }
 
     state.recorder.start(app)?;
+    if let Err(error) = ensure_emergency_command_current(expected_emergency_generation, &state) {
+        let _ = state.recorder.discard_active();
+        return Err(error);
+    }
     Ok(RecordingStatus { active: true })
 }
 
@@ -136,23 +174,57 @@ fn start_recording(app: AppHandle, state: State<'_, AppState>) -> Result<Recordi
 fn finish_recording(
     state: State<'_, AppState>,
     mut macro_profile: MacroProfile,
+    expected_emergency_generation: u64,
 ) -> Result<MacroProfile, String> {
-    let expected_epoch = state.emergency_epoch.load(Ordering::SeqCst);
     let _gate = state.record_play_gate.lock();
-    ensure_emergency_epoch_unchanged(expected_epoch, &state.emergency_epoch)?;
+    ensure_emergency_command_current(expected_emergency_generation, &state)?;
 
-    macro_profile.steps = state.recorder.stop()?;
-    ensure_emergency_epoch_unchanged(expected_epoch, &state.emergency_epoch)?;
-    save_macro_and_refresh_triggers(&state, macro_profile)
+    let previous_macros = prepare_macro_save(&state, &macro_profile)?;
+    macro_profile.steps = match state.recorder.capture_for_finalization() {
+        Ok(steps) => steps,
+        Err(error) => {
+            return Err(error_after_trigger_rollback(
+                &state,
+                &previous_macros,
+                error,
+            ));
+        }
+    };
+
+    let emergency_commit = state.emergency_commit_gate.lock();
+    if let Err(error) = ensure_emergency_command_current(expected_emergency_generation, &state) {
+        drop(emergency_commit);
+        return Err(error_after_trigger_rollback(
+            &state,
+            &previous_macros,
+            error,
+        ));
+    }
+    let save_result = state.store.save(macro_profile);
+    drop(emergency_commit);
+
+    match save_result {
+        Ok(saved) => {
+            state.recorder.complete_finalization();
+            Ok(saved)
+        }
+        Err(error) => Err(error_after_trigger_rollback(
+            &state,
+            &previous_macros,
+            error.to_string(),
+        )),
+    }
 }
 
 #[tauri::command]
 fn stop_recording(state: State<'_, AppState>) -> Result<Vec<InputStep>, String> {
+    let _gate = state.record_play_gate.lock();
     state.recorder.stop()
 }
 
 #[tauri::command]
 fn discard_recording(state: State<'_, AppState>) -> Result<RecordingStatus, String> {
+    let _gate = state.record_play_gate.lock();
     state.recorder.discard()?;
     Ok(RecordingStatus { active: false })
 }
@@ -162,10 +234,10 @@ fn play_macro(
     app: AppHandle,
     state: State<'_, AppState>,
     id: String,
+    expected_emergency_generation: u64,
 ) -> Result<PlaybackStatus, String> {
-    let expected_epoch = state.emergency_epoch.load(Ordering::SeqCst);
     let _gate = state.record_play_gate.lock();
-    ensure_emergency_epoch_unchanged(expected_epoch, &state.emergency_epoch)?;
+    ensure_emergency_command_current(expected_emergency_generation, &state)?;
     state.triggers.ensure_emergency_stop_available()?;
     if state.recorder.is_active() {
         return Err("stop or discard the active recording before playback".into());
@@ -175,7 +247,12 @@ fn play_macro(
         .store
         .get(&id)
         .ok_or_else(|| format!("macro '{id}' was not found"))?;
-    state.playback.play(app, profile)
+    state.playback.play(
+        app,
+        profile,
+        state.emergency_signal_epoch.clone(),
+        expected_emergency_generation,
+    )
 }
 
 #[tauri::command]
@@ -239,32 +316,57 @@ fn emergency_stop_hotkey(state: State<'_, AppState>) -> Result<EmergencyStopHotk
     Ok(state.triggers.emergency_stop_hotkey_status())
 }
 
-fn refresh_triggers(state: &State<'_, AppState>) -> Result<(), String> {
-    state.triggers.refresh(&state.store.list())
-}
-
 fn save_macro_and_refresh_triggers(
     state: &State<'_, AppState>,
     macro_profile: MacroProfile,
 ) -> Result<MacroProfile, String> {
+    let previous_macros = prepare_macro_save(state, &macro_profile)?;
+    persist_macro_with_trigger_rollback(state, macro_profile, &previous_macros)
+}
+
+fn prepare_macro_save(
+    state: &State<'_, AppState>,
+    macro_profile: &MacroProfile,
+) -> Result<Vec<MacroProfile>, String> {
     if !macro_profile.has_supported_schema_version() {
         return Err(format!(
             "macro '{}' uses unsupported schema version {}",
             macro_profile.name, macro_profile.schema_version
         ));
     }
-    state.triggers.validate_profile(&macro_profile)?;
+    state.triggers.validate_profile(macro_profile)?;
 
     let previous_macros = state.store.list();
     let candidate_macros = macro_list_after_save(&previous_macros, macro_profile.clone());
     state.triggers.refresh(&candidate_macros)?;
+    Ok(previous_macros)
+}
 
+fn persist_macro_with_trigger_rollback(
+    state: &State<'_, AppState>,
+    macro_profile: MacroProfile,
+    previous_macros: &[MacroProfile],
+) -> Result<MacroProfile, String> {
     match state.store.save(macro_profile) {
         Ok(saved) => Ok(saved),
-        Err(error) => {
-            let _ = state.triggers.refresh(&previous_macros);
-            Err(error.to_string())
-        }
+        Err(error) => Err(error_after_trigger_rollback(
+            state,
+            previous_macros,
+            error.to_string(),
+        )),
+    }
+}
+
+fn error_after_trigger_rollback(
+    state: &State<'_, AppState>,
+    previous_macros: &[MacroProfile],
+    primary_error: String,
+) -> String {
+    match state.triggers.refresh(previous_macros) {
+        Ok(()) => primary_error,
+        Err(rollback_error) => format!(
+            "{primary_error}; failed to restore trigger bindings: {rollback_error}. Restart Auto Macro Clicker before using macro triggers"
+        ),
     }
 }
 
@@ -296,10 +398,10 @@ fn spawn_emergency_stop_thread(
     recorder: Recorder,
     playback: PlaybackRuntime,
     record_play_gate: Arc<Mutex<()>>,
-    rx: mpsc::Receiver<()>,
+    rx: mpsc::Receiver<u64>,
 ) {
     thread::spawn(move || {
-        while rx.recv().is_ok() {
+        while let Ok(generation) = rx.recv() {
             let _gate = record_play_gate.lock();
             let playback_status = playback.stop(&app);
             let recording_stopped = match recorder.discard_active() {
@@ -314,6 +416,7 @@ fn spawn_emergency_stop_thread(
                 "emergency-stop:fired",
                 EmergencyStopStatus {
                     hotkey: DEFAULT_EMERGENCY_STOP_HOTKEY.to_string(),
+                    generation,
                     recording_stopped,
                     playback: playback_status,
                 },
@@ -322,16 +425,25 @@ fn spawn_emergency_stop_thread(
     });
 }
 
-fn ensure_emergency_epoch_unchanged(
-    expected_epoch: u64,
-    emergency_epoch: &AtomicU64,
+fn ensure_emergency_command_current(
+    expected_generation: u64,
+    state: &AppState,
 ) -> Result<(), String> {
-    let current_epoch = emergency_epoch.load(Ordering::SeqCst);
-    if current_epoch == expected_epoch {
+    let signal_epoch = state.emergency_signal_epoch.load(Ordering::SeqCst);
+    let committed_generation = state.emergency_generation.load(Ordering::SeqCst);
+    if emergency_command_is_current(expected_generation, signal_epoch, committed_generation) {
         Ok(())
     } else {
         Err("native input command was cancelled by emergency stop".into())
     }
+}
+
+fn emergency_command_is_current(
+    expected_generation: u64,
+    signal_epoch: u64,
+    committed_generation: u64,
+) -> bool {
+    signal_epoch == expected_generation && committed_generation == expected_generation
 }
 
 pub fn run() {
@@ -378,11 +490,9 @@ mod tests {
 
     #[test]
     fn emergency_epoch_rejects_commands_queued_before_or_during_stop() {
-        let epoch = AtomicU64::new(0);
-        let before_stop = epoch.load(Ordering::SeqCst);
-
-        epoch.fetch_add(1, Ordering::SeqCst);
-        assert!(ensure_emergency_epoch_unchanged(before_stop, &epoch).is_err());
-        assert!(ensure_emergency_epoch_unchanged(1, &epoch).is_ok());
+        assert!(emergency_command_is_current(0, 0, 0));
+        assert!(!emergency_command_is_current(0, 1, 0));
+        assert!(!emergency_command_is_current(0, 1, 1));
+        assert!(emergency_command_is_current(1, 1, 1));
     }
 }

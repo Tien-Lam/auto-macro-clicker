@@ -61,6 +61,10 @@ pub enum TargetSpec {
         process_id: u32,
         #[serde(alias = "exe_name")]
         exe_name: String,
+        #[serde(default, alias = "exe_path")]
+        exe_path: String,
+        #[serde(default, alias = "process_started_at")]
+        process_started_at: String,
         title: String,
     },
 }
@@ -323,6 +327,8 @@ pub struct TargetWindow {
     pub hwnd: isize,
     pub process_id: u32,
     pub exe_name: String,
+    pub exe_path: String,
+    pub process_started_at: String,
     pub title: String,
 }
 
@@ -367,6 +373,7 @@ pub struct TriggerFired {
 #[serde(rename_all = "camelCase")]
 pub struct EmergencyStopStatus {
     pub hotkey: String,
+    pub generation: u64,
     pub recording_stopped: bool,
     pub playback: PlaybackStatus,
 }
@@ -375,6 +382,7 @@ pub struct EmergencyStopStatus {
 #[serde(rename_all = "camelCase")]
 pub struct EmergencyStopHotkeyStatus {
     pub hotkey: String,
+    pub generation: u64,
     pub registered: bool,
     pub error: Option<String>,
 }

@@ -7,7 +7,7 @@ Macro JSON uses `schemaVersion` for compatibility. The current version is `1`.
 Version 1 stores:
 
 - macro identity and display name
-- target mode
+- target mode, including durable executable-path and process-start identity for selected windows
 - trigger settings
 - playback configuration
 - input timeline steps
@@ -22,6 +22,7 @@ Version 1 stores:
 - Imported macros always receive a new local `id`, `createdAt`, and `updatedAt`.
 - Imported steps always receive new local step IDs.
 - Missing optional sections are filled with V1 defaults.
+- Imported or previously stored window targets without durable identity remain readable but are refused for replay until the user refreshes targets and reselects the intended window. This prevents stale HWND/PID reuse from redirecting input.
 - Numeric fields are bounded before save. Integer fields with Rust sizes smaller than JavaScript's safe integer range use the Rust bounds; `u64`-backed millisecond fields are capped at JavaScript's `Number.MAX_SAFE_INTEGER` for JSON precision safety.
 - Unsupported step types are rejected instead of silently dropped.
 - Unsupported hotkey combos and gamepad button names are rejected instead of being saved as dead triggers.

@@ -84,7 +84,7 @@ Current scope:
 
 - Playwright tests under `tests/e2e/`.
 - Browser mock IPC flows for initial load, macro creation, timeline wait-step editing, target selection, and hotkey binding.
-- Regression coverage for stale playback command responses, stale startup snapshots, old-run timer events, and emergency-stop races against pending recording commands.
+- Regression coverage for stale playback command responses, stale startup snapshots, old-run timer events, generation-token rejection of pre-stop native commands, emergency-stop races against recording finalization, and retryable captured recordings after persistence failure.
 
 Planned expansion:
 
@@ -94,7 +94,9 @@ Planned expansion:
 
 Playback state is event-authoritative in the frontend. `play_macro`, `pause_macro`, and `stop_macro` command results are treated as completion snapshots and must not directly call `setPlayback`; the `playback:state` event listener owns that UI state. Startup snapshots from `playback_status` may hydrate playback state only if no playback event arrived while loading.
 
-Recording state has a command-version guard so emergency stop events and newer recording commands cannot be overwritten by late `start_recording`, `stop_recording`, or `discard_recording` completions.
+Recording state has a command-version guard so emergency stop events and newer recording commands cannot be overwritten by late `start_recording`, `finish_recording`, or `discard_recording` completions. Native start/finalize/play commands also carry the latest emergency-stop generation to the backend; requests created before a stop cannot begin after that stop is processed. A failed finalization retains its captured steps as a retryable recording until save succeeds or the user discards it.
+
+Active playback additionally watches the backend's immediate emergency signal epoch. This closes the interval between the Windows hotkey thread receiving `Ctrl+Alt+Esc` and the stop worker updating UI state. Recording finalization and emergency generation commit share an atomic gate so finalization either commits before the stop or remains retryable for the stop worker to discard.
 
 ## Native Input Acceptance
 

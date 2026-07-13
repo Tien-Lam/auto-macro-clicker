@@ -123,6 +123,8 @@ function normalizeTarget(value: unknown): TargetSpec {
     hwnd: boundedInteger(value.hwnd, 0, 0, U64_JSON_MAX),
     processId: boundedInteger(value.processId, 0, 0, U32_MAX),
     exeName: stringValue(value.exeName, "unknown.exe"),
+    exePath: stringValue(value.exePath, ""),
+    processStartedAt: stringValue(value.processStartedAt, ""),
     title: stringValue(value.title, "Imported target"),
   };
 }

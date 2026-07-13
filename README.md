@@ -42,6 +42,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 ## V1 Windows Limitations
 
 - Target-window mode focuses the selected window, then replays input. V1 does not inject input into unfocused/background windows.
+- Saved window targets are bound to the selected executable path and process instance. Reopened or otherwise recycled windows must be refreshed and reselected before replay.
 - Windows can block `SetForegroundWindow` when another app owns foreground focus, when the target is unavailable, or when the target runs at a different privilege level.
 - Windows can block `SendInput` to elevated/admin or secure-desktop targets through UIPI. Run Auto Macro Clicker at the same privilege level as the target or use a normal foreground target.
 - Elevated-window guarantees, image recognition, scripting, cloud sync, and virtual gamepad replay are out of scope for V1.

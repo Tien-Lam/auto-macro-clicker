@@ -13,9 +13,9 @@ use std::{
 use parking_lot::Mutex;
 use tauri::{AppHandle, Emitter};
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, BOOL, HWND, LPARAM, LRESULT, POINT, TRUE, WPARAM},
+    Foundation::{CloseHandle, BOOL, FILETIME, HWND, LPARAM, LRESULT, POINT, TRUE, WPARAM},
     System::Threading::{
-        GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW,
+        GetCurrentThreadId, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW,
         PROCESS_QUERY_LIMITED_INFORMATION,
     },
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
@@ -35,6 +35,34 @@ fn recording_context() -> &'static Mutex<Option<RecordingContext>> {
 #[derive(Clone, Default)]
 pub struct Recorder {
     handle: Arc<Mutex<Option<HookThread>>>,
+    pending_steps: Arc<RecordingDraft>,
+}
+
+#[derive(Default)]
+struct RecordingDraft {
+    steps: Mutex<Option<Vec<InputStep>>>,
+}
+
+impl RecordingDraft {
+    fn get(&self) -> Option<Vec<InputStep>> {
+        self.steps.lock().clone()
+    }
+
+    fn replace(&self, steps: Vec<InputStep>) {
+        *self.steps.lock() = Some(steps);
+    }
+
+    fn take(&self) -> Option<Vec<InputStep>> {
+        self.steps.lock().take()
+    }
+
+    fn clear(&self) {
+        *self.steps.lock() = None;
+    }
+
+    fn is_pending(&self) -> bool {
+        self.steps.lock().is_some()
+    }
 }
 
 struct HookThread {
@@ -54,6 +82,13 @@ struct RecordingContext {
     steps: Vec<InputStep>,
 }
 
+#[derive(Debug)]
+struct ProcessIdentity {
+    exe_name: String,
+    exe_path: String,
+    started_at: String,
+}
+
 impl Recorder {
     pub fn new() -> Self {
         Self::default()
@@ -61,7 +96,7 @@ impl Recorder {
 
     pub fn start(&self, app: AppHandle) -> Result<(), String> {
         let mut active = self.handle.lock();
-        if active.is_some() {
+        if active.is_some() || self.pending_steps.is_pending() {
             return Err("recording is already active".into());
         }
 
@@ -93,6 +128,27 @@ impl Recorder {
     }
 
     pub fn stop(&self) -> Result<Vec<InputStep>, String> {
+        if let Some(steps) = self.pending_steps.take() {
+            return Ok(steps);
+        }
+        self.stop_hook()
+    }
+
+    pub fn capture_for_finalization(&self) -> Result<Vec<InputStep>, String> {
+        if let Some(steps) = self.pending_steps.get() {
+            return Ok(steps);
+        }
+
+        let steps = self.stop_hook()?;
+        self.pending_steps.replace(steps.clone());
+        Ok(steps)
+    }
+
+    pub fn complete_finalization(&self) {
+        self.pending_steps.clear();
+    }
+
+    fn stop_hook(&self) -> Result<Vec<InputStep>, String> {
         let mut active = self.handle.lock();
         let Some(mut hook_thread) = active.take() else {
             return Err("recording is not active".into());
@@ -121,7 +177,8 @@ impl Recorder {
 
     pub fn discard_active(&self) -> Result<bool, String> {
         let mut active = self.handle.lock();
-        let was_active = active.is_some();
+        let had_pending_steps = self.pending_steps.take().is_some();
+        let was_active = active.is_some() || had_pending_steps;
         if let Some(mut hook_thread) = active.take() {
             unsafe {
                 PostThreadMessageW(hook_thread.thread_id, WM_QUIT, 0, 0);
@@ -136,7 +193,7 @@ impl Recorder {
     }
 
     pub fn is_active(&self) -> bool {
-        self.handle.lock().is_some()
+        self.handle.lock().is_some() || self.pending_steps.is_pending()
     }
 }
 
@@ -455,20 +512,28 @@ unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL 
 
     let mut process_id = 0u32;
     GetWindowThreadProcessId(hwnd, &mut process_id);
-    let exe_name = process_exe_name(process_id).unwrap_or_else(|| format!("pid:{}", process_id));
+    let identity = process_identity(process_id);
 
     let targets = &mut *(lparam as *mut Vec<TargetWindow>);
     targets.push(TargetWindow {
         hwnd: hwnd as isize,
         process_id,
-        exe_name,
+        exe_name: identity
+            .as_ref()
+            .map(|value| value.exe_name.clone())
+            .unwrap_or_else(|| format!("pid:{process_id}")),
+        exe_path: identity
+            .as_ref()
+            .map(|value| value.exe_path.clone())
+            .unwrap_or_default(),
+        process_started_at: identity.map(|value| value.started_at).unwrap_or_default(),
         title,
     });
 
     TRUE
 }
 
-fn process_exe_name(process_id: u32) -> Option<String> {
+fn process_identity(process_id: u32) -> Option<ProcessIdentity> {
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process_id);
         if handle.is_null() {
@@ -477,22 +542,45 @@ fn process_exe_name(process_id: u32) -> Option<String> {
 
         let mut buffer = vec![0u16; 32768];
         let mut size = buffer.len() as u32;
-        let ok = QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut size);
+        let path_ok = QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut size);
+        let mut creation_time = zeroed::<FILETIME>();
+        let mut exit_time = zeroed::<FILETIME>();
+        let mut kernel_time = zeroed::<FILETIME>();
+        let mut user_time = zeroed::<FILETIME>();
+        let times_ok = GetProcessTimes(
+            handle,
+            &mut creation_time,
+            &mut exit_time,
+            &mut kernel_time,
+            &mut user_time,
+        );
         CloseHandle(handle);
 
-        if ok == 0 || size == 0 {
+        if path_ok == 0 || times_ok == 0 || size == 0 {
             return None;
         }
 
-        let path = String::from_utf16_lossy(&buffer[..size as usize]);
-        Some(
-            Path::new(&path)
-                .file_name()
-                .and_then(|item| item.to_str())
-                .unwrap_or(&path)
-                .to_string(),
-        )
+        let exe_path = String::from_utf16_lossy(&buffer[..size as usize]);
+        let exe_name = Path::new(&exe_path)
+            .file_name()
+            .and_then(|item| item.to_str())
+            .unwrap_or(&exe_path)
+            .to_string();
+        let started_at = ((u64::from(creation_time.dwHighDateTime) << 32)
+            | u64::from(creation_time.dwLowDateTime))
+        .to_string();
+
+        Some(ProcessIdentity {
+            exe_name,
+            exe_path,
+            started_at,
+        })
     }
+}
+
+#[cfg(feature = "native-test-harness")]
+pub fn process_identity_for_native_test(process_id: u32) -> Option<(String, String)> {
+    process_identity(process_id).map(|identity| (identity.exe_path, identity.started_at))
 }
 
 pub fn focus_target(target: &TargetSpec) -> Result<(), String> {
@@ -500,6 +588,8 @@ pub fn focus_target(target: &TargetSpec) -> Result<(), String> {
         hwnd,
         process_id,
         exe_name,
+        exe_path,
+        process_started_at,
         title,
         ..
     } = target
@@ -526,7 +616,13 @@ pub fn focus_target(target: &TargetSpec) -> Result<(), String> {
                 current_process_id,
             ));
         }
-        ensure_process_exe_matches(current_process_id, title, exe_name)?;
+        ensure_process_identity_matches(
+            current_process_id,
+            title,
+            exe_name,
+            exe_path,
+            process_started_at,
+        )?;
 
         if IsIconic(hwnd) != 0 {
             ShowWindow(hwnd, SW_RESTORE);
@@ -551,6 +647,8 @@ pub fn before_play_step(target: &TargetSpec, step: &InputStep) -> Result<(), Str
         hwnd,
         process_id,
         exe_name,
+        exe_path,
+        process_started_at,
         title,
         ..
     } = target
@@ -577,6 +675,13 @@ pub fn before_play_step(target: &TargetSpec, step: &InputStep) -> Result<(), Str
                 current_process_id,
             ));
         }
+        ensure_process_identity_matches(
+            current_process_id,
+            title,
+            exe_name,
+            exe_path,
+            process_started_at,
+        )?;
 
         let foreground = GetForegroundWindow();
         if foreground != hwnd {
@@ -592,29 +697,46 @@ pub fn before_play_step(target: &TargetSpec, step: &InputStep) -> Result<(), Str
     Ok(())
 }
 
-fn ensure_process_exe_matches(
+fn ensure_process_identity_matches(
     process_id: u32,
     title: &str,
     expected_exe_name: &str,
+    expected_exe_path: &str,
+    expected_started_at: &str,
 ) -> Result<(), String> {
-    let actual_exe_name = process_exe_name(process_id);
-    validate_process_exe_identity(title, expected_exe_name, actual_exe_name.as_deref())
+    let actual = process_identity(process_id);
+    validate_process_identity(
+        title,
+        expected_exe_name,
+        expected_exe_path,
+        expected_started_at,
+        actual.as_ref(),
+    )
 }
 
-fn validate_process_exe_identity(
+fn validate_process_identity(
     title: &str,
     expected_exe_name: &str,
-    actual_exe_name: Option<&str>,
+    expected_exe_path: &str,
+    expected_started_at: &str,
+    actual: Option<&ProcessIdentity>,
 ) -> Result<(), String> {
-    if expected_exe_name.starts_with("pid:") {
-        return Ok(());
+    if expected_exe_path.is_empty() || expected_started_at.is_empty() {
+        return Err(target_identity_missing_message(title, expected_exe_name));
     }
 
-    match actual_exe_name {
-        Some(actual) if actual.eq_ignore_ascii_case(expected_exe_name) => Ok(()),
-        Some(actual) => Err(target_executable_changed_message(
+    match actual {
+        Some(actual)
+            if actual.exe_path.eq_ignore_ascii_case(expected_exe_path)
+                && actual.started_at == expected_started_at =>
+        {
+            Ok(())
+        }
+        Some(actual) => Err(target_identity_changed_message(
             title,
             expected_exe_name,
+            expected_exe_path,
+            expected_started_at,
             actual,
         )),
         None => Err(target_executable_unverified_message(
@@ -660,25 +782,62 @@ fn mouse_point_for_step(step: &InputStep) -> Option<(i32, i32)> {
     }
 }
 
-pub fn play_step(step: &InputStep) -> Result<(), String> {
+pub fn play_step(
+    target: &TargetSpec,
+    step: &InputStep,
+    is_cancelled: impl Fn() -> bool,
+) -> Result<bool, String> {
     match step {
-        InputStep::KeyDown { vk, scan_code, .. } => send_key(*vk, *scan_code, false),
-        InputStep::KeyUp { vk, scan_code, .. } => send_key(*vk, *scan_code, true),
-        InputStep::MouseMove { x, y, .. } => set_cursor(*x, *y),
+        InputStep::KeyDown { vk, scan_code, .. } => {
+            send_key(*vk, *scan_code, false)?;
+            Ok(true)
+        }
+        InputStep::KeyUp { vk, scan_code, .. } => {
+            send_key(*vk, *scan_code, true)?;
+            Ok(true)
+        }
+        InputStep::MouseMove { x, y, .. } => {
+            set_cursor(*x, *y)?;
+            Ok(true)
+        }
         InputStep::MouseDown { button, x, y, .. } => {
             set_cursor(*x, *y)?;
-            send_mouse_button(*button, true)
+            if !pointer_action_is_safe(target, step, &is_cancelled)? {
+                return Ok(false);
+            }
+            send_mouse_button(*button, true)?;
+            Ok(true)
         }
         InputStep::MouseUp { button, x, y, .. } => {
             set_cursor(*x, *y)?;
-            send_mouse_button(*button, false)
+            if !pointer_action_is_safe(target, step, &is_cancelled)? {
+                return Ok(false);
+            }
+            send_mouse_button(*button, false)?;
+            Ok(true)
         }
         InputStep::Wheel { delta, x, y, .. } => {
             set_cursor(*x, *y)?;
-            send_mouse_wheel(*delta)
+            if !pointer_action_is_safe(target, step, &is_cancelled)? {
+                return Ok(false);
+            }
+            send_mouse_wheel(*delta)?;
+            Ok(true)
         }
-        InputStep::Wait { .. } => Ok(()),
+        InputStep::Wait { .. } => Ok(true),
     }
+}
+
+fn pointer_action_is_safe(
+    target: &TargetSpec,
+    step: &InputStep,
+    is_cancelled: &impl Fn() -> bool,
+) -> Result<bool, String> {
+    if is_cancelled() {
+        return Ok(false);
+    }
+    before_play_step(target, step)?;
+    Ok(!is_cancelled())
 }
 
 pub fn release_step(step: &InputStep) -> Result<(), String> {
@@ -868,16 +1027,27 @@ fn target_changed_message(
     )
 }
 
-fn target_executable_changed_message(
+fn target_identity_missing_message(title: &str, expected_exe_name: &str) -> String {
+    format!(
+        "Target validation failed for {}: this saved target lacks a durable process identity. Refresh targets and reselect the intended window before replay, or switch to Global target.",
+        target_name(title, expected_exe_name)
+    )
+}
+
+fn target_identity_changed_message(
     title: &str,
     expected_exe_name: &str,
-    actual_exe_name: &str,
+    expected_exe_path: &str,
+    expected_started_at: &str,
+    actual: &ProcessIdentity,
 ) -> String {
     format!(
-        "Target window changed: {} now belongs to executable '{}' instead of expected executable '{}'. Refresh targets and select the intended window before replay.",
+        "Target window changed: {} no longer matches the selected process instance (expected path '{}' and start token '{}', found path '{}' and start token '{}'). Refresh targets and select the intended window before replay.",
         target_name(title, expected_exe_name),
-        actual_exe_name,
-        expected_exe_name
+        expected_exe_path,
+        expected_started_at,
+        actual.exe_path,
+        actual.started_at
     )
 }
 
@@ -1075,6 +1245,26 @@ mod tests {
     }
 
     #[test]
+    fn captured_recording_remains_active_until_finalization_commits_or_discards() {
+        let draft = RecordingDraft::default();
+        let steps = vec![InputStep::Wait {
+            id: new_step_id(),
+            enabled: true,
+            delay_ms: 0,
+            duration_ms: 25,
+        }];
+        draft.replace(steps.clone());
+        assert!(draft.is_pending());
+        assert_eq!(draft.get().unwrap().len(), 1);
+        assert_eq!(draft.take().unwrap().len(), steps.len());
+        assert!(!draft.is_pending());
+
+        draft.replace(Vec::new());
+        draft.clear();
+        assert!(!draft.is_pending());
+    }
+
+    #[test]
     fn focus_failure_message_is_actionable() {
         let error = std::io::Error::from_raw_os_error(5);
         let message = target_focus_error_message("Admin Tool", "admin.exe", &error);
@@ -1118,8 +1308,9 @@ mod tests {
 
     #[test]
     fn executable_identity_fails_closed_when_query_is_unavailable() {
-        let error = validate_process_exe_identity("Editor", "editor.exe", None)
-            .expect_err("known executable targets must be verifiable");
+        let error =
+            validate_process_identity("Editor", "editor.exe", "C:\\Apps\\editor.exe", "123", None)
+                .expect_err("known executable targets must be verifiable");
 
         assert!(error.contains("Target validation failed"));
         assert!(error.contains("could not verify the target executable"));
@@ -1128,8 +1319,33 @@ mod tests {
     }
 
     #[test]
-    fn executable_identity_allows_explicit_pid_fallback_and_case_insensitive_match() {
-        validate_process_exe_identity("Restricted", "pid:123", None).unwrap();
-        validate_process_exe_identity("Editor", "Editor.EXE", Some("editor.exe")).unwrap();
+    fn process_identity_requires_durable_fields_and_matches_path_case_insensitively() {
+        let missing = validate_process_identity("Old", "old.exe", "", "", None)
+            .expect_err("legacy targets without durable identity must be rejected");
+        assert!(missing.contains("lacks a durable process identity"));
+
+        let actual = ProcessIdentity {
+            exe_name: "editor.exe".into(),
+            exe_path: "c:\\apps\\editor.exe".into(),
+            started_at: "123".into(),
+        };
+        validate_process_identity(
+            "Editor",
+            "Editor.EXE",
+            "C:\\Apps\\Editor.exe",
+            "123",
+            Some(&actual),
+        )
+        .unwrap();
+
+        let error = validate_process_identity(
+            "Editor",
+            "Editor.EXE",
+            "C:\\Apps\\Editor.exe",
+            "124",
+            Some(&actual),
+        )
+        .expect_err("a recycled process must be rejected");
+        assert!(error.contains("no longer matches the selected process instance"));
     }
 }

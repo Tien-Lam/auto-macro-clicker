@@ -1,6 +1,6 @@
 use std::{
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
     },
     thread,
@@ -33,6 +33,7 @@ struct PlaybackInner {
 struct PlaybackCancel {
     flag: Arc<AtomicBool>,
     dispatch_gate: Arc<Mutex<()>>,
+    emergency_epoch: Option<(Arc<AtomicU64>, u64)>,
 }
 
 impl PlaybackCancel {
@@ -44,6 +45,14 @@ impl PlaybackCancel {
         Self {
             flag,
             dispatch_gate: Arc::new(Mutex::new(())),
+            emergency_epoch: None,
+        }
+    }
+
+    fn with_emergency_epoch(emergency_epoch: Arc<AtomicU64>, expected_epoch: u64) -> Self {
+        Self {
+            emergency_epoch: Some((emergency_epoch, expected_epoch)),
+            ..Self::new()
         }
     }
 
@@ -55,6 +64,10 @@ impl PlaybackCancel {
 
     fn is_cancelled(&self) -> bool {
         self.flag.load(Ordering::SeqCst)
+            || self
+                .emergency_epoch
+                .as_ref()
+                .is_some_and(|(epoch, expected)| epoch.load(Ordering::SeqCst) != *expected)
     }
 
     fn flag(&self) -> &AtomicBool {
@@ -99,8 +112,14 @@ impl PlaybackRuntime {
         self.inner.lock().status.clone()
     }
 
-    pub fn play(&self, app: AppHandle, profile: MacroProfile) -> Result<PlaybackStatus, String> {
-        let cancel = PlaybackCancel::new();
+    pub fn play(
+        &self,
+        app: AppHandle,
+        profile: MacroProfile,
+        emergency_epoch: Arc<AtomicU64>,
+        expected_epoch: u64,
+    ) -> Result<PlaybackStatus, String> {
+        let cancel = PlaybackCancel::with_emergency_epoch(emergency_epoch, expected_epoch);
         let paused = Arc::new(AtomicBool::new(false));
         let status = PlaybackStatus {
             state: PlaybackState::Running,
@@ -172,6 +191,13 @@ impl PlaybackRuntime {
         self.stop_with_emitter(|status| {
             let _ = app.emit("playback:state", status);
         })
+    }
+
+    pub fn request_cancel(&self) {
+        let cancel = self.inner.lock().cancel.clone();
+        if let Some(cancel) = cancel {
+            cancel.request();
+        }
     }
 
     fn stop_with_emitter(&self, emit: impl FnMut(PlaybackStatus)) -> PlaybackStatus {
@@ -335,8 +361,13 @@ fn run_profile_inner(
                     return Ok(());
                 }
             } else {
-                let dispatched =
-                    dispatch_input_step_if_not_cancelled(&cancel, step, held_inputs, before_input)?;
+                let dispatched = dispatch_input_step_if_not_cancelled(
+                    &cancel,
+                    &profile.target,
+                    step,
+                    held_inputs,
+                    before_input,
+                )?;
                 if !dispatched {
                     return Ok(());
                 }
@@ -401,16 +432,21 @@ impl HeldInput {
 }
 
 fn play_step_with_tracking(
+    target: &crate::model::TargetSpec,
     step: &InputStep,
     held_inputs: &mut Vec<HeldInput>,
-) -> Result<(), String> {
-    platform::play_step(step)?;
+    cancel: &PlaybackCancel,
+) -> Result<bool, String> {
+    if !platform::play_step(target, step, || cancel.is_cancelled())? {
+        return Ok(false);
+    }
     remember_or_forget_held_input(held_inputs, step);
-    Ok(())
+    Ok(true)
 }
 
 fn dispatch_input_step_if_not_cancelled(
     cancel: &PlaybackCancel,
+    target: &crate::model::TargetSpec,
     step: &InputStep,
     held_inputs: &mut Vec<HeldInput>,
     before_input: &mut impl FnMut(&InputStep) -> Result<(), String>,
@@ -432,8 +468,7 @@ fn dispatch_input_step_if_not_cancelled(
         return Ok(false);
     }
 
-    play_step_with_tracking(step, held_inputs)?;
-    Ok(true)
+    play_step_with_tracking(target, step, held_inputs, cancel)
 }
 
 fn release_held_step_after_guard_failure(
@@ -816,6 +851,16 @@ mod tests {
             .recv_timeout(Duration::from_secs(1))
             .expect("request should finish after the dispatch gate is released"));
         requester.join().expect("cancel requester should not panic");
+    }
+
+    #[test]
+    fn emergency_epoch_cancels_playback_without_waiting_for_stop_worker() {
+        let emergency_epoch = Arc::new(AtomicU64::new(3));
+        let cancel = PlaybackCancel::with_emergency_epoch(emergency_epoch.clone(), 3);
+
+        assert!(!cancel.is_cancelled());
+        emergency_epoch.store(4, Ordering::SeqCst);
+        assert!(cancel.is_cancelled());
     }
 
     fn assert_transition_event_precedes_finish<F>(

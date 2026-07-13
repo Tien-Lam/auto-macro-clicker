@@ -150,6 +150,39 @@ describe("macro utilities", () => {
     });
   });
 
+  it("preserves durable window identity and marks legacy targets for reselection", () => {
+    const current = parseImportedMacroJson(
+      JSON.stringify({
+        target: {
+          kind: "window",
+          hwnd: 123,
+          processId: 456,
+          exeName: "editor.exe",
+          exePath: "C:\\Apps\\editor.exe",
+          processStartedAt: "133700000000000001",
+          title: "Editor",
+        },
+      }),
+    );
+    expect(current.target).toMatchObject({
+      exePath: "C:\\Apps\\editor.exe",
+      processStartedAt: "133700000000000001",
+    });
+
+    const legacy = parseImportedMacroJson(
+      JSON.stringify({
+        target: {
+          kind: "window",
+          hwnd: 123,
+          processId: 456,
+          exeName: "editor.exe",
+          title: "Editor",
+        },
+      }),
+    );
+    expect(legacy.target).toMatchObject({ exePath: "", processStartedAt: "" });
+  });
+
   it("assigns fresh step ids during import normalization", () => {
     const macro = parseImportedMacroJson(
       JSON.stringify({

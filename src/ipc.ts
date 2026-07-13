@@ -3,6 +3,7 @@ import { listen as tauriListen, type EventCallback, type UnlistenFn } from "@tau
 import { createEmptyMacro } from "./macro-utils";
 import type {
   EmergencyStopHotkeyStatus,
+  EmergencyStopStatus,
   GamepadInfo,
   InputStep,
   MacroProfile,
@@ -18,6 +19,7 @@ const isTauri = "__TAURI_INTERNALS__" in window;
 const emergencyStopHotkey = "Ctrl+Alt+Esc";
 const defaultEmergencyStopHotkeyStatus = {
   hotkey: emergencyStopHotkey,
+  generation: 0,
   registered: true,
   error: null,
 };
@@ -74,6 +76,7 @@ let mockMacros: MacroProfile[] = [
   },
 ];
 let mockRecording = false;
+let mockEmergencyGeneration = 0;
 let mockPlayback: PlaybackStatus = { state: "idle", macroId: null };
 let mockPlaybackRunId = 0;
 let mockPlaybackIdleTimer: number | null = null;
@@ -132,14 +135,12 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
     window.setTimeout(() => {
       const recordingWasActive = mockRecording;
       mockRecording = false;
-      emitMock("emergency-stop:fired", {
-        hotkey: emergencyStopHotkey,
-        recordingStopped:
-          emergencyStopDuringStartRecording ||
+      emitMockEmergencyStop(
+        emergencyStopDuringStartRecording ||
           emergencyStopDuringRecordingFinalization ||
           recordingWasActive,
-        playback: mockPlayback,
-      });
+        mockPlayback,
+      );
     }, mockEmergencyStopDuringStopRecordingErrorFirstEnabled() ? 160 : 40);
   }
 
@@ -167,19 +168,21 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       return (mockMacros.length !== before) as T;
     }
     case "start_recording":
+      assertCurrentEmergencyGeneration(args);
       if (emergencyStopDuringStartRecording) {
         throw new Error("native input command was cancelled by emergency stop");
       }
       mockRecording = true;
       return { active: true } as RecordingStatus as T;
     case "finish_recording": {
-      mockRecording = false;
+      assertCurrentEmergencyGeneration(args);
       if (emergencyStopDuringRecordingFinalization) {
         throw new Error("native input command was cancelled by emergency stop");
       }
       if (mockRecordingFinalizationFailureEnabled()) {
         throw new Error("failed to persist finalized recording");
       }
+      mockRecording = false;
       const macroProfile = args?.macroProfile as MacroProfile;
       const next = {
         ...macroProfile,
@@ -205,6 +208,7 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
         active: mockRecording || mockRecordingActiveHydrationEnabled(),
       } as RecordingStatus as T;
     case "play_macro": {
+      assertCurrentEmergencyGeneration(args);
       clearMockPlaybackIdleTimer();
       mockPlaybackRunId += 1;
       const runId = mockPlaybackRunId;
@@ -216,11 +220,7 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
           if (runId !== mockPlaybackRunId) return;
           mockPlayback = { state: "stopping", macroId: args?.id as string };
           emitMock("playback:state", mockPlayback);
-          emitMock("emergency-stop:fired", {
-            hotkey: emergencyStopHotkey,
-            recordingStopped: false,
-            playback: mockPlayback,
-          });
+          emitMockEmergencyStop(false, mockPlayback);
         }, 40);
         mockPlaybackIdleTimer = window.setTimeout(() => {
           if (runId !== mockPlaybackRunId) return;
@@ -292,18 +292,24 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
           hwnd: 1001,
           processId: 4242,
           exeName: "notepad.exe",
+          exePath: "C:\\Windows\\System32\\notepad.exe",
+          processStartedAt: "133700000000000001",
           title: "Untitled - Notepad",
         },
         {
           hwnd: 1002,
           processId: 4555,
           exeName: "chrome.exe",
+          exePath: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+          processStartedAt: "133700000000000002",
           title: "Example target window",
         },
         {
           hwnd: 9001,
           processId: 9001,
           exeName: "admin-tool.exe",
+          exePath: "C:\\Tools\\admin-tool.exe",
+          processStartedAt: "133700000000000003",
           title: "Elevated Admin Tool",
         },
       ] as TargetWindow[] as T;
@@ -389,12 +395,32 @@ function mockEmergencyStopHotkeyStatus(): EmergencyStopHotkeyStatus {
   if (mockEmergencyStopUnavailableEnabled()) {
     return {
       hotkey: emergencyStopHotkey,
+      generation: mockEmergencyGeneration,
       registered: false,
       error: `${emergencyStopHotkey} could not be registered: already in use`,
     };
   }
 
-  return defaultEmergencyStopHotkeyStatus;
+  return { ...defaultEmergencyStopHotkeyStatus, generation: mockEmergencyGeneration };
+}
+
+function assertCurrentEmergencyGeneration(args: CommandArgs): void {
+  if (args?.expectedEmergencyGeneration !== mockEmergencyGeneration) {
+    throw new Error("native input command was cancelled by emergency stop");
+  }
+}
+
+function emitMockEmergencyStop(
+  recordingStopped: boolean,
+  playback: PlaybackStatus,
+): void {
+  mockEmergencyGeneration += 1;
+  emitMock("emergency-stop:fired", {
+    hotkey: emergencyStopHotkey,
+    generation: mockEmergencyGeneration,
+    recordingStopped,
+    playback,
+  } satisfies EmergencyStopStatus);
 }
 
 function clearMockPlaybackIdleTimer() {

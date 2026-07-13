@@ -9,12 +9,13 @@ use std::{
 use std::sync::atomic::Ordering;
 
 use gilrs::{EventType, Gilrs};
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use tauri::{AppHandle, Emitter};
 
 use crate::model::{
     EmergencyStopHotkeyStatus, GamepadInfo, MacroProfile, TriggerFired, TriggerSpec,
 };
+use crate::playback::PlaybackRuntime;
 
 pub const DEFAULT_EMERGENCY_STOP_HOTKEY: &str = "Ctrl+Alt+Esc";
 
@@ -27,11 +28,21 @@ pub struct TriggerRuntime {
 impl TriggerRuntime {
     pub fn new(
         app: AppHandle,
-        emergency_stop_tx: mpsc::Sender<()>,
-        emergency_epoch: Arc<AtomicU64>,
+        emergency_stop_tx: mpsc::Sender<u64>,
+        emergency_signal_epoch: Arc<AtomicU64>,
+        emergency_generation: Arc<AtomicU64>,
+        emergency_commit_gate: Arc<Mutex<()>>,
+        playback: PlaybackRuntime,
     ) -> Self {
         Self {
-            hotkeys: HotkeyRuntime::new(app.clone(), emergency_stop_tx, emergency_epoch),
+            hotkeys: HotkeyRuntime::new(
+                app.clone(),
+                emergency_stop_tx,
+                emergency_signal_epoch,
+                emergency_generation,
+                emergency_commit_gate,
+                playback,
+            ),
             gamepads: GamepadRuntime::new(app),
         }
     }
@@ -205,6 +216,7 @@ fn spawn_gamepad_thread(
 struct HotkeyRuntime {
     tx: mpsc::Sender<HotkeyCommand>,
     emergency_stop_status: Arc<RwLock<EmergencyStopHotkeyStatus>>,
+    emergency_generation: Arc<AtomicU64>,
 }
 
 #[cfg(windows)]
@@ -213,36 +225,50 @@ enum HotkeyCommand {
 }
 
 #[cfg(windows)]
+#[derive(Clone)]
+struct EmergencyStopSignal {
+    tx: mpsc::Sender<u64>,
+    signal_epoch: Arc<AtomicU64>,
+    generation: Arc<AtomicU64>,
+    commit_gate: Arc<Mutex<()>>,
+    playback: PlaybackRuntime,
+}
+
+#[cfg(windows)]
 impl HotkeyRuntime {
     fn new(
         app: AppHandle,
-        emergency_stop_tx: mpsc::Sender<()>,
-        emergency_epoch: Arc<AtomicU64>,
+        emergency_stop_tx: mpsc::Sender<u64>,
+        emergency_signal_epoch: Arc<AtomicU64>,
+        emergency_generation: Arc<AtomicU64>,
+        emergency_commit_gate: Arc<Mutex<()>>,
+        playback: PlaybackRuntime,
     ) -> Self {
         let (tx, rx) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::channel();
         let emergency_stop_status = Arc::new(RwLock::new(EmergencyStopHotkeyStatus {
             hotkey: DEFAULT_EMERGENCY_STOP_HOTKEY.to_string(),
+            generation: 0,
             registered: false,
             error: Some("emergency stop hotkey has not been registered yet".into()),
         }));
+        let thread_emergency_generation = emergency_generation.clone();
+        let emergency_stop = EmergencyStopSignal {
+            tx: emergency_stop_tx,
+            signal_epoch: emergency_signal_epoch,
+            generation: thread_emergency_generation,
+            commit_gate: emergency_commit_gate,
+            playback,
+        };
         thread::spawn({
             let status = emergency_stop_status.clone();
-            move || {
-                hotkey_thread(
-                    app,
-                    rx,
-                    emergency_stop_tx,
-                    emergency_epoch,
-                    status,
-                    ready_tx,
-                )
-            }
+            move || hotkey_thread(app, rx, emergency_stop, status, ready_tx)
         });
 
         if ready_rx.recv_timeout(Duration::from_secs(2)).is_err() {
             *emergency_stop_status.write() = EmergencyStopHotkeyStatus {
                 hotkey: DEFAULT_EMERGENCY_STOP_HOTKEY.to_string(),
+                generation: emergency_generation.load(Ordering::SeqCst),
                 registered: false,
                 error: Some("timed out while registering emergency stop hotkey".into()),
             };
@@ -251,6 +277,7 @@ impl HotkeyRuntime {
         Self {
             tx,
             emergency_stop_status,
+            emergency_generation,
         }
     }
 
@@ -265,7 +292,9 @@ impl HotkeyRuntime {
     }
 
     fn emergency_stop_hotkey_status(&self) -> EmergencyStopHotkeyStatus {
-        self.emergency_stop_status.read().clone()
+        let mut status = self.emergency_stop_status.read().clone();
+        status.generation = self.emergency_generation.load(Ordering::SeqCst);
+        status
     }
 }
 
@@ -277,8 +306,11 @@ struct HotkeyRuntime;
 impl HotkeyRuntime {
     fn new(
         _app: AppHandle,
-        _emergency_stop_tx: mpsc::Sender<()>,
-        _emergency_epoch: Arc<AtomicU64>,
+        _emergency_stop_tx: mpsc::Sender<u64>,
+        _emergency_signal_epoch: Arc<AtomicU64>,
+        _emergency_generation: Arc<AtomicU64>,
+        _emergency_commit_gate: Arc<Mutex<()>>,
+        _playback: PlaybackRuntime,
     ) -> Self {
         Self
     }
@@ -290,6 +322,7 @@ impl HotkeyRuntime {
     fn emergency_stop_hotkey_status(&self) -> EmergencyStopHotkeyStatus {
         EmergencyStopHotkeyStatus {
             hotkey: DEFAULT_EMERGENCY_STOP_HOTKEY.to_string(),
+            generation: 0,
             registered: false,
             error: Some("global emergency stop is only implemented on Windows in v1".into()),
         }
@@ -300,8 +333,7 @@ impl HotkeyRuntime {
 fn hotkey_thread(
     app: AppHandle,
     rx: mpsc::Receiver<HotkeyCommand>,
-    emergency_stop_tx: mpsc::Sender<()>,
-    emergency_epoch: Arc<AtomicU64>,
+    emergency_stop: EmergencyStopSignal,
     emergency_stop_status: Arc<RwLock<EmergencyStopHotkeyStatus>>,
     ready_tx: mpsc::Sender<()>,
 ) {
@@ -329,6 +361,7 @@ fn hotkey_thread(
             if RegisterHotKey(null_mut(), EMERGENCY_STOP_ID, parsed.modifiers, parsed.vk) == 0 {
                 EmergencyStopHotkeyStatus {
                     hotkey: DEFAULT_EMERGENCY_STOP_HOTKEY.to_string(),
+                    generation: 0,
                     registered: false,
                     error: Some(format!(
                         "{} could not be registered: {}",
@@ -340,6 +373,7 @@ fn hotkey_thread(
                 emergency_stop_registered = true;
                 EmergencyStopHotkeyStatus {
                     hotkey: DEFAULT_EMERGENCY_STOP_HOTKEY.to_string(),
+                    generation: 0,
                     registered: true,
                     error: None,
                 }
@@ -347,6 +381,7 @@ fn hotkey_thread(
         },
         Err(error) => EmergencyStopHotkeyStatus {
             hotkey: DEFAULT_EMERGENCY_STOP_HOTKEY.to_string(),
+            generation: 0,
             registered: false,
             error: Some(format!(
                 "{} is not a valid emergency stop hotkey: {error}",
@@ -457,7 +492,7 @@ fn hotkey_thread(
                 if msg.message == WM_HOTKEY {
                     let id = msg.wParam as i32;
                     if id == EMERGENCY_STOP_ID && emergency_stop_registered {
-                        let _ = signal_emergency_stop(&emergency_epoch, &emergency_stop_tx);
+                        let _ = signal_emergency_stop(&emergency_stop);
                     } else if let Some(binding) = registered.get(&id) {
                         let _ = app.emit(
                             "trigger:fired",
@@ -479,13 +514,16 @@ fn hotkey_thread(
 }
 
 #[cfg(windows)]
-fn signal_emergency_stop(
-    emergency_epoch: &AtomicU64,
-    emergency_stop_tx: &mpsc::Sender<()>,
-) -> Result<(), String> {
-    emergency_epoch.fetch_add(1, Ordering::SeqCst);
-    emergency_stop_tx
-        .send(())
+fn signal_emergency_stop(emergency_stop: &EmergencyStopSignal) -> Result<(), String> {
+    let generation = emergency_stop.signal_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+    emergency_stop.playback.request_cancel();
+    let _gate = emergency_stop.commit_gate.lock();
+    emergency_stop
+        .generation
+        .store(generation, Ordering::SeqCst);
+    emergency_stop
+        .tx
+        .send(generation)
         .map_err(|error| format!("failed to queue emergency stop: {error}"))
 }
 
@@ -657,6 +695,7 @@ mod tests {
     fn rejects_native_input_when_emergency_stop_is_unavailable() {
         let status = EmergencyStopHotkeyStatus {
             hotkey: DEFAULT_EMERGENCY_STOP_HOTKEY.into(),
+            generation: 0,
             registered: false,
             error: Some("already in use".into()),
         };
@@ -672,6 +711,7 @@ mod tests {
     fn allows_native_input_when_emergency_stop_is_registered() {
         let status = EmergencyStopHotkeyStatus {
             hotkey: DEFAULT_EMERGENCY_STOP_HOTKEY.into(),
+            generation: 0,
             registered: true,
             error: None,
         };
@@ -682,11 +722,51 @@ mod tests {
     #[test]
     fn emergency_epoch_advances_before_stop_is_queued() {
         let epoch = AtomicU64::new(7);
+        let generation = AtomicU64::new(7);
+        let commit_gate = Mutex::new(());
+        let playback = PlaybackRuntime::new();
         let (tx, rx) = mpsc::channel();
+        let emergency_stop = EmergencyStopSignal {
+            tx,
+            signal_epoch: Arc::new(epoch),
+            generation: Arc::new(generation),
+            commit_gate: Arc::new(commit_gate),
+            playback,
+        };
 
-        signal_emergency_stop(&epoch, &tx).unwrap();
+        signal_emergency_stop(&emergency_stop).unwrap();
 
-        assert_eq!(epoch.load(Ordering::SeqCst), 8);
-        rx.try_recv().expect("emergency stop should be queued");
+        assert_eq!(emergency_stop.signal_epoch.load(Ordering::SeqCst), 8);
+        assert_eq!(emergency_stop.generation.load(Ordering::SeqCst), 8);
+        assert_eq!(rx.try_recv().expect("emergency stop should be queued"), 8);
+    }
+
+    #[test]
+    fn emergency_signal_is_immediate_but_queueing_waits_for_atomic_commit_gate() {
+        let commit_gate = Arc::new(Mutex::new(()));
+        let held_commit = commit_gate.lock();
+        let (tx, rx) = mpsc::channel();
+        let emergency_stop = EmergencyStopSignal {
+            tx,
+            signal_epoch: Arc::new(AtomicU64::new(2)),
+            generation: Arc::new(AtomicU64::new(2)),
+            commit_gate: commit_gate.clone(),
+            playback: PlaybackRuntime::new(),
+        };
+        let request = emergency_stop.clone();
+        let signal = thread::spawn(move || signal_emergency_stop(&request));
+
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while emergency_stop.signal_epoch.load(Ordering::SeqCst) != 3 && Instant::now() < deadline {
+            thread::yield_now();
+        }
+        assert_eq!(emergency_stop.signal_epoch.load(Ordering::SeqCst), 3);
+        assert_eq!(emergency_stop.generation.load(Ordering::SeqCst), 2);
+        assert!(rx.try_recv().is_err());
+
+        drop(held_commit);
+        signal.join().unwrap().unwrap();
+        assert_eq!(emergency_stop.generation.load(Ordering::SeqCst), 3);
+        assert_eq!(rx.try_recv().unwrap(), 3);
     }
 }

@@ -5,6 +5,8 @@ export type TargetSpec =
       hwnd: number;
       processId: number;
       exeName: string;
+      exePath: string;
+      processStartedAt: string;
       title: string;
     };
 
@@ -87,6 +89,8 @@ export interface TargetWindow {
   hwnd: number;
   processId: number;
   exeName: string;
+  exePath: string;
+  processStartedAt: string;
   title: string;
 }
 
@@ -114,12 +118,14 @@ export interface TriggerFired {
 
 export interface EmergencyStopStatus {
   hotkey: string;
+  generation: number;
   recordingStopped: boolean;
   playback: PlaybackStatus;
 }
 
 export interface EmergencyStopHotkeyStatus {
   hotkey: string;
+  generation: number;
   registered: boolean;
   error?: string | null;
 }

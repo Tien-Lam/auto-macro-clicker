@@ -681,6 +681,8 @@ struct HarnessTarget {
     process_id: u32,
     title: String,
     exe_name: String,
+    exe_path: String,
+    process_started_at: String,
     ready_path: PathBuf,
     output_path: PathBuf,
 }
@@ -730,6 +732,8 @@ impl HarnessTarget {
             .and_then(|item| item.to_str())
             .unwrap_or("windows_native_input.exe")
             .to_string();
+        let (exe_path, process_started_at) = native_test::target_process_identity(ready.process_id)
+            .expect("query disposable target process identity");
 
         focus_harness_window(ready.hwnd, Duration::from_secs(2)).unwrap_or_else(|error| {
             let _ = child.kill();
@@ -743,6 +747,8 @@ impl HarnessTarget {
             process_id: ready.process_id,
             title: ready.title,
             exe_name,
+            exe_path,
+            process_started_at,
             ready_path,
             output_path,
         }
@@ -754,6 +760,8 @@ impl HarnessTarget {
             hwnd: self.hwnd,
             process_id: self.process_id,
             exe_name: self.exe_name.clone(),
+            exe_path: self.exe_path.clone(),
+            process_started_at: self.process_started_at.clone(),
             title: self.title.clone(),
         };
         profile.playback.initial_delay_ms = 100;
