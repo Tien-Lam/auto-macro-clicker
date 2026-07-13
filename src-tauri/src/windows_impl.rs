@@ -805,7 +805,7 @@ pub fn play_step(
             if !pointer_action_is_safe(target, step, &is_cancelled)? {
                 return Ok(false);
             }
-            send_mouse_button(*button, true)?;
+            send_mouse_button_at(*x, *y, *button, true)?;
             Ok(true)
         }
         InputStep::MouseUp { button, x, y, .. } => {
@@ -813,7 +813,7 @@ pub fn play_step(
             if !pointer_action_is_safe(target, step, &is_cancelled)? {
                 return Ok(false);
             }
-            send_mouse_button(*button, false)?;
+            send_mouse_button_at(*x, *y, *button, false)?;
             Ok(true)
         }
         InputStep::Wheel { delta, x, y, .. } => {
@@ -821,7 +821,7 @@ pub fn play_step(
             if !pointer_action_is_safe(target, step, &is_cancelled)? {
                 return Ok(false);
             }
-            send_mouse_wheel(*delta)?;
+            send_mouse_wheel_at(*x, *y, *delta)?;
             Ok(true)
         }
         InputStep::Wait { .. } => Ok(true),
@@ -836,8 +836,69 @@ fn pointer_action_is_safe(
     if is_cancelled() {
         return Ok(false);
     }
+    let _ = ensure_cursor_matches_step(step)?;
     before_play_step(target, step)?;
+    if let Some(actual_cursor) = ensure_cursor_matches_step(step)? {
+        ensure_actual_cursor_targets_window(target, step, actual_cursor)?;
+    }
     Ok(!is_cancelled())
+}
+
+fn ensure_cursor_matches_step(step: &InputStep) -> Result<Option<POINT>, String> {
+    let Some((expected_x, expected_y)) = mouse_point_for_step(step) else {
+        return Ok(None);
+    };
+    let mut actual = POINT { x: 0, y: 0 };
+    if unsafe { GetCursorPos(&mut actual) } == 0 {
+        return Err(last_os_error("GetCursorPos"));
+    }
+    if cursor_position_matches(actual.x, actual.y, expected_x, expected_y) {
+        return Ok(Some(actual));
+    }
+
+    Err(format!(
+        "refusing to inject {step:?}: cursor moved to {},{} instead of recorded point {expected_x},{expected_y}",
+        actual.x, actual.y
+    ))
+}
+
+fn ensure_actual_cursor_targets_window(
+    target: &TargetSpec,
+    step: &InputStep,
+    actual: POINT,
+) -> Result<(), String> {
+    let TargetSpec::Window {
+        hwnd,
+        title,
+        exe_name,
+        ..
+    } = target
+    else {
+        return Ok(());
+    };
+
+    unsafe {
+        let expected = *hwnd as HWND;
+        let window_at_cursor = WindowFromPoint(actual);
+        let root_at_cursor = GetAncestor(window_at_cursor, GA_ROOT);
+        if window_at_cursor == expected || root_at_cursor == expected {
+            return Ok(());
+        }
+
+        Err(format!(
+            "refusing to inject {step:?}: actual cursor point {},{} is outside target '{}' ({}); window at cursor is hwnd {}",
+            actual.x,
+            actual.y,
+            title,
+            exe_name,
+            window_at_cursor as isize
+        ))
+    }
+}
+
+fn cursor_position_matches(actual_x: i32, actual_y: i32, expected_x: i32, expected_y: i32) -> bool {
+    i64::from(actual_x).abs_diff(i64::from(expected_x)) <= 1
+        && i64::from(actual_y).abs_diff(i64::from(expected_y)) <= 1
 }
 
 pub fn release_step(step: &InputStep) -> Result<(), String> {
@@ -849,8 +910,12 @@ pub fn release_step(step: &InputStep) -> Result<(), String> {
 }
 
 fn set_cursor(x: i32, y: i32) -> Result<(), String> {
+    send_input(mouse_move_input(x, y)?)
+}
+
+fn mouse_move_input(x: i32, y: i32) -> Result<INPUT, String> {
     let (dx, dy) = absolute_mouse_coordinates(x, y)?;
-    let input = INPUT {
+    Ok(INPUT {
         r#type: INPUT_MOUSE,
         Anonymous: INPUT_0 {
             mi: MOUSEINPUT {
@@ -862,8 +927,7 @@ fn set_cursor(x: i32, y: i32) -> Result<(), String> {
                 dwExtraInfo: 0,
             },
         },
-    };
-    send_input(input)
+    })
 }
 
 fn absolute_mouse_coordinates(x: i32, y: i32) -> Result<(i32, i32), String> {
@@ -908,6 +972,15 @@ fn send_key(vk: u16, scan_code: u32, key_up: bool) -> Result<(), String> {
 }
 
 fn send_mouse_button(button: MouseButton, down: bool) -> Result<(), String> {
+    send_input(mouse_button_input(button, down))
+}
+
+fn send_mouse_button_at(x: i32, y: i32, button: MouseButton, down: bool) -> Result<(), String> {
+    let inputs = [mouse_move_input(x, y)?, mouse_button_input(button, down)];
+    send_inputs(&inputs)
+}
+
+fn mouse_button_input(button: MouseButton, down: bool) -> INPUT {
     let (flags, data) = match (button, down) {
         (MouseButton::Left, true) => (MOUSEEVENTF_LEFTDOWN, 0),
         (MouseButton::Left, false) => (MOUSEEVENTF_LEFTUP, 0),
@@ -921,7 +994,7 @@ fn send_mouse_button(button: MouseButton, down: bool) -> Result<(), String> {
         (MouseButton::X2, false) => (MOUSEEVENTF_XUP, XBUTTON2_VALUE),
     };
 
-    let input = INPUT {
+    INPUT {
         r#type: INPUT_MOUSE,
         Anonymous: INPUT_0 {
             mi: MOUSEINPUT {
@@ -933,12 +1006,16 @@ fn send_mouse_button(button: MouseButton, down: bool) -> Result<(), String> {
                 dwExtraInfo: 0,
             },
         },
-    };
-    send_input(input)
+    }
 }
 
-fn send_mouse_wheel(delta: i32) -> Result<(), String> {
-    let input = INPUT {
+fn send_mouse_wheel_at(x: i32, y: i32, delta: i32) -> Result<(), String> {
+    let inputs = [mouse_move_input(x, y)?, mouse_wheel_input(delta)];
+    send_inputs(&inputs)
+}
+
+fn mouse_wheel_input(delta: i32) -> INPUT {
+    INPUT {
         r#type: INPUT_MOUSE,
         Anonymous: INPUT_0 {
             mi: MOUSEINPUT {
@@ -950,14 +1027,18 @@ fn send_mouse_wheel(delta: i32) -> Result<(), String> {
                 dwExtraInfo: 0,
             },
         },
-    };
-    send_input(input)
+    }
 }
 
 fn send_input(input: INPUT) -> Result<(), String> {
+    send_inputs(std::slice::from_ref(&input))
+}
+
+fn send_inputs(inputs: &[INPUT]) -> Result<(), String> {
     unsafe {
-        let sent = SendInput(1, &input, size_of::<INPUT>() as i32);
-        if sent != 1 {
+        let expected = inputs.len() as u32;
+        let sent = SendInput(expected, inputs.as_ptr(), size_of::<INPUT>() as i32);
+        if sent != expected {
             return Err(send_input_error_message(&std::io::Error::last_os_error()));
         }
     }
@@ -1229,6 +1310,20 @@ mod tests {
             normalize_absolute_mouse_coordinate(i32::MAX, -500, 1001),
             65_535
         );
+    }
+
+    #[test]
+    fn pointer_action_requires_cursor_to_remain_at_recorded_point() {
+        assert!(cursor_position_matches(100, 200, 100, 200));
+        assert!(cursor_position_matches(101, 199, 100, 200));
+        assert!(!cursor_position_matches(102, 200, 100, 200));
+        assert!(!cursor_position_matches(100, 198, 100, 200));
+        assert!(!cursor_position_matches(
+            i32::MAX,
+            i32::MIN,
+            i32::MIN,
+            i32::MAX,
+        ));
     }
 
     #[test]

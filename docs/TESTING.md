@@ -84,7 +84,7 @@ Current scope:
 
 - Playwright tests under `tests/e2e/`.
 - Browser mock IPC flows for initial load, macro creation, timeline wait-step editing, target selection, and hotkey binding.
-- Regression coverage for stale playback command responses, stale startup snapshots, old-run timer events, generation-token rejection of pre-stop native commands, emergency-stop races against recording finalization, and retryable captured recordings after persistence failure.
+- Regression coverage for stale playback command responses, stale startup snapshots, old-run timer events, generation-token rejection of pre-stop native commands and trigger events, emergency-stop races against recording finalization, and retryable captured recordings after persistence failure.
 
 Planned expansion:
 
@@ -97,6 +97,10 @@ Playback state is event-authoritative in the frontend. `play_macro`, `pause_macr
 Recording state has a command-version guard so emergency stop events and newer recording commands cannot be overwritten by late `start_recording`, `finish_recording`, or `discard_recording` completions. Native start/finalize/play commands also carry the latest emergency-stop generation to the backend; requests created before a stop cannot begin after that stop is processed. A failed finalization retains its captured steps as a retryable recording until save succeeds or the user discards it.
 
 Active playback additionally watches the backend's immediate emergency signal epoch. This closes the interval between the Windows hotkey thread receiving `Ctrl+Alt+Esc` and the stop worker updating UI state. Recording finalization and emergency generation commit share an atomic gate so finalization either commits before the stop or remains retryable for the stop worker to discard.
+
+Trigger events carry the emergency generation from when the native trigger was observed; the frontend must not relabel delayed events with its current generation. Gamepad polling samples that generation before dequeuing each native event and reuses it for every matching binding from the same press. Macro persistence, trigger refresh, binding reads, and playback profile reads share one transaction lock. Store changes commit before candidate triggers become visible; trigger-refresh failure restores the exact previous store snapshot and bindings. Timed-out hotkey refreshes use a pending/processing handshake, so a command can be cancelled before mutation or awaited to completion after processing begins, but cannot fail and mutate later.
+
+The Windows hotkey loop processes queued Windows messages before at most one bounded refresh command. Targeted mouse button and wheel playback verifies the actual cursor position after the initial move, rechecks target safety, then sends a final move plus action in one `SendInput` batch.
 
 ## Native Input Acceptance
 

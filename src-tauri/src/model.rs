@@ -367,6 +367,7 @@ pub enum PlaybackState {
 pub struct TriggerFired {
     pub macro_id: String,
     pub source: String,
+    pub generation: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

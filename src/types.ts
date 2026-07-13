@@ -114,6 +114,7 @@ export interface RecordingStatus {
 export interface TriggerFired {
   macroId: string;
   source: string;
+  generation: number;
 }
 
 export interface EmergencyStopStatus {

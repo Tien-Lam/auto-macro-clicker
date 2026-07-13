@@ -203,6 +203,18 @@ test("keeps recording idle when emergency stop wins a pending start command", as
   await expect(page.getByRole("button", { name: "Record" })).toBeEnabled();
 });
 
+test("rejects a trigger event created before emergency stop but delivered afterward", async ({
+  page,
+}) => {
+  await page.goto("/?mockDelayedPreStopTrigger=1");
+  await expect(page.getByRole("heading", { name: "Demo text click" })).toBeVisible();
+
+  await expect(page.getByRole("alert")).toContainText(
+    "native input command was cancelled by emergency stop",
+  );
+  await expect(page.locator(".status-bar")).toContainText("Playback: idle");
+});
+
 test("hydrates active recording state after startup", async ({ page }) => {
   await page.goto("/?mockRecordingActiveHydration=1");
 

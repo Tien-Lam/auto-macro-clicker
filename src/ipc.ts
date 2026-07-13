@@ -77,6 +77,7 @@ let mockMacros: MacroProfile[] = [
 ];
 let mockRecording = false;
 let mockEmergencyGeneration = 0;
+let mockDelayedTriggerScheduled = false;
 let mockPlayback: PlaybackStatus = { state: "idle", macroId: null };
 let mockPlaybackRunId = 0;
 let mockPlaybackIdleTimer: number | null = null;
@@ -148,6 +149,7 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
 
   switch (command) {
     case "list_macros":
+      scheduleDelayedPreStopTrigger();
       return structuredClone(mockMacros) as T;
     case "save_macro": {
       const macroProfile = args?.macroProfile as MacroProfile;
@@ -383,6 +385,10 @@ function mockEmergencyStopDuringPlaybackRunEnabled(): boolean {
   return new URLSearchParams(window.location.search).has("mockEmergencyStopDuringPlaybackRun");
 }
 
+function mockDelayedPreStopTriggerEnabled(): boolean {
+  return new URLSearchParams(window.location.search).has("mockDelayedPreStopTrigger");
+}
+
 function mockRecordingActiveHydrationEnabled(): boolean {
   return new URLSearchParams(window.location.search).has("mockRecordingActiveHydration");
 }
@@ -421,6 +427,20 @@ function emitMockEmergencyStop(
     recordingStopped,
     playback,
   } satisfies EmergencyStopStatus);
+}
+
+function scheduleDelayedPreStopTrigger(): void {
+  if (!mockDelayedPreStopTriggerEnabled() || mockDelayedTriggerScheduled) return;
+  mockDelayedTriggerScheduled = true;
+  const triggerGeneration = mockEmergencyGeneration;
+  window.setTimeout(() => emitMockEmergencyStop(false, mockPlayback), 20);
+  window.setTimeout(() => {
+    emitMock("trigger:fired", {
+      macroId: mockMacros[0]?.id ?? "macro-1",
+      source: "hotkey:Ctrl+Alt+P",
+      generation: triggerGeneration,
+    });
+  }, 40);
 }
 
 function clearMockPlaybackIdleTimer() {

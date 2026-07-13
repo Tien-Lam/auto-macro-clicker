@@ -1,6 +1,6 @@
 use auto_macro_clicker_lib::model::{
     EmergencyStopHotkeyStatus, EmergencyStopStatus, InputStep, MacroProfile, MouseButton,
-    PlaybackConfig, PlaybackState, PlaybackStatus, TargetSpec, TimingMode,
+    PlaybackConfig, PlaybackState, PlaybackStatus, TargetSpec, TimingMode, TriggerFired,
     UNVERSIONED_LEGACY_SCHEMA_VERSION,
 };
 
@@ -286,4 +286,17 @@ fn emergency_stop_hotkey_status_serializes_registration_state() {
 
     assert!(raw.contains("registered"));
     assert!(raw.contains("already registered"));
+}
+
+#[test]
+fn trigger_event_serializes_creation_generation() {
+    let fired = TriggerFired {
+        macro_id: "macro-1".into(),
+        source: "hotkey:Ctrl+Alt+P".into(),
+        generation: 7,
+    };
+
+    let raw = serde_json::to_string(&fired).expect("serialize trigger event");
+    assert!(raw.contains("\"generation\":7"));
+    assert!(raw.contains("\"macroId\":\"macro-1\""));
 }

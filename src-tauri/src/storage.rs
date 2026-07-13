@@ -101,6 +101,14 @@ impl MacroStore {
         Ok(removed)
     }
 
+    pub fn restore_snapshot(&self, snapshot: Vec<MacroProfile>) -> Result<()> {
+        validate_schema_versions(&snapshot)?;
+        let mut macros = self.macros.write();
+        self.persist_locked(&snapshot)?;
+        *macros = snapshot;
+        Ok(())
+    }
+
     fn persist_locked(&self, macros: &[MacroProfile]) -> Result<()> {
         let mut values = macros
             .iter()
@@ -245,6 +253,36 @@ mod tests {
         assert_eq!(reopened.get(&original.id).unwrap().name, "Original");
 
         let _ = fs::remove_dir(tmp_path);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn snapshot_restore_reverts_memory_and_disk_exactly() {
+        let path = std::env::temp_dir().join(format!(
+            "auto_macro_clicker_test_{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let store = MacroStore::open(&path).unwrap();
+        let original = store.save(MacroProfile::empty("Original")).unwrap();
+        let snapshot = store.list();
+
+        let mut changed = original.clone();
+        changed.name = "Changed".into();
+        store.save(changed).unwrap();
+        store.restore_snapshot(snapshot.clone()).unwrap();
+
+        assert_eq!(store.get(&original.id).unwrap().name, "Original");
+        assert_eq!(
+            store.get(&original.id).unwrap().updated_at,
+            snapshot[0].updated_at
+        );
+        let reopened = MacroStore::open(&path).unwrap();
+        assert_eq!(reopened.get(&original.id).unwrap().name, "Original");
+        assert_eq!(
+            reopened.get(&original.id).unwrap().updated_at,
+            snapshot[0].updated_at
+        );
+
         let _ = fs::remove_file(path);
     }
 

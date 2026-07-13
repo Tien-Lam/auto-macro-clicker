@@ -1,12 +1,15 @@
 use std::{
     collections::HashMap,
-    sync::{atomic::AtomicU64, mpsc, Arc},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc, Arc,
+    },
     thread,
     time::{Duration, Instant},
 };
 
 #[cfg(windows)]
-use std::sync::atomic::Ordering;
+use std::sync::atomic::AtomicU8;
 
 use gilrs::{EventType, Gilrs};
 use parking_lot::{Mutex, RwLock};
@@ -18,6 +21,7 @@ use crate::model::{
 use crate::playback::PlaybackRuntime;
 
 pub const DEFAULT_EMERGENCY_STOP_HOTKEY: &str = "Ctrl+Alt+Esc";
+const MAX_HOTKEY_BINDINGS: usize = 256;
 
 #[derive(Clone)]
 pub struct TriggerRuntime {
@@ -34,6 +38,7 @@ impl TriggerRuntime {
         emergency_commit_gate: Arc<Mutex<()>>,
         playback: PlaybackRuntime,
     ) -> Self {
+        let gamepad_emergency_epoch = emergency_signal_epoch.clone();
         Self {
             hotkeys: HotkeyRuntime::new(
                 app.clone(),
@@ -43,7 +48,7 @@ impl TriggerRuntime {
                 emergency_commit_gate,
                 playback,
             ),
-            gamepads: GamepadRuntime::new(app),
+            gamepads: GamepadRuntime::new(app, gamepad_emergency_epoch),
         }
     }
 
@@ -70,6 +75,7 @@ impl TriggerRuntime {
             }
         }
 
+        validate_hotkey_binding_count(hotkeys.len())?;
         self.hotkeys.refresh(hotkeys)?;
         self.gamepads.refresh(gamepads);
         Ok(())
@@ -89,6 +95,16 @@ impl TriggerRuntime {
 
     pub fn validate_profile(&self, macro_profile: &MacroProfile) -> Result<(), String> {
         validate_trigger(&macro_profile.trigger)
+    }
+}
+
+fn validate_hotkey_binding_count(count: usize) -> Result<(), String> {
+    if count <= MAX_HOTKEY_BINDINGS {
+        Ok(())
+    } else {
+        Err(format!(
+            "too many global hotkey triggers: {count}; V1 supports at most {MAX_HOTKEY_BINDINGS}"
+        ))
     }
 }
 
@@ -134,13 +150,18 @@ struct GamepadRuntime {
 }
 
 impl GamepadRuntime {
-    fn new(app: AppHandle) -> Self {
+    fn new(app: AppHandle, emergency_epoch: Arc<AtomicU64>) -> Self {
         let runtime = Self {
             bindings: Arc::new(RwLock::new(Vec::new())),
             devices: Arc::new(RwLock::new(Vec::new())),
         };
 
-        spawn_gamepad_thread(app, runtime.bindings.clone(), runtime.devices.clone());
+        spawn_gamepad_thread(
+            app,
+            runtime.bindings.clone(),
+            runtime.devices.clone(),
+            emergency_epoch,
+        );
         runtime
     }
 
@@ -157,6 +178,7 @@ fn spawn_gamepad_thread(
     app: AppHandle,
     bindings: Arc<RwLock<Vec<GamepadBinding>>>,
     devices: Arc<RwLock<Vec<GamepadInfo>>>,
+    emergency_epoch: Arc<AtomicU64>,
 ) {
     thread::spawn(move || {
         let mut gilrs = match Gilrs::new() {
@@ -182,7 +204,11 @@ fn spawn_gamepad_thread(
                 last_device_refresh = Instant::now();
             }
 
-            while let Some(event) = gilrs.next_event() {
+            loop {
+                let trigger_generation = emergency_epoch.load(Ordering::SeqCst);
+                let Some(event) = gilrs.next_event() else {
+                    break;
+                };
                 if let EventType::ButtonPressed(button, _) = event.event {
                     let button_name = format!("{button:?}");
                     let device_id = format!("{:?}", event.id);
@@ -199,6 +225,7 @@ fn spawn_gamepad_thread(
                                 TriggerFired {
                                     macro_id: binding.macro_id,
                                     source: format!("gamepad:{button_name}"),
+                                    generation: trigger_generation,
                                 },
                             );
                         }
@@ -221,8 +248,19 @@ struct HotkeyRuntime {
 
 #[cfg(windows)]
 enum HotkeyCommand {
-    Refresh(Vec<HotkeyBinding>, mpsc::Sender<Result<(), String>>),
+    Refresh {
+        bindings: Vec<HotkeyBinding>,
+        reply_tx: mpsc::Sender<Result<(), String>>,
+        state: Arc<AtomicU8>,
+    },
 }
+
+#[cfg(windows)]
+const REFRESH_PENDING: u8 = 0;
+#[cfg(windows)]
+const REFRESH_PROCESSING: u8 = 1;
+#[cfg(windows)]
+const REFRESH_CANCELLED: u8 = 2;
 
 #[cfg(windows)]
 #[derive(Clone)]
@@ -283,12 +321,29 @@ impl HotkeyRuntime {
 
     fn refresh(&self, bindings: Vec<HotkeyBinding>) -> Result<(), String> {
         let (reply_tx, reply_rx) = mpsc::channel();
+        let state = Arc::new(AtomicU8::new(REFRESH_PENDING));
         self.tx
-            .send(HotkeyCommand::Refresh(bindings, reply_tx))
+            .send(HotkeyCommand::Refresh {
+                bindings,
+                reply_tx,
+                state: state.clone(),
+            })
             .map_err(|error| format!("failed to update hotkeys: {error}"))?;
-        reply_rx
-            .recv_timeout(Duration::from_secs(2))
-            .map_err(|_| "timed out while updating hotkeys".to_string())?
+        match reply_rx.recv_timeout(Duration::from_secs(2)) {
+            Ok(result) => result,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                Err("hotkey worker exited while updating hotkeys".into())
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if cancel_refresh_if_pending(&state) {
+                    Err("timed out while updating hotkeys; queued refresh was cancelled".into())
+                } else {
+                    reply_rx
+                        .recv()
+                        .map_err(|_| "hotkey worker exited while updating hotkeys".to_string())?
+                }
+            }
+        }
     }
 
     fn emergency_stop_hotkey_status(&self) -> EmergencyStopHotkeyStatus {
@@ -340,10 +395,7 @@ fn hotkey_thread(
     use std::{mem::zeroed, ptr::null_mut};
     use windows_sys::Win32::UI::{
         Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey},
-        WindowsAndMessaging::{
-            DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_NOREMOVE, PM_REMOVE,
-            WM_HOTKEY, WM_USER,
-        },
+        WindowsAndMessaging::{PeekMessageW, MSG, PM_NOREMOVE, WM_USER},
     };
 
     unsafe {
@@ -399,9 +451,25 @@ fn hotkey_thread(
     let mut next_id = MACRO_HOTKEY_START_ID;
 
     loop {
-        while let Ok(command) = rx.try_recv() {
+        process_hotkey_messages(
+            &app,
+            &registered,
+            emergency_stop_registered,
+            &emergency_stop,
+            EMERGENCY_STOP_ID,
+        );
+
+        if let Ok(command) = rx.try_recv() {
             match command {
-                HotkeyCommand::Refresh(bindings, reply_tx) => {
+                HotkeyCommand::Refresh {
+                    bindings,
+                    reply_tx,
+                    state,
+                } => {
+                    if !begin_refresh_if_pending(&state) {
+                        let _ = reply_tx.send(Err("hotkey refresh was cancelled".into()));
+                        continue;
+                    }
                     let mut errors = Vec::new();
                     let mut parsed_bindings = Vec::new();
                     for binding in bindings {
@@ -486,30 +554,69 @@ fn hotkey_thread(
             }
         }
 
-        unsafe {
-            let mut msg = zeroed::<MSG>();
-            while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
-                if msg.message == WM_HOTKEY {
-                    let id = msg.wParam as i32;
-                    if id == EMERGENCY_STOP_ID && emergency_stop_registered {
-                        let _ = signal_emergency_stop(&emergency_stop);
-                    } else if let Some(binding) = registered.get(&id) {
-                        let _ = app.emit(
-                            "trigger:fired",
-                            TriggerFired {
-                                macro_id: binding.macro_id.clone(),
-                                source: format!("hotkey:{}", binding.combo),
-                            },
-                        );
-                    }
-                } else {
-                    TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(windows)]
+fn cancel_refresh_if_pending(state: &AtomicU8) -> bool {
+    state
+        .compare_exchange(
+            REFRESH_PENDING,
+            REFRESH_CANCELLED,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        )
+        .is_ok()
+}
+
+#[cfg(windows)]
+fn begin_refresh_if_pending(state: &AtomicU8) -> bool {
+    state
+        .compare_exchange(
+            REFRESH_PENDING,
+            REFRESH_PROCESSING,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        )
+        .is_ok()
+}
+
+#[cfg(windows)]
+fn process_hotkey_messages(
+    app: &AppHandle,
+    registered: &HashMap<i32, HotkeyBinding>,
+    emergency_stop_registered: bool,
+    emergency_stop: &EmergencyStopSignal,
+    emergency_stop_id: i32,
+) {
+    use std::{mem::zeroed, ptr::null_mut};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE, WM_HOTKEY,
+    };
+
+    unsafe {
+        let mut msg = zeroed::<MSG>();
+        while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+            if msg.message == WM_HOTKEY {
+                let id = msg.wParam as i32;
+                if id == emergency_stop_id && emergency_stop_registered {
+                    let _ = signal_emergency_stop(emergency_stop);
+                } else if let Some(binding) = registered.get(&id) {
+                    let _ = app.emit(
+                        "trigger:fired",
+                        TriggerFired {
+                            macro_id: binding.macro_id.clone(),
+                            source: format!("hotkey:{}", binding.combo),
+                            generation: emergency_stop.signal_epoch.load(Ordering::SeqCst),
+                        },
+                    );
                 }
+            } else {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
             }
         }
-
-        thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -692,6 +799,13 @@ mod tests {
     }
 
     #[test]
+    fn caps_hotkey_refresh_work_to_preserve_emergency_stop_latency() {
+        validate_hotkey_binding_count(MAX_HOTKEY_BINDINGS).unwrap();
+        let error = validate_hotkey_binding_count(MAX_HOTKEY_BINDINGS + 1).unwrap_err();
+        assert!(error.contains("too many global hotkey triggers"));
+    }
+
+    #[test]
     fn rejects_native_input_when_emergency_stop_is_unavailable() {
         let status = EmergencyStopHotkeyStatus {
             hotkey: DEFAULT_EMERGENCY_STOP_HOTKEY.into(),
@@ -768,5 +882,23 @@ mod tests {
         signal.join().unwrap().unwrap();
         assert_eq!(emergency_stop.generation.load(Ordering::SeqCst), 3);
         assert_eq!(rx.try_recv().unwrap(), 3);
+    }
+
+    #[test]
+    fn timed_out_refresh_cannot_begin_after_cancellation() {
+        let state = AtomicU8::new(REFRESH_PENDING);
+
+        assert!(cancel_refresh_if_pending(&state));
+        assert!(!begin_refresh_if_pending(&state));
+        assert_eq!(state.load(Ordering::SeqCst), REFRESH_CANCELLED);
+    }
+
+    #[test]
+    fn processing_refresh_cannot_be_reported_as_cancelled() {
+        let state = AtomicU8::new(REFRESH_PENDING);
+
+        assert!(begin_refresh_if_pending(&state));
+        assert!(!cancel_refresh_if_pending(&state));
+        assert_eq!(state.load(Ordering::SeqCst), REFRESH_PROCESSING);
     }
 }

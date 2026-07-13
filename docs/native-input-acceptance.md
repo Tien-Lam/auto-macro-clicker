@@ -27,11 +27,13 @@ Run it when a change touches:
 - [ ] Change the selected window's title without replacing the process and confirm playback remains allowed.
 - [ ] Close the selected target, reopen the same executable, and confirm the stale saved target is refused until targets are refreshed and the new window is selected.
 - [ ] Cover the recorded mouse point with another window before a targeted click or wheel action and confirm input is refused instead of being routed to the covering window.
+- [ ] Move the physical mouse aggressively while a targeted click/wheel macro runs and confirm actions do not land at the displaced cursor position or another window.
 - [ ] While Auto Macro Clicker is non-elevated, select or attempt to replay into a known elevated/admin target and confirm the status bar reports an actionable target, focus, or permission failure.
 - [ ] Run the same macro once.
 - [ ] Run the same macro with repeat count greater than one.
 - [ ] Run the same macro with a duration limit.
 - [ ] Trigger playback from a global hotkey.
+- [ ] Press a macro trigger immediately before `Ctrl+Alt+Esc` and confirm a delayed trigger event cannot restart playback after emergency stop.
 - [ ] Trigger playback from a gamepad button when relevant hardware is available.
 - [ ] Use the current recording stop/discard controls during recording and confirm recording stops immediately.
 - [ ] Use the current playback stop control during playback and confirm playback stops immediately.

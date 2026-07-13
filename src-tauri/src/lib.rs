@@ -73,6 +73,7 @@ pub struct AppState {
     recorder: Recorder,
     playback: PlaybackRuntime,
     triggers: TriggerRuntime,
+    macro_transaction_gate: Arc<Mutex<()>>,
     record_play_gate: Arc<Mutex<()>>,
     emergency_signal_epoch: Arc<AtomicU64>,
     emergency_generation: Arc<AtomicU64>,
@@ -83,6 +84,7 @@ impl AppState {
     fn new(store: MacroStore, app: AppHandle) -> Self {
         let recorder = Recorder::new();
         let playback = PlaybackRuntime::new();
+        let macro_transaction_gate = Arc::new(Mutex::new(()));
         let record_play_gate = Arc::new(Mutex::new(()));
         let emergency_signal_epoch = Arc::new(AtomicU64::new(0));
         let emergency_generation = Arc::new(AtomicU64::new(0));
@@ -108,6 +110,7 @@ impl AppState {
                 emergency_commit_gate.clone(),
                 playback,
             ),
+            macro_transaction_gate,
             record_play_gate,
             emergency_signal_epoch,
             emergency_generation,
@@ -131,20 +134,24 @@ fn save_macro(
 
 #[tauri::command]
 fn delete_macro(state: State<'_, AppState>, id: String) -> Result<bool, String> {
+    let _transaction = state.macro_transaction_gate.lock();
     let previous_macros = state.store.list();
     let candidate_macros = previous_macros
         .iter()
         .filter(|profile| profile.id != id)
         .cloned()
         .collect::<Vec<_>>();
-    state.triggers.refresh(&candidate_macros)?;
+    let removed = state.store.delete(&id).map_err(|error| error.to_string())?;
+    if !removed {
+        return Ok(false);
+    }
 
-    match state.store.delete(&id) {
-        Ok(removed) => Ok(removed),
-        Err(error) => Err(error_after_trigger_rollback(
+    match state.triggers.refresh(&candidate_macros) {
+        Ok(()) => Ok(true),
+        Err(error) => Err(rollback_store_and_triggers(
             &state,
-            &previous_macros,
-            error.to_string(),
+            previous_macros,
+            format!("failed to refresh triggers after deleting macro: {error}"),
         )),
     }
 }
@@ -177,42 +184,28 @@ fn finish_recording(
     expected_emergency_generation: u64,
 ) -> Result<MacroProfile, String> {
     let _gate = state.record_play_gate.lock();
+    let _transaction = state.macro_transaction_gate.lock();
     ensure_emergency_command_current(expected_emergency_generation, &state)?;
 
-    let previous_macros = prepare_macro_save(&state, &macro_profile)?;
-    macro_profile.steps = match state.recorder.capture_for_finalization() {
-        Ok(steps) => steps,
-        Err(error) => {
-            return Err(error_after_trigger_rollback(
-                &state,
-                &previous_macros,
-                error,
-            ));
-        }
-    };
+    validate_macro_profile(&state, &macro_profile)?;
+    let previous_macros = state.store.list();
+    macro_profile.steps = state.recorder.capture_for_finalization()?;
 
     let emergency_commit = state.emergency_commit_gate.lock();
     if let Err(error) = ensure_emergency_command_current(expected_emergency_generation, &state) {
         drop(emergency_commit);
-        return Err(error_after_trigger_rollback(
-            &state,
-            &previous_macros,
-            error,
-        ));
+        return Err(error);
     }
     let save_result = state.store.save(macro_profile);
     drop(emergency_commit);
 
     match save_result {
         Ok(saved) => {
+            let saved = refresh_triggers_after_saved_macro(&state, saved, previous_macros)?;
             state.recorder.complete_finalization();
             Ok(saved)
         }
-        Err(error) => Err(error_after_trigger_rollback(
-            &state,
-            &previous_macros,
-            error.to_string(),
-        )),
+        Err(error) => Err(error.to_string()),
     }
 }
 
@@ -237,6 +230,7 @@ fn play_macro(
     expected_emergency_generation: u64,
 ) -> Result<PlaybackStatus, String> {
     let _gate = state.record_play_gate.lock();
+    let _transaction = state.macro_transaction_gate.lock();
     ensure_emergency_command_current(expected_emergency_generation, &state)?;
     state.triggers.ensure_emergency_stop_available()?;
     if state.recorder.is_active() {
@@ -281,12 +275,13 @@ fn bind_trigger(
     id: String,
     trigger: TriggerSpec,
 ) -> Result<MacroProfile, String> {
+    let _transaction = state.macro_transaction_gate.lock();
     let mut profile = state
         .store
         .get(&id)
         .ok_or_else(|| format!("macro '{id}' was not found"))?;
     profile.trigger = trigger;
-    save_macro_and_refresh_triggers(&state, profile)
+    save_macro_and_refresh_triggers_locked(&state, profile)
 }
 
 #[tauri::command]
@@ -320,53 +315,75 @@ fn save_macro_and_refresh_triggers(
     state: &State<'_, AppState>,
     macro_profile: MacroProfile,
 ) -> Result<MacroProfile, String> {
-    let previous_macros = prepare_macro_save(state, &macro_profile)?;
-    persist_macro_with_trigger_rollback(state, macro_profile, &previous_macros)
+    let _transaction = state.macro_transaction_gate.lock();
+    save_macro_and_refresh_triggers_locked(state, macro_profile)
 }
 
-fn prepare_macro_save(
+fn save_macro_and_refresh_triggers_locked(
+    state: &State<'_, AppState>,
+    macro_profile: MacroProfile,
+) -> Result<MacroProfile, String> {
+    validate_macro_profile(state, &macro_profile)?;
+    let previous_macros = state.store.list();
+    let saved = state
+        .store
+        .save(macro_profile)
+        .map_err(|error| error.to_string())?;
+    refresh_triggers_after_saved_macro(state, saved, previous_macros)
+}
+
+fn validate_macro_profile(
     state: &State<'_, AppState>,
     macro_profile: &MacroProfile,
-) -> Result<Vec<MacroProfile>, String> {
+) -> Result<(), String> {
     if !macro_profile.has_supported_schema_version() {
         return Err(format!(
             "macro '{}' uses unsupported schema version {}",
             macro_profile.name, macro_profile.schema_version
         ));
     }
-    state.triggers.validate_profile(macro_profile)?;
-
-    let previous_macros = state.store.list();
-    let candidate_macros = macro_list_after_save(&previous_macros, macro_profile.clone());
-    state.triggers.refresh(&candidate_macros)?;
-    Ok(previous_macros)
+    state.triggers.validate_profile(macro_profile)
 }
 
-fn persist_macro_with_trigger_rollback(
+fn refresh_triggers_after_saved_macro(
     state: &State<'_, AppState>,
-    macro_profile: MacroProfile,
-    previous_macros: &[MacroProfile],
+    saved: MacroProfile,
+    previous_macros: Vec<MacroProfile>,
 ) -> Result<MacroProfile, String> {
-    match state.store.save(macro_profile) {
-        Ok(saved) => Ok(saved),
-        Err(error) => Err(error_after_trigger_rollback(
+    let candidate_macros = macro_list_after_save(&previous_macros, saved.clone());
+    match state.triggers.refresh(&candidate_macros) {
+        Ok(()) => Ok(saved),
+        Err(error) => Err(rollback_store_and_triggers(
             state,
             previous_macros,
-            error.to_string(),
+            format!("failed to refresh triggers after saving macro: {error}"),
         )),
     }
 }
 
-fn error_after_trigger_rollback(
+fn rollback_store_and_triggers(
     state: &State<'_, AppState>,
-    previous_macros: &[MacroProfile],
+    previous_macros: Vec<MacroProfile>,
     primary_error: String,
 ) -> String {
-    match state.triggers.refresh(previous_macros) {
-        Ok(()) => primary_error,
-        Err(rollback_error) => format!(
-            "{primary_error}; failed to restore trigger bindings: {rollback_error}. Restart Auto Macro Clicker before using macro triggers"
-        ),
+    match state.store.restore_snapshot(previous_macros.clone()) {
+        Ok(()) => match state.triggers.refresh(&previous_macros) {
+            Ok(()) => primary_error,
+            Err(error) => format!(
+                "{primary_error}; trigger rollback failed: {error}. Restart Auto Macro Clicker before using macro triggers"
+            ),
+        },
+        Err(store_error) => {
+            let current_macros = state.store.list();
+            match state.triggers.refresh(&current_macros) {
+                Ok(()) => format!(
+                    "{primary_error}; store rollback failed: {store_error}. The committed macro state was retained"
+                ),
+                Err(trigger_error) => format!(
+                    "{primary_error}; store rollback failed: {store_error}; trigger realignment failed: {trigger_error}. Restart Auto Macro Clicker before using macro triggers"
+                ),
+            }
+        }
     }
 }
 

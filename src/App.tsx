@@ -224,7 +224,7 @@ export default function App() {
         try {
           await invoke<PlaybackStatus>("play_macro", {
             id: event.payload.macroId,
-            expectedEmergencyGeneration: emergencyGeneration.current,
+            expectedEmergencyGeneration: event.payload.generation,
           });
         } catch (error) {
           showError(error);
