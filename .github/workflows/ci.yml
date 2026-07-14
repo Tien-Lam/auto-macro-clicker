@@ -13,20 +13,28 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.3.14
 
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
+      - name: Set up pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@1.97.0
+        with:
+          components: clippy
+
+      - name: Install declared Rust MSRV
+        run: rustup toolchain install 1.88.0 --profile minimal
 
       - name: Install frontend dependencies
         run: bun install --frozen-lockfile
 
-      - name: Type-check frontend
+      - name: Check declared Rust MSRV
+        run: bun run check:msrv
+
+      - name: Lint TypeScript and Rust
         run: bun run lint
 
       - name: Build frontend
@@ -43,6 +51,3 @@ jobs:
 
       - name: Browser E2E tests
         run: bun run test:e2e
-
-      - name: Rust backend tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml

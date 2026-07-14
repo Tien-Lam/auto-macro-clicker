@@ -7,7 +7,7 @@ Macro JSON uses `schemaVersion` for compatibility. The current version is `1`.
 Version 1 stores:
 
 - macro identity and display name
-- target mode
+- target mode, including durable executable-path and process-start identity for selected windows
 - trigger settings
 - playback configuration
 - input timeline steps
@@ -22,19 +22,29 @@ Version 1 stores:
 - Imported macros always receive a new local `id`, `createdAt`, and `updatedAt`.
 - Imported steps always receive new local step IDs.
 - Missing optional sections are filled with V1 defaults.
-- Numeric fields are bounded before save. Integer fields with Rust sizes smaller than JavaScript's safe integer range use the Rust bounds; `u64`-backed millisecond fields are capped at JavaScript's `Number.MAX_SAFE_INTEGER` for JSON precision safety.
+- Imported or previously stored window targets without durable identity remain readable but are refused for replay until the user refreshes targets and reselects the intended window. This prevents stale HWND/PID reuse from redirecting input.
+- Numeric fields are bounded before save. Integer fields with Rust sizes smaller than JavaScript's safe integer range use the Rust bounds; `u64`-backed millisecond fields are capped at JavaScript's `Number.MAX_SAFE_INTEGER` for JSON precision safety. Imported `scanCode` values outside the Windows `u16` range are rejected instead of clamped to a potentially unrelated key.
 - Unsupported step types are rejected instead of silently dropped.
-- Unsupported hotkey combos and gamepad button names are rejected instead of being saved as dead triggers.
+- Unknown target kinds, trigger kinds, and mouse button names are rejected instead of being coerced to Global, Manual, or left-click behavior.
+- Empty or unsupported hotkey and gamepad bindings are rejected instead of being saved as dead triggers.
+- Supported gamepad button values are trimmed and canonicalized before native registration and dispatch.
+- V1 supports gamepad buttons from any connected controller and writes `device: null`. Imported or previously stored non-null device selectors remain readable but inactive because gilrs IDs are not durable hardware identities; selecting the Gamepad mode or a button replaces the legacy selector without silently broadening it on load.
+- Native trigger events carry the registration revision that observed them. Playback rejects an event if trigger registration was refreshed, suspended, or failed before the command executes.
+- Native recording preview events carry an opaque capture-session ID. The frontend accepts only events for the active session, so delayed events cannot cross recording boundaries.
+- Keyboard steps store the Windows extended-key bit separately from the scan code; legacy keys without this field default to non-extended.
 
 These rules keep exports forward-compatible without letting unknown future data mutate the local macro store.
 
 ## Numeric Bounds
 
 - `vk`: `0` to `65535`
-- `scanCode`, `processId`, `repeatCount`: `0` to `4294967295`
+- `scanCode`: `0` to `65535`
+- `processId`, `repeatCount`: `0` to `4294967295`
 - mouse `x`, `y`, and wheel `delta`: `-2147483648` to `2147483647`
 - `hwnd`, `delayMs`, `durationMs`, `initialDelayMs`, `repeatDelayMs`, and `fixedStepDelayMs`: `0` to `Number.MAX_SAFE_INTEGER`
 
 ## Stored Unsupported Versions
 
 If the local `macros.json` file already contains a macro with an unsupported explicit `schemaVersion`, V1 keeps that raw entry out of the editable macro list and writes it back unchanged on the next save. This applies to future versions and invalid older versions such as `0`. Compatible macros still load normally. This avoids startup failure, trigger registration from unsupported data, and silent data loss.
+
+Malformed current-version entries are also preserved raw without preventing other valid macros from loading. This includes keyboard scan codes above the Windows `u16` range: V1 keeps the original JSON but does not load or replay that macro, avoiding silent key substitution or data loss when another valid macro is saved.

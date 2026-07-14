@@ -5,6 +5,8 @@ export type TargetSpec =
       hwnd: number;
       processId: number;
       exeName: string;
+      exePath: string;
+      processStartedAt: string;
       title: string;
     };
 
@@ -34,6 +36,7 @@ export type InputStep =
       delayMs: number;
       vk: number;
       scanCode: number;
+      extended: boolean;
       label: string;
     }
   | {
@@ -87,6 +90,8 @@ export interface TargetWindow {
   hwnd: number;
   processId: number;
   exeName: string;
+  exePath: string;
+  processStartedAt: string;
   title: string;
 }
 
@@ -94,6 +99,38 @@ export interface GamepadInfo {
   id: string;
   name: string;
   power?: string | null;
+}
+
+export type GamepadAvailability = "initializing" | "available" | "unavailable";
+
+export interface GamepadRegistrationStatus {
+  macroId: string;
+  device: string | null;
+  button: string;
+  registered: boolean;
+  error: string | null;
+}
+
+export interface GamepadStatus {
+  revision: number;
+  availability: GamepadAvailability;
+  error: string | null;
+  restartRequired: boolean;
+  devices: GamepadInfo[];
+  registrations: GamepadRegistrationStatus[];
+}
+
+export interface TriggerHealthStatus {
+  revision: number;
+  dispatchEnabled: boolean;
+  error: string | null;
+}
+
+export interface HotkeyRegistrationStatus {
+  macroId: string;
+  combo: string;
+  registered: boolean;
+  error: string | null;
 }
 
 export type PlaybackState = "idle" | "running" | "paused" | "stopping";
@@ -105,9 +142,35 @@ export interface PlaybackStatus {
 
 export interface RecordingStatus {
   active: boolean;
+  macroId?: string | null;
+  macroProfile?: MacroProfile | null;
+  sessionId?: string | null;
+  steps?: InputStep[];
+}
+
+export interface RecordingEvent {
+  sessionId: string;
+  step: InputStep;
 }
 
 export interface TriggerFired {
   macroId: string;
   source: string;
+  generation: number;
+  triggerRevision: number;
+}
+
+export interface EmergencyStopStatus {
+  hotkey: string;
+  generation: number;
+  recordingStopped: boolean;
+  triggerRestorationError: string | null;
+  playback: PlaybackStatus;
+}
+
+export interface EmergencyStopHotkeyStatus {
+  hotkey: string;
+  generation: number;
+  registered: boolean;
+  error?: string | null;
 }

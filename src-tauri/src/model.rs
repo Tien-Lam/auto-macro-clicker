@@ -61,6 +61,10 @@ pub enum TargetSpec {
         process_id: u32,
         #[serde(alias = "exe_name")]
         exe_name: String,
+        #[serde(default, alias = "exe_path")]
+        exe_path: String,
+        #[serde(default, alias = "process_started_at")]
+        process_started_at: String,
         title: String,
     },
 }
@@ -123,7 +127,9 @@ pub enum InputStep {
         delay_ms: u64,
         vk: u16,
         #[serde(alias = "scan_code")]
-        scan_code: u32,
+        scan_code: u16,
+        #[serde(default)]
+        extended: bool,
         label: String,
     },
     KeyUp {
@@ -133,7 +139,9 @@ pub enum InputStep {
         delay_ms: u64,
         vk: u16,
         #[serde(alias = "scan_code")]
-        scan_code: u32,
+        scan_code: u16,
+        #[serde(default)]
+        extended: bool,
         label: String,
     },
     MouseMove {
@@ -213,6 +221,7 @@ impl InputStep {
                 enabled,
                 vk,
                 scan_code,
+                extended,
                 label,
                 ..
             } => Self::KeyDown {
@@ -221,6 +230,7 @@ impl InputStep {
                 delay_ms,
                 vk,
                 scan_code,
+                extended,
                 label,
             },
             Self::KeyUp {
@@ -228,6 +238,7 @@ impl InputStep {
                 enabled,
                 vk,
                 scan_code,
+                extended,
                 label,
                 ..
             } => Self::KeyUp {
@@ -236,6 +247,7 @@ impl InputStep {
                 delay_ms,
                 vk,
                 scan_code,
+                extended,
                 label,
             },
             Self::MouseMove {
@@ -323,10 +335,12 @@ pub struct TargetWindow {
     pub hwnd: isize,
     pub process_id: u32,
     pub exe_name: String,
+    pub exe_path: String,
+    pub process_started_at: String,
     pub title: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct GamepadInfo {
     pub id: String,
@@ -334,13 +348,71 @@ pub struct GamepadInfo {
     pub power: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum GamepadAvailability {
+    Initializing,
+    Available,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GamepadRegistrationStatus {
+    pub macro_id: String,
+    pub device: Option<String>,
+    pub button: String,
+    pub registered: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GamepadStatus {
+    pub revision: u64,
+    pub availability: GamepadAvailability,
+    pub error: Option<String>,
+    pub restart_required: bool,
+    pub devices: Vec<GamepadInfo>,
+    pub registrations: Vec<GamepadRegistrationStatus>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TriggerHealthStatus {
+    pub revision: u64,
+    pub dispatch_enabled: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct HotkeyRegistrationStatus {
+    pub macro_id: String,
+    pub combo: String,
+    pub registered: bool,
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecordingStatus {
     pub active: bool,
+    pub macro_id: Option<String>,
+    pub macro_profile: Option<MacroProfile>,
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub steps: Vec<InputStep>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordingEvent {
+    pub session_id: String,
+    pub step: InputStep,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaybackStatus {
     pub state: PlaybackState,
@@ -361,6 +433,27 @@ pub enum PlaybackState {
 pub struct TriggerFired {
     pub macro_id: String,
     pub source: String,
+    pub generation: u64,
+    pub trigger_revision: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmergencyStopStatus {
+    pub hotkey: String,
+    pub generation: u64,
+    pub recording_stopped: bool,
+    pub trigger_restoration_error: Option<String>,
+    pub playback: PlaybackStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmergencyStopHotkeyStatus {
+    pub hotkey: String,
+    pub generation: u64,
+    pub registered: bool,
+    pub error: Option<String>,
 }
 
 pub fn new_step_id() -> String {

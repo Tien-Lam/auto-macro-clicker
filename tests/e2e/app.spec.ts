@@ -7,6 +7,36 @@ test("loads the macro workspace", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Record" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Demo text click" })).toBeVisible();
   await expect(page.getByText("Inspector")).toBeVisible();
+  await expect(page.getByText("Stop: Ctrl+Alt+Esc")).toBeVisible();
+});
+
+test("keeps compact desktop controls inside their panels", async ({ page }) => {
+  await page.setViewportSize({ width: 1040, height: 680 });
+  await page.goto("/");
+
+  const layout = await page.evaluate(() => {
+    const targetSelect = document.querySelector<HTMLSelectElement>(".target-control select");
+    const rows = Array.from(document.querySelectorAll<HTMLElement>(".timeline-row"));
+
+    return {
+      documentFits: document.documentElement.scrollWidth <= window.innerWidth,
+      targetSelectWidth: targetSelect?.getBoundingClientRect().width ?? 0,
+      rowsFit: rows.every((row) => {
+        const rowBox = row.getBoundingClientRect();
+        return Array.from(row.children).every((child) => {
+          const childBox = child.getBoundingClientRect();
+          return (
+            childBox.width === 0 ||
+            (childBox.left >= rowBox.left - 1 && childBox.right <= rowBox.right + 1)
+          );
+        });
+      }),
+    };
+  });
+
+  expect(layout.documentFits).toBe(true);
+  expect(layout.targetSelectWidth).toBeGreaterThanOrEqual(140);
+  expect(layout.rowsFit).toBe(true);
 });
 
 test("creates a macro in browser mock mode", async ({ page }) => {
@@ -51,6 +81,41 @@ test("edits a new macro timeline", async ({ page }) => {
   await expect(row.getByRole("spinbutton").nth(1)).toHaveValue("750");
 });
 
+test("reports normal mock playback state changes", async ({ page }) => {
+  await page.goto("/");
+
+  await page.getByRole("button", { name: "Run" }).click();
+
+  await expect(page.locator(".status-message")).toHaveText("Playback running");
+  await expect(page.getByRole("button", { name: "Record" })).toBeDisabled();
+  await expect(page.locator(".status-message")).toHaveText("Playback idle", { timeout: 2_000 });
+  await expect(page.getByRole("button", { name: "Record" })).toBeEnabled();
+});
+
+test("prevents playback while recording is active", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Demo text click" })).toBeVisible();
+
+  const run = page.getByRole("button", { name: "Run" });
+
+  await page.getByRole("button", { name: "Record", exact: true }).click();
+
+  await expect(run).toBeDisabled();
+  await expect(page.locator(".status-message")).toHaveText("Recording");
+  await expect(run).toBeDisabled();
+  await expect(page.getByTitle("Create macro")).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Import" })).toBeDisabled();
+  await expect(page.locator(".macro-item").first()).toBeDisabled();
+  await expect(page.locator(".target-control select")).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Wait" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Save" })).toBeDisabled();
+  await expect(page.getByLabel("Name")).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Bind" })).toBeDisabled();
+
+  await page.getByRole("button", { name: "Stop Rec" }).click();
+  await expect(run).toBeEnabled();
+});
+
 test("toggles wait steps on and off", async ({ page }) => {
   await page.goto("/");
   await page.getByTitle("Create macro").click();
@@ -89,18 +154,541 @@ test("switches trigger modes and persists gamepad payload shape", async ({ page 
   await page.goto("/");
 
   await page.getByRole("button", { name: "Gamepad" }).click();
-  await page.getByLabel("Device").selectOption("GamepadId(0)");
-  await page.getByLabel("Button").fill("East");
-  await page.getByRole("button", { name: "Bind" }).click();
+  await page.getByLabel("Button").selectOption("East");
+  await page.getByRole("button", { name: "Bind", exact: true }).click();
 
   await expect(page.getByText("Trigger bound")).toBeVisible();
   await expect(page.locator(".macro-item.selected .macro-meta")).toContainText("East");
-  await expect(page.getByLabel("Device")).toHaveValue("GamepadId(0)");
+  await expect(page.getByLabel("Device")).toHaveCount(0);
   await expect(page.getByLabel("Button")).toHaveValue("East");
 
   await page.getByRole("button", { name: "manual" }).click();
   await page.getByRole("button", { name: "Bind" }).click();
   await expect(page.locator(".macro-item.selected .macro-meta")).toContainText("Manual");
+});
+
+test("shows retained gamepad initialization failures after startup", async ({ page }) => {
+  await page.goto("/?mockGamepadUnavailable=1");
+
+  await expect(page.locator(".status-bar")).toContainText("Gamepads: unavailable");
+  await expect(page.getByRole("alert")).toContainText("mock initialization failure");
+  await expect(page.getByRole("alert")).toContainText("Restart the app to retry");
+
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.locator(".status-message")).toHaveText("Saved");
+  await expect(page.getByRole("alert")).toContainText("Restart the app to retry");
+});
+
+test("does not overwrite a gamepad health event with a stale startup snapshot", async ({
+  page,
+}) => {
+  await page.goto("/?mockStaleGamepadHydration=1");
+
+  await expect(page.locator(".status-bar")).toContainText("Gamepads: unavailable");
+  await expect(page.getByRole("alert")).toContainText("late initialization failure");
+});
+
+test("ignores a lower-revision gamepad event delivered after hydration", async ({ page }) => {
+  await page.goto("/?mockReverseGamepadEvent=1");
+
+  await expect(page.locator(".status-bar")).toContainText("Gamepads: 1");
+  await page.waitForTimeout(100);
+  await expect(page.locator(".status-bar")).toContainText("Gamepads: 1");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+test("shows healthy gamepad support with zero connected devices", async ({ page }) => {
+  await page.goto("/?mockNoGamepads=1");
+
+  await expect(page.locator(".status-bar")).toContainText("Gamepads: 0");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.locator(".status-message")).toHaveText("Saved");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+test("shows and lets users replace an invalid stored gamepad binding", async ({ page }) => {
+  await page.goto("/?mockInvalidStoredGamepad=1");
+
+  await expect(page.getByLabel("Button")).toHaveValue("LaunchMissiles");
+  await expect(page.locator(".status-bar")).toContainText("0/1 triggers");
+  await expect(page.getByRole("alert")).toContainText(
+    "unsupported gamepad button 'LaunchMissiles'",
+  );
+
+  await page.getByLabel("Button").selectOption("South");
+  await page.getByRole("button", { name: "Bind", exact: true }).click();
+  await expect(page.locator(".status-bar")).toContainText("1/1 triggers");
+});
+
+test("keeps a legacy device-specific gamepad selector inactive until replaced", async ({ page }) => {
+  await page.goto("/?mockLegacyNamedGamepad=1");
+
+  await expect(page.getByLabel("Device")).toHaveCount(0);
+  await expect(page.locator(".status-bar")).toContainText("0/1 triggers");
+  await expect(page.getByRole("alert")).toContainText(
+    "device-specific gamepad triggers are not supported in V1",
+  );
+
+  await page.getByRole("button", { name: "Gamepad" }).click();
+  await page.getByRole("button", { name: "Bind", exact: true }).click();
+  await expect(page.locator(".status-bar")).toContainText("1/1 triggers");
+});
+
+test("reports target permission playback failures in the status bar", async ({ page }) => {
+  await page.goto("/");
+
+  await page.locator(".target-control select").selectOption("9001");
+  await expect(page.locator(".status-target")).toContainText("Elevated Admin Tool");
+
+  await page.getByRole("button", { name: "Run" }).click();
+
+  const alert = page.getByRole("alert");
+  await expect(alert).toContainText("Issue: Target focus failed");
+  await expect(alert).toContainText("same privilege level");
+  await expect(alert).toContainText("Global target");
+  await expect(alert.locator("span")).toHaveCSS("white-space", "normal");
+  await expect(page.locator(".status-message")).toHaveText("Issue reported");
+});
+
+test("keeps the emergency stop hotkey reserved", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Demo text click" })).toBeVisible();
+
+  await page.getByRole("button", { name: "hotkey", exact: true }).click();
+  await page.getByPlaceholder("Ctrl+Alt+P").fill("Ctrl+Alt+Esc");
+  await page.getByRole("button", { name: "Bind" }).click();
+
+  await expect(page.getByText("Ctrl+Alt+Esc is reserved for emergency stop")).toBeVisible();
+});
+
+test("rejects reserved emergency stop hotkey on save", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Demo text click" })).toBeVisible();
+
+  await page.getByRole("button", { name: "hotkey" }).click();
+  await page.getByPlaceholder("Ctrl+Alt+P").fill("Ctrl+Alt+Esc");
+  await page.getByRole("button", { name: "Save" }).click();
+
+  await expect(page.getByText("Ctrl+Alt+Esc is reserved for emergency stop")).toBeVisible();
+});
+
+test("rejects an invalid draft before recording starts and leaves editing available", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Demo text click" })).toBeVisible();
+
+  await page.getByRole("button", { name: "hotkey" }).click();
+  await page.getByPlaceholder("Ctrl+Alt+P").fill("Ctrl+Alt+Esc");
+  await page.getByRole("button", { name: "Record" }).click();
+
+  await expect(page.getByText("Ctrl+Alt+Esc is reserved for emergency stop")).toBeVisible();
+  await expect(page.locator(".status-bar")).toContainText("Recording: idle");
+  await expect(page.getByPlaceholder("Ctrl+Alt+P")).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Clear" })).toBeEnabled();
+});
+
+test("rejects a runtime hotkey conflict before recording hooks start", async ({ page }) => {
+  await page.goto("/?mockNewHotkeyRegistrationFailure=1");
+
+  await page.getByRole("button", { name: "hotkey", exact: true }).click();
+  await page.getByPlaceholder("Ctrl+Alt+P").fill("Ctrl+Alt+P");
+  await page.getByRole("button", { name: "Record" }).click();
+
+  await expect(page.getByRole("alert")).toContainText(
+    "already registered by another application",
+  );
+  await expect(page.locator(".status-bar")).toContainText("Recording: idle");
+  await expect(page.getByPlaceholder("Ctrl+Alt+P")).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Clear" })).toBeEnabled();
+});
+
+test("persists a macro while reporting an unavailable hotkey binding", async ({ page }) => {
+  await page.goto("/?mockNewHotkeyRegistrationFailure=1");
+
+  await page.getByRole("button", { name: "hotkey", exact: true }).click();
+  await page.getByPlaceholder("Ctrl+Alt+P").fill("Ctrl+Alt+P");
+  await page.getByRole("button", { name: "Bind", exact: true }).click();
+
+  await expect(page.locator(".macro-item.selected .macro-meta")).toContainText("Ctrl+Alt+P");
+  await expect(page.getByRole("alert")).toContainText(
+    "already registered by another application",
+  );
+});
+
+test("allows recovery while an unchanged persisted hotkey remains unavailable", async ({ page }) => {
+  await page.goto("/?mockHotkeyRegistrationFailure=1");
+  await expect(page.getByRole("alert")).toContainText("already registered by another application");
+
+  await page.getByRole("button", { name: "Record", exact: true }).click();
+  await expect(page.locator(".status-bar")).toContainText("Recording: active");
+  await page.getByRole("button", { name: "Discard", exact: true }).click();
+
+  await page.getByRole("button", { name: "Clear", exact: true }).click();
+  await expect(page.locator(".status-message")).toHaveText("Trigger cleared");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.locator(".status-message")).toHaveText("Saved");
+});
+
+test("rejects the aggregate hotkey limit before recording hooks start", async ({ page }) => {
+  await page.goto("/?mockHotkeyLimit=1");
+  await page.getByRole("button", { name: "hotkey", exact: true }).click();
+  await page.getByRole("button", { name: "Record", exact: true }).click();
+
+  await expect(page.getByRole("alert")).toContainText(
+    "too many global hotkey triggers: 257",
+  );
+  await expect(page.locator(".status-bar")).toContainText("Recording: idle");
+});
+
+test("keeps playback idle when stop response is stale", async ({ page }) => {
+  await page.goto("/");
+
+  await page.getByRole("button", { name: "Run" }).click();
+  await expect(page.locator(".status-bar")).toContainText("Playback: running");
+
+  await page.getByTitle("Stop playback").click();
+
+  await expect(page.locator(".status-bar")).toContainText("Playback: idle");
+  await expect(page.getByRole("button", { name: "Run" })).toBeEnabled();
+});
+
+test("keeps playback idle when startup status snapshot is stale", async ({ page }) => {
+  await page.goto("/?mockStalePlaybackHydration=1");
+
+  await expect(page.getByRole("heading", { name: "Demo text click" })).toBeVisible();
+  await expect(page.locator(".status-message")).toHaveText("Playback idle");
+  await expect(page.locator(".status-bar")).toContainText("Playback: idle");
+  await expect(page.getByRole("button", { name: "Run" })).toBeEnabled();
+});
+
+test("binding and clearing a trigger preserves the complete edited draft", async ({ page }) => {
+  await page.goto("/");
+
+  await page.getByLabel("Name").fill("Edited before bind");
+  await page.getByLabel("Notes").fill("unsaved notes");
+  await page.getByRole("button", { name: "hotkey" }).click();
+  await page.getByRole("button", { name: "Bind", exact: true }).click();
+
+  await expect(page.getByLabel("Name")).toHaveValue("Edited before bind");
+  await expect(page.getByLabel("Notes")).toHaveValue("unsaved notes");
+  await page.getByLabel("Name").fill("Edited before clear");
+  await page.getByRole("button", { name: "Clear", exact: true }).click();
+  await expect(page.getByLabel("Name")).toHaveValue("Edited before clear");
+  await expect(page.getByLabel("Notes")).toHaveValue("unsaved notes");
+  await expect(page.getByRole("button", { name: "manual", exact: true })).toHaveClass(/active/);
+});
+
+test("keeps recording idle when emergency stop wins a pending start command", async ({ page }) => {
+  await page.goto("/?mockEmergencyStopDuringStartRecording=1");
+  await expect(page.getByRole("heading", { name: "Demo text click" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Record" }).click();
+
+  await expect(page.locator(".status-bar")).toContainText("Recording: idle");
+  await expect(page.locator(".status-message")).toHaveText(
+    "Emergency stop: recording discarded (Ctrl+Alt+Esc)",
+  );
+  await expect(page.getByRole("button", { name: "Record" })).toBeEnabled();
+  const triggerHealth = await page.evaluate(async () => {
+    const modulePath = "/src/ipc.ts";
+    const { invoke } = (await import(modulePath)) as typeof import("../../src/ipc");
+    return invoke<{ dispatchEnabled: boolean; error: string | null }>(
+      "trigger_health_status",
+    );
+  });
+  expect(triggerHealth).toEqual(expect.objectContaining({ dispatchEnabled: true, error: null }));
+});
+
+test("rejects duplicate recording start before trigger state changes", async ({ page }) => {
+  await page.goto("/");
+
+  const result = await page.evaluate(async () => {
+    const modulePath = "/src/ipc.ts";
+    const { invoke } = (await import(modulePath)) as typeof import("../../src/ipc");
+    const [macroProfile] = await invoke<Array<Record<string, unknown>>>("list_macros");
+    await invoke("start_recording", {
+      macroProfile,
+      expectedEmergencyGeneration: 0,
+    });
+    let duplicateError = "";
+    try {
+      await invoke("start_recording", {
+        macroProfile,
+        expectedEmergencyGeneration: 0,
+      });
+    } catch (error) {
+      duplicateError = String(error);
+    }
+    const recording = await invoke<{ active: boolean; macroId: string | null }>(
+      "recording_status",
+    );
+    const health = await invoke<{ dispatchEnabled: boolean; error: string | null }>(
+      "trigger_health_status",
+    );
+    await invoke("discard_recording");
+    return { duplicateError, recording, health };
+  });
+
+  expect(result.duplicateError).toContain("recording is already active");
+  expect(result.recording.active).toBe(true);
+  expect(result.health).toEqual(
+    expect.objectContaining({ dispatchEnabled: false, error: null }),
+  );
+});
+
+test("mock rejects playback and trigger mutation while recording", async ({ page }) => {
+  await page.goto("/");
+
+  const result = await page.evaluate(async () => {
+    const modulePath = "/src/ipc.ts";
+    const { invoke } = (await import(modulePath)) as typeof import("../../src/ipc");
+    const [macroProfile] = await invoke<Array<Record<string, unknown>>>("list_macros");
+    await invoke("start_recording", {
+      macroProfile,
+      expectedEmergencyGeneration: 0,
+    });
+    const errors: string[] = [];
+    for (const [command, args] of [
+      ["play_macro", { id: macroProfile.id, expectedEmergencyGeneration: 0 }],
+      ["bind_trigger", { macroProfile }],
+      ["unbind_trigger", { macroProfile }],
+    ] as const) {
+      try {
+        await invoke(command, args);
+      } catch (error) {
+        errors.push(String(error));
+      }
+    }
+    const recording = await invoke<{ active: boolean; sessionId: string | null }>(
+      "recording_status",
+    );
+    await invoke("discard_recording");
+    return { errors, recording };
+  });
+
+  expect(result.errors).toHaveLength(3);
+  expect(result.errors.every((error) => error.includes("active recording"))).toBe(true);
+  expect(result.recording.active).toBe(true);
+  expect(result.recording.sessionId).toMatch(/^[0-9a-f-]{36}$/i);
+});
+
+test("ignores delayed recording preview from an earlier capture session", async ({ page }) => {
+  await page.goto("/?mockDelayedRecordingPreview=1");
+  await page.getByRole("button", { name: "Record", exact: true }).click();
+  await page.getByRole("button", { name: "Discard", exact: true }).click();
+  await page.getByRole("button", { name: "Record", exact: true }).click();
+
+  await page.waitForTimeout(350);
+  await expect(page.locator(".timeline-row")).toHaveCount(0);
+  await expect(page.locator(".timeline-row")).toHaveCount(1);
+
+  await page.getByRole("button", { name: "Discard", exact: true }).click();
+});
+
+test("rejects a trigger event created before emergency stop but delivered afterward", async ({
+  page,
+}) => {
+  await page.goto("/?mockDelayedPreStopTrigger=1");
+  await expect(page.getByRole("heading", { name: "Demo text click" })).toBeVisible();
+
+  await expect(page.getByRole("alert")).toContainText(
+    "native input command was cancelled by emergency stop",
+  );
+  await expect(page.locator(".status-bar")).toContainText("Playback: idle");
+});
+
+test("rejects a same-generation trigger while emergency stop is pending", async ({ page }) => {
+  await page.goto("/?mockPostSignalTriggerDuringEmergencyStop=1");
+
+  await expect(page.getByRole("alert")).toContainText(
+    "native input command was cancelled by emergency stop",
+  );
+  await expect(page.locator(".status-bar")).toContainText("Playback: idle");
+});
+
+test("rejects a candidate trigger queued before recording preflight rollback", async ({ page }) => {
+  await page.goto("/?mockStaleTriggerAfterRecordingPreflight=1");
+
+  await page.getByRole("button", { name: "Record", exact: true }).click();
+
+  await expect(page.getByRole("alert")).toContainText("trigger configuration changed");
+  await expect(page.locator(".status-bar")).toContainText("Playback: idle");
+  await expect(page.locator(".status-bar")).toContainText("Recording: idle");
+});
+
+test("hydrates active recording state after startup", async ({ page }) => {
+  await page.goto("/?mockRecordingActiveHydration=1");
+
+  await expect(page.getByRole("heading", { name: "Demo text click" })).toBeVisible();
+  await expect(page.locator(".status-bar")).toContainText("Recording: active");
+  await expect(page.getByRole("button", { name: "Stop Rec" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Run" })).toBeDisabled();
+});
+
+test("retains the exact unsaved recording draft across renderer reload", async ({ page }) => {
+  await page.goto("/?mockPersistRecordingAcrossReload=1&mockDelayedRecordingPreview=1");
+  await page.getByLabel("Name").fill("Unsaved recording draft");
+  await page.getByLabel("Notes").fill("retained across renderer reload");
+  await page.getByRole("button", { name: "Record", exact: true }).click();
+  await expect(page.locator(".status-bar")).toContainText("Recording: active");
+  await expect(page.locator(".timeline-row")).toHaveCount(1);
+
+  await page.reload();
+
+  await expect(page.locator(".status-bar")).toContainText("Recording: active");
+  await expect(page.getByLabel("Name")).toHaveValue("Unsaved recording draft");
+  await expect(page.getByLabel("Notes")).toHaveValue("retained across renderer reload");
+  await expect(page.locator(".timeline-row")).toHaveCount(1);
+  const healthDuringRecording = await page.evaluate(async () => {
+    const modulePath = "/src/ipc.ts";
+    const { invoke } = (await import(modulePath)) as typeof import("../../src/ipc");
+    return invoke<{ dispatchEnabled: boolean }>("trigger_health_status");
+  });
+  expect(healthDuringRecording.dispatchEnabled).toBe(false);
+  await page.getByRole("button", { name: "Stop Rec" }).click();
+  await expect(page.locator(".status-bar")).toContainText("Recording: idle");
+  await expect(page.getByLabel("Name")).toHaveValue("Unsaved recording draft");
+});
+
+test("does not save recording steps when emergency stop wins active stop", async ({ page }) => {
+  await page.goto("/?mockEmergencyStopDuringStopRecordingErrorFirst=1");
+  await expect(page.getByRole("heading", { name: "Demo text click" })).toBeVisible();
+  await expect(page.locator(".timeline-row")).toHaveCount(5);
+
+  await page.getByRole("button", { name: "Record" }).click();
+  await expect(page.locator(".status-message")).toHaveText("Recording");
+
+  await page.getByRole("button", { name: "Stop Rec" }).click();
+
+  await expect(page.locator(".status-message")).toHaveText(
+    "Emergency stop: recording discarded (Ctrl+Alt+Esc)",
+  );
+  await expect(page.locator(".timeline-row")).toHaveCount(5);
+  await expect(page.getByRole("button", { name: "Run" })).toBeEnabled();
+});
+
+test("emergency stop cancels pending playback start", async ({ page }) => {
+  await page.goto("/?mockEmergencyStopDuringPlaybackSave=1");
+  await expect(page.getByRole("heading", { name: "Demo text click" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Run" }).click();
+
+  await expect(page.locator(".status-message")).toHaveText("Emergency stop (Ctrl+Alt+Esc)");
+  await expect(page.locator(".status-bar")).toContainText("Playback: idle");
+  await expect(page.getByRole("button", { name: "Run" })).toBeEnabled();
+
+  await page.waitForTimeout(250);
+  await expect(page.locator(".status-message")).toHaveText("Emergency stop (Ctrl+Alt+Esc)");
+  await expect(page.locator(".status-bar")).toContainText("Playback: idle");
+});
+
+test("emergency stop cancels pending recording finalization", async ({ page }) => {
+  await page.goto("/?mockEmergencyStopDuringPlaybackSave=1");
+  await expect(page.getByRole("heading", { name: "Demo text click" })).toBeVisible();
+  await expect(page.locator(".timeline-row")).toHaveCount(5);
+
+  await page.getByRole("button", { name: "Record" }).click();
+  await expect(page.locator(".status-message")).toHaveText("Recording");
+  await page.getByRole("button", { name: "Stop Rec" }).click();
+
+  await expect(page.locator(".status-message")).toHaveText(
+    "Emergency stop: recording discarded (Ctrl+Alt+Esc)",
+  );
+  await page.waitForTimeout(250);
+  await expect(page.locator(".status-message")).toHaveText(
+    "Emergency stop: recording discarded (Ctrl+Alt+Esc)",
+  );
+  await expect(page.locator(".timeline-row")).toHaveCount(5);
+});
+
+test("keeps captured recording retryable after finalization persistence fails", async ({ page }) => {
+  await page.goto("/?mockRecordingFinalizationFailure=1");
+  await expect(page.getByRole("heading", { name: "Demo text click" })).toBeVisible();
+  await expect(page.locator(".timeline-row")).toHaveCount(5);
+
+  await page.getByRole("button", { name: "Record" }).click();
+  await expect(page.locator(".status-bar")).toContainText("Recording: active");
+  await page.getByRole("button", { name: "Stop Rec" }).click();
+
+  await expect(page.getByRole("alert")).toContainText("failed to persist finalized recording");
+  await expect(page.locator(".status-bar")).toContainText("Recording: active");
+  await expect(page.getByRole("button", { name: "Stop Rec" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Discard" })).toBeEnabled();
+
+  await page.getByRole("button", { name: "Discard" }).click();
+  await expect(page.locator(".status-bar")).toContainText("Recording: idle");
+  await expect(page.locator(".timeline-row")).toHaveCount(5);
+});
+
+test("keeps emergency status after playback reaches idle", async ({ page }) => {
+  await page.goto("/?mockEmergencyStopDuringPlaybackRun=1");
+  await expect(page.getByRole("heading", { name: "Demo text click" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Run" }).click();
+
+  await expect(page.locator(".status-message")).toHaveText("Emergency stop (Ctrl+Alt+Esc)");
+  await expect(page.locator(".status-bar")).toContainText("Playback: idle");
+  await page.waitForTimeout(250);
+  await expect(page.locator(".status-message")).toHaveText("Emergency stop (Ctrl+Alt+Esc)");
+});
+
+test("keeps trigger restoration failure visible and fail-closed after emergency discard", async ({
+  page,
+}) => {
+  await page.goto(
+    "/?mockEmergencyStopDuringStartRecording=1&mockEmergencyTriggerRestoreFailure=1",
+  );
+
+  await page.getByRole("button", { name: "Record", exact: true }).click();
+
+  await expect(page.getByRole("alert")).toContainText(
+    "persisted triggers could not be restored",
+  );
+  await expect(page.locator(".status-bar")).toContainText("Recording: idle");
+  await page.waitForTimeout(200);
+  await expect(page.getByRole("alert")).toContainText(
+    "persisted triggers could not be restored",
+  );
+
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.locator(".status-message")).toHaveText("Saved");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+test("surfaces unavailable emergency stop from startup snapshot", async ({ page }) => {
+  await page.goto("/?mockEmergencyStopUnavailable=1");
+
+  const alert = page.getByRole("alert");
+  await expect(alert).toContainText(
+    "Emergency stop unavailable: Ctrl+Alt+Esc could not be registered: already in use",
+  );
+  await expect(page.locator(".status-bar")).toContainText("Stop: unavailable");
+  await expect(page.getByRole("button", { name: "Record" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Run" })).toBeDisabled();
+});
+
+test("surfaces a missed startup hotkey registration failure from status snapshot", async ({
+  page,
+}) => {
+  await page.goto("/?mockHotkeyRegistrationFailure=1");
+
+  await expect(page.getByRole("alert")).toContainText("Global hotkey unavailable");
+  await expect(page.locator(".status-bar")).toContainText("Hotkeys: 0/1");
+});
+
+test("ignores stale mock auto-idle from an older run", async ({ page }) => {
+  await page.goto("/");
+
+  await page.getByRole("button", { name: "Run" }).click();
+  await expect(page.locator(".status-bar")).toContainText("Playback: running");
+
+  await page.getByTitle("Stop playback").click();
+  await expect(page.locator(".status-bar")).toContainText("Playback: idle");
+
+  await page.getByRole("button", { name: "Run" }).click();
+  await expect(page.locator(".status-bar")).toContainText("Playback: running");
+
+  await page.waitForTimeout(650);
+  await expect(page.locator(".status-bar")).toContainText("Playback: running");
 });
 
 test("reports invalid imported macro JSON", async ({ page }) => {
@@ -115,6 +703,26 @@ test("reports invalid imported macro JSON", async ({ page }) => {
   await expect(
     page.getByText("Import failed: the selected file is not valid JSON."),
   ).toBeVisible();
+});
+
+test("rejects a non-string imported gamepad device selector", async ({ page }) => {
+  await page.goto("/");
+
+  await page.locator(".hidden-input").setInputFiles({
+    name: "invalid-gamepad-device.macro.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(
+      JSON.stringify({
+        name: "Malformed gamepad import",
+        trigger: { kind: "gamepadButton", device: 123, button: "South" },
+      }),
+    ),
+  });
+
+  await expect(page.getByRole("alert")).toContainText(
+    "gamepad device must be a string or null",
+  );
+  await expect(page.getByRole("heading", { name: "Malformed gamepad import" })).toHaveCount(0);
 });
 
 test("imports legacy macro JSON through the normalizer", async ({ page }) => {

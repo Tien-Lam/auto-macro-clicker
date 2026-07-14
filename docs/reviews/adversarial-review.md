@@ -1,39 +1,8 @@
 # Adversarial Review
 
-An adversarial review is a clean-context Codex review that challenges the implementation approach, design choices, tradeoffs, assumptions, and real-world failure modes. It is not just a stricter bug hunt.
+Run a read-only review from a separate clean-context Codex agent before merging native-input, persistence, security-sensitive, broad architectural, or release-candidate changes.
 
-The review is read-only. The reviewing agent must not edit files, apply patches, or plan fixes.
-
-## When To Run
-
-Run this before marking work Done when a change:
-
-- Changes native recording, playback, target focus, global hotkeys, or gamepad triggers.
-- Changes persistence schema or migration behavior.
-- Changes security, permissions, packaging, or release behavior.
-- Introduces a broad architectural decision.
-- Prepares a release candidate.
-
-## Scope Selection
-
-Use one of these scopes:
-
-- Working tree: review uncommitted changes.
-- Branch: review `main...HEAD`.
-- Base ref: review `<base>...HEAD`.
-
-If the scoped change is tiny, the review can run in the foreground. For anything larger or unclear, run it in the background.
-
-Argument handling for the local Codex command:
-
-- `--scope working-tree`: review `git status --short --untracked-files=all`, `git diff --cached`, `git diff`, and the full contents of untracked files that are part of the intended change.
-- `--scope branch`: review `git diff main...HEAD`.
-- `--base <ref>`: review `git diff <ref>...HEAD`.
-- Additional trailing text is passed through as the review focus.
-
-## Codex Prompt
-
-Use a separate clean-context Codex agent. Do not fork the current conversation context unless the review explicitly needs prior discussion; pass only the repo path, scope, and focus.
+Spawn one new agent without forking the implementation conversation. Give it only the repository path, the diff scope (`working tree`, `main...HEAD`, or another base), and an optional focus.
 
 ```text
 You are performing an adversarial, read-only review of the Auto Macro Clicker repository.
@@ -51,15 +20,6 @@ Core constraints:
 - If you find no issues, say so clearly and list residual risks or test gaps.
 ```
 
-## Expected Output
+The agent should return findings ordered by severity, test gaps, and a short verdict. Do not create work for purely theoretical concerns with no credible user impact; record deferred observations without turning each one into a blocking issue.
 
-The review should return:
-
-- Findings ordered by severity.
-- Open questions or assumptions.
-- Test gaps and release risks.
-- A short verdict: approve, approve with follow-up, or block.
-
-## Recording Results
-
-Attach or summarize the adversarial review in the linked PR and Linear issue. A blocking adversarial review keeps the Linear issue out of Done.
+Summarize actionable results in the linked PR and Linear issue. A real blocking finding keeps the issue out of Done until fixed or disproven.

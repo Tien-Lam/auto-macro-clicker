@@ -49,7 +49,7 @@ impl MacroStore {
 
     pub fn list(&self) -> Vec<MacroProfile> {
         let mut macros = self.macros.read().clone();
-        macros.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        macros.sort_by_key(|item| std::cmp::Reverse(item.updated_at));
         macros
     }
 
@@ -65,9 +65,13 @@ impl MacroStore {
         validate_schema_versions(std::slice::from_ref(&macro_profile))?;
 
         let mut macros = self.macros.write();
+        let mut next_macros = macros.clone();
         let now = Utc::now();
 
-        if let Some(existing) = macros.iter_mut().find(|item| item.id == macro_profile.id) {
+        if let Some(existing) = next_macros
+            .iter_mut()
+            .find(|item| item.id == macro_profile.id)
+        {
             macro_profile.created_at = existing.created_at;
             macro_profile.updated_at = now;
             *existing = macro_profile.clone();
@@ -76,33 +80,29 @@ impl MacroStore {
                 macro_profile.created_at = now;
             }
             macro_profile.updated_at = now;
-            macros.push(macro_profile.clone());
+            next_macros.push(macro_profile.clone());
         }
 
-        self.persist_locked(&macros)?;
+        self.persist_locked(&next_macros)?;
+        *macros = next_macros;
         Ok(macro_profile)
     }
 
     pub fn delete(&self, id: &str) -> Result<bool> {
         let mut macros = self.macros.write();
-        let len_before = macros.len();
-        macros.retain(|item| item.id != id);
-        let removed = macros.len() != len_before;
+        let mut next_macros = macros.clone();
+        let len_before = next_macros.len();
+        next_macros.retain(|item| item.id != id);
+        let removed = next_macros.len() != len_before;
         if removed {
-            self.persist_locked(&macros)?;
+            self.persist_locked(&next_macros)?;
+            *macros = next_macros;
         }
         Ok(removed)
     }
 
     fn persist_locked(&self, macros: &[MacroProfile]) -> Result<()> {
-        let mut values = macros
-            .iter()
-            .map(serde_json::to_value)
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .context("failed to serialize macros")?;
-        values.extend(self.unsupported_macros.read().iter().cloned());
-        let raw = serde_json::to_string_pretty(&values).context("failed to serialize macros")?;
-        atomic_write(&self.path, raw.as_bytes())
+        persist_values(&self.path, macros, &self.unsupported_macros.read())
     }
 }
 
@@ -113,12 +113,26 @@ fn parse_macro_file(raw: &str) -> Result<(Vec<MacroProfile>, Vec<Value>)> {
 
     for value in values {
         match classify_stored_schema(&value) {
-            StoredSchema::Load => macros.push(serde_json::from_value(value)?),
+            StoredSchema::Load => match serde_json::from_value(value.clone()) {
+                Ok(profile) => macros.push(profile),
+                Err(_) => unsupported.push(value),
+            },
             StoredSchema::PreserveUnsupported => unsupported.push(value),
         }
     }
 
     Ok((macros, unsupported))
+}
+
+fn persist_values(path: &Path, macros: &[MacroProfile], unsupported: &[Value]) -> Result<()> {
+    let mut values = macros
+        .iter()
+        .map(serde_json::to_value)
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .context("failed to serialize macros")?;
+    values.extend(unsupported.iter().cloned());
+    let raw = serde_json::to_string_pretty(&values).context("failed to serialize macros")?;
+    atomic_write(path, raw.as_bytes())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -216,6 +230,32 @@ mod tests {
     }
 
     #[test]
+    fn failed_persistence_does_not_mutate_in_memory_store() {
+        let path = std::env::temp_dir().join(format!(
+            "auto_macro_clicker_test_{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let tmp_path = path.with_extension("json.tmp");
+        let store = MacroStore::open(&path).unwrap();
+        let original = store.save(MacroProfile::empty("Original")).unwrap();
+        fs::create_dir(&tmp_path).unwrap();
+
+        let mut changed = original.clone();
+        changed.name = "Unsaved change".into();
+        assert!(store.save(changed).is_err());
+        assert_eq!(store.get(&original.id).unwrap().name, "Original");
+
+        assert!(store.delete(&original.id).is_err());
+        assert_eq!(store.get(&original.id).unwrap().name, "Original");
+
+        let reopened = MacroStore::open(&path).unwrap();
+        assert_eq!(reopened.get(&original.id).unwrap().name, "Original");
+
+        let _ = fs::remove_dir(tmp_path);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
     fn preserves_unsupported_stored_macros_without_loading_them() {
         let path = std::env::temp_dir().join(format!(
             "auto_macro_clicker_test_{}.json",
@@ -266,6 +306,63 @@ mod tests {
         let raw = fs::read_to_string(&path).unwrap();
         assert!(raw.contains("Invalid schema macro"));
         assert!(raw.contains("New supported"));
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn preserves_oversized_legacy_scan_codes_without_loading_them() {
+        let path = std::env::temp_dir().join(format!(
+            "auto_macro_clicker_test_{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        fs::write(
+            &path,
+            include_str!("../tests/fixtures/schema-v1-u32-scan-code.json"),
+        )
+        .unwrap();
+
+        let store = MacroStore::open(&path).unwrap();
+        assert_eq!(store.list().len(), 1);
+        assert_eq!(store.list()[0].name, "Valid");
+        assert!(store.get("parent-u32-scan-code").is_none());
+
+        store.save(MacroProfile::empty("New supported")).unwrap();
+        let persisted: Vec<Value> =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let preserved = persisted
+            .iter()
+            .find(|value| value["id"] == "parent-u32-scan-code")
+            .unwrap();
+        assert_eq!(preserved["steps"][0]["scanCode"], u32::MAX);
+        assert_eq!(preserved["steps"][1]["scan_code"], u32::MAX);
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn preserves_one_malformed_current_profile_without_hiding_valid_profiles() {
+        let path = std::env::temp_dir().join(format!(
+            "auto_macro_clicker_test_{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let malformed = serde_json::json!({
+            "schemaVersion": CURRENT_MACRO_SCHEMA_VERSION,
+            "id": "malformed",
+            "name": "Malformed"
+        });
+        let valid = serde_json::to_value(MacroProfile::empty("Valid")).unwrap();
+        fs::write(
+            &path,
+            serde_json::to_string_pretty(&vec![malformed, valid]).unwrap(),
+        )
+        .unwrap();
+
+        let store = MacroStore::open(&path).unwrap();
+        assert_eq!(store.list().len(), 1);
+        assert_eq!(store.list()[0].name, "Valid");
+        store.save(MacroProfile::empty("Another valid")).unwrap();
+        assert!(fs::read_to_string(&path).unwrap().contains("Malformed"));
 
         let _ = fs::remove_file(path);
     }

@@ -14,7 +14,7 @@ mod fallback {
 
     use crate::model::{InputStep, TargetSpec, TargetWindow};
 
-    #[derive(Default)]
+    #[derive(Clone, Default)]
     pub struct Recorder {
         active: Arc<Mutex<bool>>,
     }
@@ -24,23 +24,44 @@ mod fallback {
             Self::default()
         }
 
-        pub fn start(&self, _app: AppHandle) -> Result<(), String> {
-            *self.active.lock() = true;
+        pub fn start(&self, _app: AppHandle, _macro_id: String) -> Result<String, String> {
             Err("recording is only implemented on Windows in v1".into())
         }
 
-        pub fn stop(&self) -> Result<Vec<InputStep>, String> {
+        pub fn capture_for_finalization(
+            &self,
+            _expected_macro_id: &str,
+        ) -> Result<Vec<InputStep>, String> {
             *self.active.lock() = false;
             Err("recording is only implemented on Windows in v1".into())
         }
+
+        pub fn complete_finalization(&self) {}
 
         pub fn discard(&self) -> Result<(), String> {
-            *self.active.lock() = false;
-            Ok(())
+            self.discard_active().map(|_| ())
+        }
+
+        pub fn discard_active(&self) -> Result<bool, String> {
+            let mut active = self.active.lock();
+            let was_active = *active;
+            *active = false;
+            Ok(was_active)
         }
 
         pub fn is_active(&self) -> bool {
             *self.active.lock()
+        }
+
+        pub fn active_session_id(&self) -> Option<String> {
+            None
+        }
+
+        pub fn preview_steps_for(
+            &self,
+            _expected_macro_id: &str,
+        ) -> Result<Vec<InputStep>, String> {
+            Ok(Vec::new())
         }
     }
 
@@ -52,7 +73,19 @@ mod fallback {
         Ok(())
     }
 
-    pub fn play_step(_step: &InputStep) -> Result<(), String> {
+    pub fn before_play_step(_target: &TargetSpec, _step: &InputStep) -> Result<(), String> {
+        Ok(())
+    }
+
+    pub fn play_step(
+        _target: &TargetSpec,
+        _step: &InputStep,
+        _is_cancelled: impl Fn() -> bool,
+    ) -> Result<bool, String> {
+        Err("input replay is only implemented on Windows in v1".into())
+    }
+
+    pub fn release_step(_step: &InputStep) -> Result<(), String> {
         Err("input replay is only implemented on Windows in v1".into())
     }
 }

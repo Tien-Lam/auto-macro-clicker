@@ -1,6 +1,8 @@
 use auto_macro_clicker_lib::model::{
-    InputStep, MacroProfile, MouseButton, PlaybackConfig, TargetSpec, TimingMode,
-    UNVERSIONED_LEGACY_SCHEMA_VERSION,
+    EmergencyStopHotkeyStatus, EmergencyStopStatus, GamepadAvailability, GamepadRegistrationStatus,
+    GamepadStatus, HotkeyRegistrationStatus, InputStep, MacroProfile, MouseButton, PlaybackConfig,
+    PlaybackState, PlaybackStatus, RecordingEvent, RecordingStatus, TargetSpec, TimingMode,
+    TriggerFired, TriggerHealthStatus, UNVERSIONED_LEGACY_SCHEMA_VERSION,
 };
 
 #[test]
@@ -71,6 +73,8 @@ fn window_targets_and_input_steps_use_documented_camel_case_json() {
             "hwnd": 12345,
             "processId": 6789,
             "exeName": "notepad.exe",
+            "exePath": "C:\\\\Windows\\\\System32\\\\notepad.exe",
+            "processStartedAt": "133700000000000001",
             "title": "Untitled - Notepad"
         },
         "trigger": { "kind": "manual" },
@@ -90,6 +94,7 @@ fn window_targets_and_input_steps_use_documented_camel_case_json() {
                 "delayMs": 12,
                 "vk": 65,
                 "scanCode": 30,
+                "extended": true,
                 "label": "A"
             },
             {
@@ -128,6 +133,7 @@ fn window_targets_and_input_steps_use_documented_camel_case_json() {
         Some(InputStep::KeyDown {
             delay_ms: 12,
             scan_code: 30,
+            extended: true,
             ..
         })
     ));
@@ -153,6 +159,8 @@ fn window_targets_and_input_steps_use_documented_camel_case_json() {
     let serialized = serde_json::to_string(&parsed).expect("serialize camelCase macro");
     assert!(serialized.contains("\"processId\""));
     assert!(serialized.contains("\"exeName\""));
+    assert!(serialized.contains("\"exePath\""));
+    assert!(serialized.contains("\"processStartedAt\""));
     assert!(serialized.contains("\"delayMs\""));
     assert!(serialized.contains("\"scanCode\""));
     assert!(serialized.contains("\"durationMs\""));
@@ -224,6 +232,7 @@ fn legacy_backend_snake_case_window_targets_and_steps_still_load() {
         Some(InputStep::KeyDown {
             delay_ms: 12,
             scan_code: 30,
+            extended: false,
             ..
         })
     ));
@@ -239,6 +248,7 @@ fn legacy_backend_snake_case_window_targets_and_steps_still_load() {
     let serialized = serde_json::to_string(macro_profile).expect("serialize migrated macro");
     assert!(serialized.contains("\"processId\""));
     assert!(serialized.contains("\"exeName\""));
+    assert!(serialized.contains("\"extended\":false"));
     assert!(serialized.contains("\"delayMs\""));
     assert!(serialized.contains("\"scanCode\""));
     assert!(serialized.contains("\"durationMs\""));
@@ -247,4 +257,149 @@ fn legacy_backend_snake_case_window_targets_and_steps_still_load() {
     assert!(!serialized.contains("delay_ms"));
     assert!(!serialized.contains("scan_code"));
     assert!(!serialized.contains("duration_ms"));
+}
+
+#[test]
+fn emergency_stop_status_serializes_for_frontend_events() {
+    let status = EmergencyStopStatus {
+        hotkey: "Ctrl+Alt+Esc".into(),
+        generation: 4,
+        recording_stopped: true,
+        trigger_restoration_error: Some("persisted triggers could not be restored".into()),
+        playback: PlaybackStatus {
+            state: PlaybackState::Stopping,
+            macro_id: Some("macro-1".into()),
+        },
+    };
+
+    let raw = serde_json::to_string(&status).expect("serialize emergency stop status");
+
+    assert!(raw.contains("recordingStopped"));
+    assert!(raw.contains("triggerRestorationError"));
+    assert!(raw.contains("Ctrl+Alt+Esc"));
+    assert!(raw.contains("macro-1"));
+}
+
+#[test]
+fn emergency_stop_hotkey_status_serializes_registration_state() {
+    let status = EmergencyStopHotkeyStatus {
+        hotkey: "Ctrl+Alt+Esc".into(),
+        generation: 4,
+        registered: false,
+        error: Some("already registered by another process".into()),
+    };
+
+    let raw = serde_json::to_string(&status).expect("serialize hotkey status");
+
+    assert!(raw.contains("registered"));
+    assert!(raw.contains("already registered"));
+}
+
+#[test]
+fn macro_hotkey_status_serializes_for_startup_health_query() {
+    let status = HotkeyRegistrationStatus {
+        macro_id: "macro-1".into(),
+        combo: "Ctrl+Alt+P".into(),
+        registered: false,
+        error: Some("already registered".into()),
+    };
+
+    let raw = serde_json::to_string(&status).expect("serialize macro hotkey status");
+    assert!(raw.contains("\"macroId\":\"macro-1\""));
+    assert!(raw.contains("already registered"));
+}
+
+#[test]
+fn gamepad_status_serializes_retained_health_and_binding_failures() {
+    let status = GamepadStatus {
+        revision: 4,
+        availability: GamepadAvailability::Unavailable,
+        error: Some("driver initialization failed".into()),
+        restart_required: true,
+        devices: Vec::new(),
+        registrations: vec![GamepadRegistrationStatus {
+            macro_id: "macro-1".into(),
+            device: None,
+            button: "South".into(),
+            registered: false,
+            error: Some("driver initialization failed".into()),
+        }],
+    };
+
+    let raw = serde_json::to_string(&status).expect("serialize gamepad status");
+    assert!(raw.contains("\"availability\":\"unavailable\""));
+    assert!(raw.contains("\"revision\":4"));
+    assert!(raw.contains("\"restartRequired\":true"));
+    assert!(raw.contains("\"macroId\":\"macro-1\""));
+}
+
+#[test]
+fn recording_status_serializes_the_backend_owned_draft() {
+    let mut draft = MacroProfile::empty("Unsaved recording draft");
+    draft.notes = "renderer reload must retain this".into();
+    let status = RecordingStatus {
+        active: true,
+        macro_id: Some(draft.id.clone()),
+        macro_profile: Some(draft),
+        session_id: Some("recording-session-1".into()),
+        steps: vec![InputStep::Wait {
+            id: "preview-wait".into(),
+            enabled: true,
+            delay_ms: 10,
+            duration_ms: 25,
+        }],
+    };
+
+    let raw = serde_json::to_string(&status).expect("serialize recording status");
+    assert!(raw.contains("\"active\":true"));
+    assert!(raw.contains("\"macroProfile\""));
+    assert!(raw.contains("renderer reload must retain this"));
+    assert!(raw.contains("\"sessionId\":\"recording-session-1\""));
+    assert!(raw.contains("\"steps\":[{\"type\":\"wait\""));
+}
+
+#[test]
+fn recording_preview_event_serializes_capture_session() {
+    let event = RecordingEvent {
+        session_id: "recording-session-1".into(),
+        step: InputStep::Wait {
+            id: "step-1".into(),
+            enabled: true,
+            delay_ms: 0,
+            duration_ms: 10,
+        },
+    };
+
+    let raw = serde_json::to_string(&event).expect("serialize recording event");
+    assert!(raw.contains("\"sessionId\":\"recording-session-1\""));
+    assert!(raw.contains("\"step\""));
+}
+
+#[test]
+fn trigger_event_serializes_creation_generation() {
+    let fired = TriggerFired {
+        macro_id: "macro-1".into(),
+        source: "hotkey:Ctrl+Alt+P".into(),
+        generation: 7,
+        trigger_revision: 12,
+    };
+
+    let raw = serde_json::to_string(&fired).expect("serialize trigger event");
+    assert!(raw.contains("\"generation\":7"));
+    assert!(raw.contains("\"triggerRevision\":12"));
+    assert!(raw.contains("\"macroId\":\"macro-1\""));
+}
+
+#[test]
+fn trigger_health_serializes_fail_closed_state() {
+    let status = TriggerHealthStatus {
+        revision: 13,
+        dispatch_enabled: false,
+        error: Some("persisted trigger restoration failed".into()),
+    };
+
+    let raw = serde_json::to_string(&status).expect("serialize trigger health");
+    assert!(raw.contains("\"revision\":13"));
+    assert!(raw.contains("\"dispatchEnabled\":false"));
+    assert!(raw.contains("persisted trigger restoration failed"));
 }

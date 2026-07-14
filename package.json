@@ -14,8 +14,13 @@
     "test:unit:ts": "vitest run tests/unit",
     "test:unit:rust": "cargo test --manifest-path src-tauri/Cargo.toml --lib",
     "test:integration": "cargo test --manifest-path src-tauri/Cargo.toml --test integration",
+    "test:installer:windows": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows-installer-smoke.ps1",
     "test:e2e": "playwright test",
-    "lint": "tsc --noEmit"
+    "check:msrv": "cargo +1.88.0 check --locked --manifest-path src-tauri/Cargo.toml --all-targets --all-features",
+    "lint": "bun run lint:ts && bun run lint:powershell && bun run lint:rust",
+    "lint:powershell": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-powershell.ps1",
+    "lint:ts": "tsc --noEmit",
+    "lint:rust": "cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --all-features -- -D warnings"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.0.0",
