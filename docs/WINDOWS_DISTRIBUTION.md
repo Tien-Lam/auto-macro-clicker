@@ -72,10 +72,10 @@ Use `bundle.windows.signCommand` instead when the certificate is only available 
 
 - Update `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml` versions together.
 - Run `bun run test`, `cargo test --manifest-path src-tauri/Cargo.toml`, and `bun run build`.
-- Run the native input acceptance checklist in `docs/native-input-acceptance.md` before declaring a V1 release candidate.
+- Record the opt-in Windows native-harness result for V1 and state that the full live-desktop checklist in `docs/native-input-acceptance.md` is deferred to TIE-11 in v1.1. Do not represent automated evidence as a completed manual pass.
 - Use the reusable [Windows Installer Acceptance](windows-installer-acceptance.md) document for manual release evidence; do not reuse a Linear issue description as the checklist.
 - Run the unsigned `Windows Installer Smoke` workflow for the release tag or by manual dispatch. It installs, launches, checks local-data initialization, uninstalls, and uploads JSON evidence with the candidate installer.
 - Run the manual installer checklist on a clean Windows profile. The hosted smoke complements this check; it does not replace ordinary user validation.
 - For public distribution, sign both the executable and installer and verify both with `signtool verify /pa /all`. Record that result in the manual installer checklist; the hosted workflow does not manage signing credentials.
 - Attach the signed installer, checksum, and release notes to the GitHub release.
-- Keep the repo/Linear PR evidence linked for CI, manual native acceptance, and adversarial review.
+- Keep the repo/Linear PR evidence linked for CI, the deferred native-acceptance scope decision, and adversarial review.

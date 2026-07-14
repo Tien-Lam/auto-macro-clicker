@@ -35,7 +35,7 @@ These gates apply until GitHub can enforce them:
 - Keep direct pushes to `main` out of the normal workflow.
 - Use short-lived branches linked to Linear issues.
 - Open a GitHub PR for each implementation change.
-- Keep native-input changes in draft until the manual Windows native acceptance checklist is complete.
+- Keep native-input changes in draft until the validation required by their linked Linear milestone is complete. The full live-desktop checklist is tracked by TIE-11 in v1.1 and is not a V1 merge gate; V1 must not claim that deferred checklist passed.
 - Require the `Bun, TypeScript, Rust` CI workflow to pass before merge.
 - Include local validation results in the PR body or PR comments.
 - Include clean-context adversarial review evidence for broad, native-input, security-sensitive, or release-candidate changes.
