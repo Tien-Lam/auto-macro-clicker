@@ -9,6 +9,7 @@ import type {
 
 export const CURRENT_MACRO_SCHEMA_VERSION = 1;
 export const UNVERSIONED_LEGACY_SCHEMA_VERSION = 1;
+export type InputStepType = InputStep["type"];
 const U16_MAX = 65_535;
 const U32_MAX = 4_294_967_295;
 const I32_MIN = -2_147_483_648;
@@ -51,6 +52,147 @@ export function createEmptyMacro(name = "New macro"): MacroProfile {
     createdAt: now,
     updatedAt: now,
   };
+}
+
+export function createInputStep(type: InputStepType): InputStep {
+  const common = {
+    id: crypto.randomUUID(),
+    enabled: true,
+    delayMs: 0,
+  };
+
+  switch (type) {
+    case "keyDown":
+    case "keyUp":
+      return { ...common, type, vk: 65, scanCode: 30, extended: false, label: "A" };
+    case "mouseMove":
+      return { ...common, type, x: 0, y: 0 };
+    case "mouseDown":
+    case "mouseUp":
+      return { ...common, type, button: "left", x: 0, y: 0 };
+    case "wheel":
+      return { ...common, type, delta: 120, x: 0, y: 0 };
+    case "wait":
+      return { ...common, type, durationMs: 500 };
+  }
+}
+
+export function insertInputSteps(
+  steps: InputStep[],
+  index: number,
+  inserted: InputStep[],
+): InputStep[] {
+  if (!Number.isInteger(index) || index < 0 || index > steps.length) {
+    throw new Error("Choose a valid insertion point.");
+  }
+  return [...steps.slice(0, index), ...inserted, ...steps.slice(index)];
+}
+
+export function replaceInputSteps(
+  steps: InputStep[],
+  selectedIds: ReadonlySet<string>,
+  replacements: InputStep[],
+): InputStep[] {
+  const indexes = selectedStepIndexes(steps, selectedIds);
+  if (indexes.length === 0) throw new Error("Select one or more steps to replace.");
+  if (!indexesAreContiguous(indexes)) {
+    throw new Error("Re-recording requires one contiguous selection.");
+  }
+  return [
+    ...steps.slice(0, indexes[0]),
+    ...replacements,
+    ...steps.slice(indexes[indexes.length - 1] + 1),
+  ];
+}
+
+export function moveSelectedInputSteps(
+  steps: InputStep[],
+  selectedIds: ReadonlySet<string>,
+  direction: "up" | "down",
+): InputStep[] {
+  const indexes = selectedStepIndexes(steps, selectedIds);
+  if (indexes.length === 0) return steps;
+  if (!indexesAreContiguous(indexes)) {
+    throw new Error("Select one contiguous range to move.");
+  }
+
+  const start = indexes[0];
+  const end = indexes[indexes.length - 1];
+  if ((direction === "up" && start === 0) || (direction === "down" && end === steps.length - 1)) {
+    return steps;
+  }
+
+  const block = steps.slice(start, end + 1);
+  if (direction === "up") {
+    return [
+      ...steps.slice(0, start - 1),
+      ...block,
+      steps[start - 1],
+      ...steps.slice(end + 1),
+    ];
+  }
+  return [
+    ...steps.slice(0, start),
+    steps[end + 1],
+    ...block,
+    ...steps.slice(end + 2),
+  ];
+}
+
+export function selectedStepIndexes(
+  steps: InputStep[],
+  selectedIds: ReadonlySet<string>,
+): number[] {
+  const indexes: number[] = [];
+  steps.forEach((step, index) => {
+    if (selectedIds.has(step.id)) indexes.push(index);
+  });
+  return indexes;
+}
+
+export function indexesAreContiguous(indexes: number[]): boolean {
+  return indexes.every((index, position) => position === 0 || index === indexes[position - 1] + 1);
+}
+
+export function stepMatchesFilter(step: InputStep, query: string): boolean {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return true;
+  const searchable = [
+    step.type,
+    stepTitle(step),
+    stepDetail(step),
+    step.enabled ? "enabled on" : "disabled off",
+    `${step.delayMs} ms`,
+  ];
+  return searchable.some((value) => value.toLowerCase().includes(needle));
+}
+
+export function validateInputStep(step: InputStep): string | null {
+  if (!Number.isSafeInteger(step.delayMs) || step.delayMs < 0) {
+    return "Delay must be a non-negative whole number.";
+  }
+  if ((step.type === "keyDown" || step.type === "keyUp") && !step.label.trim()) {
+    return "Key label is required.";
+  }
+  if ((step.type === "keyDown" || step.type === "keyUp") &&
+      (!Number.isInteger(step.vk) || step.vk < 0 || step.vk > U16_MAX ||
+       !Number.isInteger(step.scanCode) || step.scanCode < 0 || step.scanCode > U16_MAX)) {
+    return "Virtual key and scan code must be whole numbers from 0 to 65535.";
+  }
+  if (step.type === "wait" && (!Number.isSafeInteger(step.durationMs) || step.durationMs < 0)) {
+    return "Wait duration must be a non-negative whole number.";
+  }
+  if (step.type === "mouseMove" || step.type === "mouseDown" || step.type === "mouseUp" || step.type === "wheel") {
+    if (!Number.isInteger(step.x) || step.x < I32_MIN || step.x > I32_MAX ||
+        !Number.isInteger(step.y) || step.y < I32_MIN || step.y > I32_MAX) {
+      return "Pointer coordinates must be whole numbers in the signed 32-bit range.";
+    }
+  }
+  if (step.type === "wheel" &&
+      (!Number.isInteger(step.delta) || step.delta < I32_MIN || step.delta > I32_MAX)) {
+    return "Wheel delta must be a whole number in the signed 32-bit range.";
+  }
+  return null;
 }
 
 export function parseImportedMacroJson(raw: string): MacroProfile {

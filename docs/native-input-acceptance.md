@@ -58,7 +58,7 @@ The default global emergency stop hotkey is `Ctrl+Alt+Esc`. It is reserved for s
 
 ## Evidence
 
-Record the following in the linked Linear issue or PR:
+Record the following with the pull request or release evidence:
 
 - Build or commit tested.
 - Windows version.

@@ -3,11 +3,18 @@ import {
   CURRENT_MACRO_SCHEMA_VERSION,
   UNVERSIONED_LEGACY_SCHEMA_VERSION,
   createEmptyMacro,
+  createInputStep,
+  indexesAreContiguous,
+  insertInputSteps,
+  moveSelectedInputSteps,
   parseImportedMacroJson,
+  replaceInputSteps,
+  stepMatchesFilter,
   stepDetail,
   stepTitle,
   targetLabel,
   triggerLabel,
+  validateInputStep,
 } from "../../src/macro-utils";
 
 describe("macro utilities", () => {
@@ -20,6 +27,43 @@ describe("macro utilities", () => {
     expect(macro.trigger).toEqual({ kind: "manual" });
     expect(macro.playback.repeatCount).toBe(1);
     expect(macro.steps).toEqual([]);
+  });
+
+  it("inserts, replaces, and moves stable step records", () => {
+    const one = { ...createInputStep("wait"), id: "one" };
+    const two = { ...createInputStep("wait"), id: "two" };
+    const three = { ...createInputStep("wait"), id: "three" };
+    const inserted = { ...createInputStep("mouseMove"), id: "inserted" };
+
+    expect(insertInputSteps([one, three], 1, [two]).map((step) => step.id)).toEqual([
+      "one", "two", "three",
+    ]);
+    expect(
+      moveSelectedInputSteps([one, two, three], new Set(["two", "three"]), "up").map(
+        (step) => step.id,
+      ),
+    ).toEqual(["two", "three", "one"]);
+    expect(
+      replaceInputSteps([one, two, three], new Set(["two"]), [inserted]).map(
+        (step) => step.id,
+      ),
+    ).toEqual(["one", "inserted", "three"]);
+  });
+
+  it("rejects ambiguous range operations and filters searchable step attributes", () => {
+    const one = { ...createInputStep("keyDown"), id: "one", label: "Space" };
+    const two = { ...createInputStep("wait"), id: "two" };
+    const three = { ...createInputStep("mouseMove"), id: "three" };
+
+    expect(indexesAreContiguous([1, 2, 3])).toBe(true);
+    expect(indexesAreContiguous([0, 2])).toBe(false);
+    expect(() => moveSelectedInputSteps([one, two, three], new Set(["one", "three"]), "down"))
+      .toThrow("contiguous");
+    expect(stepMatchesFilter(one, "space")).toBe(true);
+    expect(stepMatchesFilter(two, "wait")).toBe(true);
+    expect(stepMatchesFilter(three, "keyboard")).toBe(false);
+    if (three.type !== "mouseMove") throw new Error("expected mouse move fixture");
+    expect(validateInputStep({ ...three, x: 2_147_483_648 })).toContain("32-bit");
   });
 
   it("formats step labels and details", () => {

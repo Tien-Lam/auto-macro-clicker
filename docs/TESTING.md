@@ -104,7 +104,7 @@ Purpose: validate Windows recording/replay behavior that cannot be safely or rel
 
 Canonical checklist: [Native Input Acceptance](native-input-acceptance.md)
 
-Run this checklist when the linked issue or release scope requires live-desktop evidence. Do not use a one-off Linear issue as the source of truth; issues should link to the reusable checklist when they require it. The full desktop pass is tracked by TIE-11 in v1.1, so V1 relies on the opt-in native harness and does not claim this manual checklist passed. If gamepad hardware is unavailable during a required pass, record that item as skipped with the reason.
+Run this checklist when a change or release scope requires live-desktop evidence. Use the reusable checklist as the procedure and record the result with the review or release evidence. If gamepad hardware is unavailable during a required pass, record that item as skipped with the reason.
 
 ## Adversarial Review
 

@@ -14,6 +14,7 @@ import type {
   MacroProfile,
   PlaybackStatus,
   RecordingEvent,
+  RecordingEdit,
   RecordingStatus,
   TargetWindow,
   TriggerHealthStatus,
@@ -84,6 +85,10 @@ let mockMacros: MacroProfile[] = [
     ],
   },
 ];
+if (mockPersistMacrosEnabled()) {
+  const persistedMacros = window.sessionStorage.getItem("mockMacros");
+  if (persistedMacros) mockMacros = JSON.parse(persistedMacros) as MacroProfile[];
+}
 if (new URLSearchParams(window.location.search).has("mockInvalidStoredGamepad")) {
   mockMacros[0].trigger = {
     kind: "gamepadButton",
@@ -114,6 +119,7 @@ let mockRecordingMacroId: string | null = null;
 let mockRecordingProfile: MacroProfile | null = null;
 let mockRecordingSessionId: string | null = null;
 let mockRecordingPreview: InputStep[] = [];
+let mockRecordingEdit: RecordingEdit | null = null;
 let mockGamepadRevision = 1;
 if (mockPersistRecordingAcrossReloadEnabled()) {
   const persisted = window.sessionStorage.getItem("mockRecordingProfile");
@@ -125,6 +131,9 @@ if (mockPersistRecordingAcrossReloadEnabled()) {
     mockRecordingPreview = JSON.parse(
       window.sessionStorage.getItem("mockRecordingPreview") ?? "[]",
     ) as InputStep[];
+    mockRecordingEdit = JSON.parse(
+      window.sessionStorage.getItem("mockRecordingEdit") ?? '{"kind":"replaceAll"}',
+    ) as RecordingEdit;
     mockRecording = true;
     mockMacros[0] = { ...mockMacros[0], id: mockRecordingProfile.id };
   }
@@ -193,6 +202,7 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       mockRecordingProfile = null;
       mockRecordingSessionId = null;
       mockRecordingPreview = [];
+      mockRecordingEdit = null;
       persistMockRecordingProfile();
       emitMockEmergencyStop(
         emergencyStopDuringStartRecording ||
@@ -214,6 +224,9 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       if (mockRecording) {
         throw new Error("stop or discard the active recording before changing macros");
       }
+      if (new URLSearchParams(window.location.search).has("mockStepMutationFailure")) {
+        throw new Error("failed to persist the timeline update");
+      }
       const macroProfile = args?.macroProfile as MacroProfile;
       assertMacroProfileAllowed(macroProfile);
       const next = { ...macroProfile, updatedAt: new Date().toISOString() };
@@ -223,6 +236,7 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       } else {
         mockMacros.unshift(next);
       }
+      persistMockMacros();
       emitMockTriggerStatuses();
       return structuredClone(next) as T;
     }
@@ -234,6 +248,7 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       const before = mockMacros.length;
       mockMacros = mockMacros.filter((item) => item.id !== id);
       const removed = mockMacros.length !== before;
+      persistMockMacros();
       if (removed) emitMockTriggerStatuses();
       return removed as T;
     }
@@ -258,6 +273,9 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       mockRecording = true;
       mockRecordingMacroId = macroId;
       mockRecordingProfile = structuredClone(macroProfile);
+      mockRecordingEdit = (args?.recordingEdit as RecordingEdit | undefined) ?? {
+        kind: "replaceAll",
+      };
       mockRecordingSessionId = crypto.randomUUID();
       mockRecordingPreview = [];
       persistMockRecordingProfile();
@@ -269,6 +287,7 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
         macroProfile: structuredClone(mockRecordingProfile),
         sessionId: mockRecordingSessionId,
         steps: [],
+        edit: mockRecordingEdit,
       } as RecordingStatus as T;
     }
     case "finish_recording": {
@@ -285,7 +304,7 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       }
       const next = {
         ...macroProfile,
-        steps: mockRecordedSteps(),
+        steps: applyMockRecordingEdit(macroProfile.steps, mockRecordedSteps(), mockRecordingEdit),
         updatedAt: new Date().toISOString(),
       };
       const index = mockMacros.findIndex((item) => item.id === next.id);
@@ -294,11 +313,13 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       } else {
         mockMacros.unshift(next);
       }
+      persistMockMacros();
       mockRecording = false;
       mockRecordingMacroId = null;
       mockRecordingProfile = null;
       mockRecordingSessionId = null;
       mockRecordingPreview = [];
+      mockRecordingEdit = null;
       persistMockRecordingProfile();
       emitMockTriggerStatuses();
       return structuredClone(next) as T;
@@ -309,6 +330,7 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       mockRecordingProfile = null;
       mockRecordingSessionId = null;
       mockRecordingPreview = [];
+      mockRecordingEdit = null;
       persistMockRecordingProfile();
       emitMockTriggerStatuses();
       return {
@@ -317,6 +339,7 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
         macroProfile: null,
         sessionId: null,
         steps: [],
+        edit: null,
       } as RecordingStatus as T;
     case "recording_status":
       return {
@@ -333,6 +356,7 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
           mockRecordingSessionId ??
           (mockRecordingActiveHydrationEnabled() ? "mock-hydrated-recording" : null),
         steps: structuredClone(mockRecordingPreview),
+        edit: mockRecordingEdit,
       } as RecordingStatus as T;
     case "play_macro": {
       assertCurrentEmergencyGeneration(args);
@@ -571,6 +595,16 @@ function mockPersistRecordingAcrossReloadEnabled(): boolean {
   return new URLSearchParams(window.location.search).has("mockPersistRecordingAcrossReload");
 }
 
+function mockPersistMacrosEnabled(): boolean {
+  return new URLSearchParams(window.location.search).has("mockPersistMacros");
+}
+
+function persistMockMacros(): void {
+  if (mockPersistMacrosEnabled()) {
+    window.sessionStorage.setItem("mockMacros", JSON.stringify(mockMacros));
+  }
+}
+
 function persistMockRecordingProfile(): void {
   if (!mockPersistRecordingAcrossReloadEnabled()) return;
   if (mockRecording && mockRecordingProfile) {
@@ -585,11 +619,34 @@ function persistMockRecordingProfile(): void {
       "mockRecordingPreview",
       JSON.stringify(mockRecordingPreview),
     );
+    window.sessionStorage.setItem(
+      "mockRecordingEdit",
+      JSON.stringify(mockRecordingEdit ?? { kind: "replaceAll" }),
+    );
   } else {
     window.sessionStorage.removeItem("mockRecordingProfile");
     window.sessionStorage.removeItem("mockRecordingSessionId");
     window.sessionStorage.removeItem("mockRecordingPreview");
+    window.sessionStorage.removeItem("mockRecordingEdit");
   }
+}
+
+function applyMockRecordingEdit(
+  original: InputStep[],
+  captured: InputStep[],
+  edit: RecordingEdit | null,
+): InputStep[] {
+  if (!edit || edit.kind === "replaceAll") return captured;
+  if (edit.kind === "insert") {
+    if (edit.index < 0 || edit.index > original.length) {
+      throw new Error("choose a valid recording insertion point");
+    }
+    return [...original.slice(0, edit.index), ...captured, ...original.slice(edit.index)];
+  }
+  if (edit.start < 0 || edit.start >= edit.end || edit.end > original.length) {
+    throw new Error("choose one valid contiguous range to re-record");
+  }
+  return [...original.slice(0, edit.start), ...captured, ...original.slice(edit.end)];
 }
 
 function mockRecordingFinalizationFailureEnabled(): boolean {
@@ -797,7 +854,7 @@ function schedulePostSignalTriggerDuringEmergencyStop(): void {
         playback: mockPlayback,
       } satisfies EmergencyStopStatus);
       mockEmergencyStopPending = false;
-    }, 250);
+    }, 1_000);
   }, 40);
 }
 

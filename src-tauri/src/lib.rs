@@ -59,7 +59,7 @@ pub mod native_test {
 
 use model::{
     EmergencyStopHotkeyStatus, EmergencyStopStatus, GamepadStatus, HotkeyRegistrationStatus,
-    MacroProfile, PlaybackState, PlaybackStatus, RecordingStatus, TargetWindow,
+    MacroProfile, PlaybackState, PlaybackStatus, RecordingEdit, RecordingStatus, TargetWindow,
     TriggerHealthStatus, TriggerSpec,
 };
 use parking_lot::Mutex;
@@ -75,6 +75,7 @@ pub struct AppState {
     playback: PlaybackRuntime,
     triggers: TriggerRuntime,
     recording_profile: Arc<Mutex<Option<MacroProfile>>>,
+    recording_edit: Arc<Mutex<Option<RecordingEdit>>>,
     recording_trigger_baseline: Arc<Mutex<Option<TriggerRecoveryBaseline>>>,
     macro_transaction_gate: Arc<Mutex<()>>,
     record_play_gate: Arc<Mutex<()>>,
@@ -91,6 +92,7 @@ struct RecordingRuntime {
     store: MacroStore,
     triggers: TriggerRuntime,
     profile: Arc<Mutex<Option<MacroProfile>>>,
+    edit: Arc<Mutex<Option<RecordingEdit>>>,
     trigger_baseline: Arc<Mutex<Option<TriggerRecoveryBaseline>>>,
     transaction_gate: Arc<Mutex<()>>,
 }
@@ -106,6 +108,7 @@ impl AppState {
         let emergency_stop_pending = Arc::new(AtomicBool::new(false));
         let emergency_commit_gate = Arc::new(Mutex::new(()));
         let recording_profile = Arc::new(Mutex::new(None));
+        let recording_edit = Arc::new(Mutex::new(None));
         let recording_trigger_baseline = Arc::new(Mutex::new(None));
         let (emergency_stop_tx, emergency_stop_rx) = mpsc::channel();
         let triggers = TriggerRuntime::new(
@@ -122,6 +125,7 @@ impl AppState {
             store: store.clone(),
             triggers: triggers.clone(),
             profile: recording_profile.clone(),
+            edit: recording_edit.clone(),
             trigger_baseline: recording_trigger_baseline.clone(),
             transaction_gate: macro_transaction_gate.clone(),
         };
@@ -140,6 +144,7 @@ impl AppState {
             playback: playback.clone(),
             triggers,
             recording_profile,
+            recording_edit,
             recording_trigger_baseline,
             macro_transaction_gate,
             record_play_gate,
@@ -160,6 +165,7 @@ impl AppState {
         self.playback.cancel_and_wait();
         let result = self.recorder.discard_active().map(|_| ());
         *self.recording_profile.lock() = None;
+        *self.recording_edit.lock() = None;
         *self.recording_trigger_baseline.lock() = None;
         result
     }
@@ -197,6 +203,7 @@ fn start_recording(
     state: State<'_, AppState>,
     macro_profile: MacroProfile,
     expected_emergency_generation: u64,
+    recording_edit: Option<RecordingEdit>,
 ) -> Result<RecordingStatus, String> {
     let _gate = state.record_play_gate.lock();
     let _transaction = state.macro_transaction_gate.lock();
@@ -214,6 +221,8 @@ fn start_recording(
         return Err(format!("macro '{}' was not found", macro_profile.id));
     }
     validate_macro_profile(&state, &macro_profile)?;
+    let recording_edit = recording_edit.unwrap_or(RecordingEdit::ReplaceAll);
+    validate_recording_edit(&recording_edit, macro_profile.steps.len())?;
     let previous_macros = state.store.list();
     let trigger_baseline = state.triggers.recovery_baseline();
     let candidate_macros = macro_list_after_save(&previous_macros, macro_profile.clone());
@@ -238,10 +247,12 @@ fn start_recording(
         }
     };
     *state.recording_profile.lock() = Some(macro_profile.clone());
+    *state.recording_edit.lock() = Some(recording_edit.clone());
     *state.recording_trigger_baseline.lock() = Some(trigger_baseline.clone());
     if let Err(error) = ensure_emergency_command_current(expected_emergency_generation, &state) {
         let _ = state.recorder.discard_active();
         *state.recording_profile.lock() = None;
+        *state.recording_edit.lock() = None;
         *state.recording_trigger_baseline.lock() = None;
         return Err(restore_trigger_snapshot_after_recording_error(
             &state,
@@ -256,6 +267,7 @@ fn start_recording(
         macro_profile: Some(macro_profile),
         session_id: Some(recording_session_id),
         steps: Vec::new(),
+        edit: Some(recording_edit),
     })
 }
 
@@ -274,7 +286,12 @@ fn finish_recording(
         .lock()
         .clone()
         .ok_or_else(|| "recording profile is unavailable; discard the recording".to_string())?;
-    macro_profile.steps = state.recorder.capture_for_finalization(&macro_profile.id)?;
+    let captured_steps = state.recorder.capture_for_finalization(&macro_profile.id)?;
+    let recording_edit = state.recording_edit.lock().clone().ok_or_else(|| {
+        "recording edit context is unavailable; discard the recording".to_string()
+    })?;
+    macro_profile.steps =
+        apply_recording_edit(macro_profile.steps, captured_steps, &recording_edit)?;
 
     let emergency_commit = state.emergency_commit_gate.lock();
     if let Err(error) = ensure_emergency_command_current(expected_emergency_generation, &state) {
@@ -292,6 +309,7 @@ fn finish_recording(
         (Ok(saved), Ok(())) => {
             state.recorder.complete_finalization();
             *state.recording_profile.lock() = None;
+            *state.recording_edit.lock() = None;
             *state.recording_trigger_baseline.lock() = None;
             Ok(saved)
         }
@@ -313,6 +331,7 @@ fn discard_recording(state: State<'_, AppState>) -> Result<RecordingStatus, Stri
         .ok_or_else(|| "recording trigger baseline is unavailable".to_string())?;
     state.recorder.discard()?;
     *state.recording_profile.lock() = None;
+    *state.recording_edit.lock() = None;
     *state.recording_trigger_baseline.lock() = None;
     if let Err(error) = state
         .triggers
@@ -330,6 +349,7 @@ fn discard_recording(state: State<'_, AppState>) -> Result<RecordingStatus, Stri
         macro_profile: None,
         session_id: None,
         steps: Vec::new(),
+        edit: None,
     })
 }
 
@@ -422,6 +442,7 @@ fn playback_status(state: State<'_, AppState>) -> Result<PlaybackStatus, String>
 fn recording_status(state: State<'_, AppState>) -> Result<RecordingStatus, String> {
     let _gate = state.record_play_gate.lock();
     let macro_profile = state.recording_profile.lock().clone();
+    let recording_edit = state.recording_edit.lock().clone();
     let active = state.recorder.is_active();
     let steps = if active {
         macro_profile
@@ -438,6 +459,7 @@ fn recording_status(state: State<'_, AppState>) -> Result<RecordingStatus, Strin
         macro_profile,
         session_id: state.recorder.active_session_id(),
         steps,
+        edit: recording_edit,
     })
 }
 
@@ -479,6 +501,37 @@ fn validate_macro_profile(
         ));
     }
     state.triggers.validate_profile(macro_profile)
+}
+
+fn validate_recording_edit(edit: &RecordingEdit, step_count: usize) -> Result<(), String> {
+    match edit {
+        RecordingEdit::ReplaceAll => Ok(()),
+        RecordingEdit::Insert { index } if *index <= step_count => Ok(()),
+        RecordingEdit::ReplaceRange { start, end } if *start < *end && *end <= step_count => Ok(()),
+        RecordingEdit::Insert { .. } => Err("choose a valid recording insertion point".into()),
+        RecordingEdit::ReplaceRange { .. } => {
+            Err("choose one valid contiguous range to re-record".into())
+        }
+    }
+}
+
+fn apply_recording_edit(
+    mut original: Vec<model::InputStep>,
+    captured: Vec<model::InputStep>,
+    edit: &RecordingEdit,
+) -> Result<Vec<model::InputStep>, String> {
+    validate_recording_edit(edit, original.len())?;
+    match edit {
+        RecordingEdit::ReplaceAll => Ok(captured),
+        RecordingEdit::Insert { index } => {
+            original.splice(*index..*index, captured);
+            Ok(original)
+        }
+        RecordingEdit::ReplaceRange { start, end } => {
+            original.splice(*start..*end, captured);
+            Ok(original)
+        }
+    }
 }
 
 fn macro_list_after_save(
@@ -526,6 +579,7 @@ fn spawn_emergency_stop_thread(
             };
             let trigger_restoration_error = if recording_stopped {
                 *recording.profile.lock() = None;
+                *recording.edit.lock() = None;
                 let baseline = recording.trigger_baseline.lock().take();
                 let restoration = baseline
                     .as_ref()
@@ -730,5 +784,45 @@ mod tests {
             "stop or discard the active recording before changing macros"
         );
         assert!(ensure_recording_allows_action(false, "playback").is_ok());
+    }
+
+    #[test]
+    fn recording_edits_splice_captured_steps_atomically() {
+        let wait = |id: &str| model::InputStep::Wait {
+            id: id.into(),
+            enabled: true,
+            delay_ms: 0,
+            duration_ms: 10,
+        };
+
+        let inserted = apply_recording_edit(
+            vec![wait("one"), wait("three")],
+            vec![wait("two")],
+            &RecordingEdit::Insert { index: 1 },
+        )
+        .expect("insert recording");
+        let ids: Vec<_> = inserted
+            .iter()
+            .map(|step| match step {
+                model::InputStep::Wait { id, .. } => id.as_str(),
+                _ => "",
+            })
+            .collect();
+        assert_eq!(ids, ["one", "two", "three"]);
+
+        let replaced = apply_recording_edit(
+            vec![wait("one"), wait("old-a"), wait("old-b"), wait("four")],
+            vec![wait("new")],
+            &RecordingEdit::ReplaceRange { start: 1, end: 3 },
+        )
+        .expect("replace recording");
+        let ids: Vec<_> = replaced
+            .iter()
+            .map(|step| match step {
+                model::InputStep::Wait { id, .. } => id.as_str(),
+                _ => "",
+            })
+            .collect();
+        assert_eq!(ids, ["one", "new", "four"]);
     }
 }
