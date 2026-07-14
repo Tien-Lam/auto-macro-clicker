@@ -556,8 +556,29 @@ h2 {
     grid-template-columns: minmax(0, 1fr) 310px;
   }
 
+  .toolbar {
+    align-items: stretch;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .toolbar .target-control,
+  .toolbar .transport {
+    width: 100%;
+  }
+
+  .toolbar .target-control {
+    flex-basis: 100%;
+  }
+
+  .toolbar .transport {
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+  }
+
   .timeline-row {
-    grid-template-columns: 34px 34px minmax(150px, 1fr) 86px 70px 34px;
+    grid-template-columns: 26px 34px minmax(100px, 1fr) 80px 48px 34px;
+    gap: 8px;
   }
 
   .timeline-row .compact-field:nth-of-type(2) {

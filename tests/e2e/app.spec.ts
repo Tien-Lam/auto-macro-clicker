@@ -10,6 +10,35 @@ test("loads the macro workspace", async ({ page }) => {
   await expect(page.getByText("Stop: Ctrl+Alt+Esc")).toBeVisible();
 });
 
+test("keeps compact desktop controls inside their panels", async ({ page }) => {
+  await page.setViewportSize({ width: 1040, height: 680 });
+  await page.goto("/");
+
+  const layout = await page.evaluate(() => {
+    const targetSelect = document.querySelector<HTMLSelectElement>(".target-control select");
+    const rows = Array.from(document.querySelectorAll<HTMLElement>(".timeline-row"));
+
+    return {
+      documentFits: document.documentElement.scrollWidth <= window.innerWidth,
+      targetSelectWidth: targetSelect?.getBoundingClientRect().width ?? 0,
+      rowsFit: rows.every((row) => {
+        const rowBox = row.getBoundingClientRect();
+        return Array.from(row.children).every((child) => {
+          const childBox = child.getBoundingClientRect();
+          return (
+            childBox.width === 0 ||
+            (childBox.left >= rowBox.left - 1 && childBox.right <= rowBox.right + 1)
+          );
+        });
+      }),
+    };
+  });
+
+  expect(layout.documentFits).toBe(true);
+  expect(layout.targetSelectWidth).toBeGreaterThanOrEqual(140);
+  expect(layout.rowsFit).toBe(true);
+});
+
 test("creates a macro in browser mock mode", async ({ page }) => {
   await page.goto("/");
 
