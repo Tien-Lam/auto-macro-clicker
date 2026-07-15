@@ -1,4 +1,9 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
+
+async function openAddStep(page: Page, location: string) {
+  await page.getByRole("button", { name: `Place insertion cursor ${location}` }).click();
+  await page.getByRole("button", { name: `Add step ${location}` }).click();
+}
 
 test("loads the macro workspace", async ({ page }) => {
   await page.goto("/");
@@ -13,10 +18,12 @@ test("loads the macro workspace", async ({ page }) => {
 test("keeps compact desktop controls inside their panels", async ({ page }) => {
   await page.setViewportSize({ width: 1040, height: 680 });
   await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Demo text click" })).toBeVisible();
 
   const layout = await page.evaluate(() => {
     const targetSelect = document.querySelector<HTMLSelectElement>(".target-control select");
     const rows = Array.from(document.querySelectorAll<HTMLElement>(".timeline-row"));
+    const stepTools = document.querySelector<HTMLElement>(".step-tools");
 
     return {
       documentFits: document.documentElement.scrollWidth <= window.innerWidth,
@@ -31,12 +38,88 @@ test("keeps compact desktop controls inside their panels", async ({ page }) => {
           );
         });
       }),
+      toolOverflow: stepTools
+        ? Array.from(stepTools.children).flatMap((child) => {
+            const toolsBox = stepTools.getBoundingClientRect();
+            const childBox = child.getBoundingClientRect();
+            const fits = childBox.left >= toolsBox.left - 1 && childBox.right <= toolsBox.right + 1 &&
+              childBox.top >= toolsBox.top - 1 && childBox.bottom <= toolsBox.bottom + 1;
+            return fits ? [] : [(child.textContent ?? child.tagName).trim()];
+          })
+        : ["missing step tools"],
     };
   });
 
   expect(layout.documentFits).toBe(true);
   expect(layout.targetSelectWidth).toBeGreaterThanOrEqual(140);
   expect(layout.rowsFit).toBe(true);
+  expect(layout.toolOverflow).toEqual([]);
+});
+
+test("keeps timeline content centered and columns aligned", async ({ page }) => {
+  const audit = async (width: number) => {
+    await page.setViewportSize({ width, height: 680 });
+    await page.goto("/");
+    await expect(page.getByRole("heading", { name: "Demo text click" })).toBeVisible();
+
+    return page.locator(".timeline").evaluate((timeline) => {
+      const rows = Array.from(timeline.querySelectorAll<HTMLElement>(".timeline-row"));
+      const selectors = [
+        ".delay-field",
+        ".toggle-field",
+        ".edit-step-button",
+        ".delete-step-button",
+      ];
+      const columnLefts = Object.fromEntries(
+        selectors.map((selector) => [
+          selector,
+          rows.map((row) => row.querySelector<HTMLElement>(selector)?.getBoundingClientRect().left ?? -1),
+        ]),
+      );
+
+      return {
+        rowHeights: rows.map((row) => row.getBoundingClientRect().height),
+        centerOffsets: rows.flatMap((row) => {
+          const rowBox = row.getBoundingClientRect();
+          const center = rowBox.top + rowBox.height / 2;
+          return Array.from(row.children)
+            .filter((child): child is HTMLElement => child instanceof HTMLElement && getComputedStyle(child).display !== "none")
+            .map((child) => {
+              const box = child.getBoundingClientRect();
+              return Math.abs(box.top + box.height / 2 - center);
+            });
+        }),
+        minimumVerticalInset: Math.min(
+          ...rows.flatMap((row) => {
+            const rowBox = row.getBoundingClientRect();
+            return Array.from(row.children)
+              .filter((child): child is HTMLElement => child instanceof HTMLElement && getComputedStyle(child).display !== "none")
+              .flatMap((child) => {
+                const box = child.getBoundingClientRect();
+                return [box.top - rowBox.top, rowBox.bottom - box.bottom];
+              });
+          }),
+        ),
+        deleteRightInsets: rows.map((row) => {
+          const rowBox = row.getBoundingClientRect();
+          const deleteBox = row.querySelector<HTMLElement>(".delete-step-button")?.getBoundingClientRect();
+          return deleteBox ? rowBox.right - deleteBox.right : -1;
+        }),
+        columnLefts,
+      };
+    });
+  };
+
+  for (const width of [1440, 1040]) {
+    const result = await audit(width);
+    expect(Math.max(...result.rowHeights) - Math.min(...result.rowHeights)).toBeLessThanOrEqual(1);
+    expect(Math.max(...result.centerOffsets)).toBeLessThanOrEqual(1);
+    expect(result.minimumVerticalInset).toBeGreaterThanOrEqual(10);
+    expect(result.deleteRightInsets.every((inset) => inset >= 9 && inset <= 11)).toBe(true);
+    for (const lefts of Object.values(result.columnLefts)) {
+      expect(Math.max(...lefts) - Math.min(...lefts)).toBeLessThanOrEqual(1);
+    }
+  }
 });
 
 test("creates a macro in browser mock mode", async ({ page }) => {
@@ -45,7 +128,9 @@ test("creates a macro in browser mock mode", async ({ page }) => {
   await page.getByTitle("Create macro").click();
 
   await expect(page.getByRole("heading", { name: /Macro \d+/ })).toBeVisible();
-  await expect(page.getByText("Record input or add a wait step")).toBeVisible();
+  await expect(page.getByText("Use the insertion cursor to add the first step")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Place insertion cursor at end" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Add step at end" })).toHaveCount(0);
 });
 
 test("saves and deletes a macro in browser mock mode", async ({ page }) => {
@@ -71,7 +156,9 @@ test("edits a new macro timeline", async ({ page }) => {
   await page.getByTitle("Create macro").click();
   await expect(page.getByRole("heading", { name: /Macro \d+/ })).toBeVisible();
 
-  await page.getByRole("button", { name: "Wait" }).click();
+  await openAddStep(page, "at end");
+  await expect(page.getByRole("dialog", { name: "Add step" })).toBeVisible();
+  await page.getByRole("button", { name: "Save step" }).click();
 
   const row = page.locator(".timeline-row").last();
   await expect(row.getByText("Wait")).toBeVisible();
@@ -107,7 +194,7 @@ test("prevents playback while recording is active", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Import" })).toBeDisabled();
   await expect(page.locator(".macro-item").first()).toBeDisabled();
   await expect(page.locator(".target-control select")).toBeDisabled();
-  await expect(page.getByRole("button", { name: "Wait" })).toBeDisabled();
+  await expect(page.locator(".step-insertion-cursor")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Save" })).toBeDisabled();
   await expect(page.getByLabel("Name")).toBeDisabled();
   await expect(page.getByRole("button", { name: "Bind" })).toBeDisabled();
@@ -120,10 +207,11 @@ test("toggles wait steps on and off", async ({ page }) => {
   await page.goto("/");
   await page.getByTitle("Create macro").click();
   await expect(page.getByRole("heading", { name: /Macro \d+/ })).toBeVisible();
-  await page.getByRole("button", { name: "Wait" }).click();
+  await openAddStep(page, "at end");
+  await page.getByRole("button", { name: "Save step" }).click();
 
   const row = page.locator(".timeline-row").last();
-  const enabled = row.getByRole("checkbox");
+  const enabled = row.getByRole("checkbox").last();
 
   await expect(enabled).toBeChecked();
   await enabled.uncheck();
@@ -131,6 +219,189 @@ test("toggles wait steps on and off", async ({ page }) => {
 
   await enabled.check();
   await expect(row).not.toHaveClass(/disabled/);
+});
+
+test("edits and inserts steps with persisted field validation", async ({ page }) => {
+  await page.goto("/?mockPersistMacros=1");
+
+  await page.getByLabel("Edit step 1").click();
+  await page.getByLabel("X coordinate").fill("900");
+  await page.getByRole("button", { name: "Save step" }).click();
+  await expect(page.locator(".status-message")).toHaveText("Step saved");
+  await expect(page.locator(".timeline-row").first()).toContainText("900, 420");
+
+  await expect(page.getByLabel("Insertion point")).toHaveCount(0);
+  await expect(page.locator(".step-insertion-cursor")).toHaveCount(6);
+  await openAddStep(page, "before step 1");
+  await expect(page.getByRole("dialog", { name: "Add step" })).toBeVisible();
+  await page.getByLabel("Step type").selectOption("wait");
+  await page.getByLabel("Duration (ms)").fill("700");
+  await page.getByRole("button", { name: "Save step" }).click();
+  await expect(page.locator(".timeline-row")).toHaveCount(6);
+  await expect(page.locator(".timeline-row").first()).toContainText("Wait");
+
+  await page.reload();
+  await expect(page.locator(".timeline-row")).toHaveCount(6);
+  await expect(page.locator(".timeline-row").first()).toContainText("700 ms");
+  await expect(page.locator(".timeline-row").nth(1)).toContainText("900, 420");
+});
+
+test("places insertion cursors directly between timeline steps", async ({ page }) => {
+  await page.goto("/");
+
+  await expect(page.locator(".step-insertion-cursor")).toHaveCount(6);
+  await expect(page.locator(".step-insertion-cursor.active")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Add step before step 3" })).toHaveCount(0);
+
+  const rowPositionsBefore = await page.locator(".timeline-row").evaluateAll((rows) =>
+    rows.map((row) => {
+      const box = row.getBoundingClientRect();
+      return { top: box.top, left: box.left, width: box.width, height: box.height };
+    }),
+  );
+
+  const placementTarget = page.getByRole("button", { name: "Place insertion cursor before step 3" });
+  const thirdCursor = page.locator('.step-insertion-cursor[data-index="2"]');
+  await expect(placementTarget).toHaveCSS("cursor", "pointer");
+  await placementTarget.hover();
+  await expect(thirdCursor.locator(".step-insertion-button")).toHaveCSS("opacity", "0.55");
+  await expect(thirdCursor.locator(".step-insertion-line")).toHaveCSS("opacity", "0.45");
+
+  const rowPositionsAfterHover = await page.locator(".timeline-row").evaluateAll((rows) =>
+    rows.map((row) => {
+      const box = row.getBoundingClientRect();
+      return { top: box.top, left: box.left, width: box.width, height: box.height };
+    }),
+  );
+  expect(rowPositionsAfterHover).toEqual(rowPositionsBefore);
+
+  await placementTarget.click();
+  await expect(page.locator(".step-insertion-cursor.active")).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "Add step before step 3" })).toBeVisible();
+  await expect(thirdCursor.locator(".step-insertion-button")).toHaveCSS("opacity", "1");
+  await expect(thirdCursor.locator(".step-insertion-line")).toHaveCSS("opacity", "1");
+
+  const cursorGeometry = await page.locator(".step-insertion-cursor.active").evaluate((cursor) => {
+    const cursorBox = cursor.getBoundingClientRect();
+    const button = cursor.querySelector<HTMLElement>(".step-insertion-button")?.getBoundingClientRect();
+    const line = cursor.querySelector<HTMLElement>(".step-insertion-line")?.getBoundingClientRect();
+    return {
+      cursorHeight: cursorBox.height,
+      buttonWidth: button?.width ?? 0,
+      buttonHeight: button?.height ?? 0,
+      buttonRight: button?.right ?? 0,
+      lineLeft: line?.left ?? 0,
+      lineWidth: line?.width ?? 0,
+      lineHeight: line?.height ?? 0,
+    };
+  });
+  expect(cursorGeometry.cursorHeight).toBe(18);
+  expect(cursorGeometry.buttonWidth).toBe(18);
+  expect(cursorGeometry.buttonHeight).toBe(18);
+  expect(cursorGeometry.buttonRight).toBeLessThanOrEqual(cursorGeometry.lineLeft);
+  expect(cursorGeometry.lineWidth).toBeGreaterThan(0);
+  expect(cursorGeometry.lineHeight).toBe(1);
+
+  const rowPositionsAfter = await page.locator(".timeline-row").evaluateAll((rows) =>
+    rows.map((row) => {
+      const box = row.getBoundingClientRect();
+      return { top: box.top, left: box.left, width: box.width, height: box.height };
+    }),
+  );
+  expect(rowPositionsAfter).toEqual(rowPositionsBefore);
+
+  await page.getByRole("button", { name: "Add step before step 3" }).click();
+  const dialog = page.getByRole("dialog", { name: "Add step" });
+  await expect(dialog).toContainText("Add before step 3");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+
+  await page.getByLabel("Search steps").fill("key");
+  await expect(page.locator(".step-insertion-cursor")).toHaveCount(0);
+});
+
+test("moves a contiguous selection and bulk deletes non-adjacent steps", async ({ page }) => {
+  await page.goto("/?mockPersistMacros=1");
+
+  await page.getByLabel("Select step 1").check();
+  await page.getByLabel("Select step 2").check();
+  await page.getByLabel("Move selection down").click();
+  await expect(page.locator(".timeline-row").first()).toContainText("Left button up");
+
+  await page.getByLabel("Select step 1").check();
+  await page.getByLabel("Select step 2").uncheck();
+  await page.getByLabel("Select step 3").check();
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.locator(".step-tools").getByRole("button", { name: "Delete" }).click();
+  await expect(page.locator(".timeline-row")).toHaveCount(3);
+
+  await page.reload();
+  await expect(page.locator(".timeline-row")).toHaveCount(3);
+});
+
+test("filters long timelines without changing the underlying sequence", async ({ page }) => {
+  await page.goto("/");
+
+  await page.getByLabel("Search steps").fill("key");
+  await expect(page.locator(".timeline-row")).toHaveCount(2);
+  await expect(page.locator(".timeline-row").first()).toContainText("Key down A");
+
+  await page.getByLabel("Search steps").fill("does-not-exist");
+  await expect(page.getByText("No steps match this search")).toBeVisible();
+  await page.getByLabel("Clear step search").click();
+  await expect(page.locator(".timeline-row")).toHaveCount(5);
+});
+
+test("inserts and replaces recorded ranges in place", async ({ page }) => {
+  await page.goto("/");
+
+  await openAddStep(page, "at end");
+  await page.getByRole("button", { name: "Record input here" }).click();
+  await expect(page.getByText("Capturing input · inserting at step 6")).toBeVisible();
+  await page.getByRole("button", { name: "Discard" }).click();
+  await expect(page.locator(".timeline-row")).toHaveCount(5);
+
+  await openAddStep(page, "at end");
+  await page.getByRole("button", { name: "Record input here" }).click();
+  await page.getByRole("button", { name: "Stop Rec" }).click();
+  await expect(page.locator(".timeline-row")).toHaveCount(8);
+
+  await page.getByLabel("Select step 2").check();
+  await page.getByLabel("Select step 3").check();
+  await page.getByRole("button", { name: "Replace selected input" }).click();
+  await expect(page.getByText("Capturing input · re-recording steps 2–3")).toBeVisible();
+  await page.getByRole("button", { name: "Stop Rec" }).click();
+  await expect(page.locator(".timeline-row")).toHaveCount(9);
+});
+
+test("persists the selected color theme", async ({ page }) => {
+  await page.goto("/");
+
+  await page.getByRole("button", { name: "Use dark theme" }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await page.getByRole("button", { name: "Use OLED theme" }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "oled");
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "oled");
+  await page.getByRole("button", { name: "Use light theme" }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+});
+
+test("keeps the original timeline recoverable when an edit save fails", async ({ page }) => {
+  await page.goto("/?mockStepMutationFailure=1");
+
+  await page.getByLabel("Edit step 1").click();
+  await page.getByLabel("X coordinate").fill("999");
+  await page.getByRole("button", { name: "Save step" }).click();
+
+  await expect(page.locator(".step-editor").getByRole("alert")).toContainText(
+    "Your original timeline is unchanged",
+  );
+  await expect(page.locator(".timeline-row").first()).toContainText("840, 420");
+  await expect(page.getByLabel("X coordinate")).toHaveValue("999");
+  await expect(page.getByRole("button", { name: "Save step" })).toBeEnabled();
 });
 
 test("updates target and trigger settings in mock mode", async ({ page }) => {

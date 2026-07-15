@@ -1,6 +1,6 @@
 # Windows Installer Acceptance
 
-Use this reusable checklist for packaging changes and release candidates. Linear issues and pull requests link here and record the result; they are not the source of truth for the procedure.
+Use this reusable checklist for packaging changes and release candidates. Pull requests and release evidence link here and record the result; they are not the source of truth for the procedure.
 
 ## Candidate
 
@@ -31,5 +31,5 @@ Record each item as Pass, Fail, or Skipped with a reason.
 
 - Overall result:
 - Failed or skipped items and reasons:
-- Linked Linear issue/PR/workflow run:
+- Linked PR/workflow run:
 - Notes:

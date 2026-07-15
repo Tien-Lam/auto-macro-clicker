@@ -83,6 +83,7 @@ bun run test:e2e
 Current scope:
 
 - Playwright tests under `tests/e2e/`.
+- The WCAG 2.2 Level AA gate described in [Accessibility](ACCESSIBILITY.md). It runs automatically with the full E2E suite; use `bun run test:a11y` for a focused local pass.
 - Browser mock IPC flows for initial load, macro creation, timeline wait-step editing, target selection, validated gamepad/hotkey binding, and strict import normalization.
 - Regression coverage for pinned recording destinations and disabled mutation controls, backend/mock command rejection while recording, capture-session-scoped preview events, persisted-hotkey recovery, canonical any-controller gamepad bindings, complete-draft trigger saves, startup hotkey-health snapshots, stale playback command responses, stale startup snapshots, old-run timer events, generation-token rejection of pre-stop native commands and trigger events, emergency-stop races against recording finalization, and retryable captured recordings after persistence failure.
 
@@ -104,7 +105,7 @@ Purpose: validate Windows recording/replay behavior that cannot be safely or rel
 
 Canonical checklist: [Native Input Acceptance](native-input-acceptance.md)
 
-Run this checklist when the linked issue or release scope requires live-desktop evidence. Do not use a one-off Linear issue as the source of truth; issues should link to the reusable checklist when they require it. The full desktop pass is tracked by TIE-11 in v1.1, so V1 relies on the opt-in native harness and does not claim this manual checklist passed. If gamepad hardware is unavailable during a required pass, record that item as skipped with the reason.
+Run this checklist when a change or release scope requires live-desktop evidence. Use the reusable checklist as the procedure and record the result with the review or release evidence. If gamepad hardware is unavailable during a required pass, record that item as skipped with the reason.
 
 ## Adversarial Review
 

@@ -1,6 +1,6 @@
 [package]
 name = "auto-macro-clicker"
-version = "0.1.0"
+version = "1.1.0"
 description = "Windows-first desktop macro recorder and clicker"
 authors = ["Auto Macro Clicker"]
 edition = "2021"

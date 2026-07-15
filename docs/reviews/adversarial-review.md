@@ -22,4 +22,4 @@ Core constraints:
 
 The agent should return findings ordered by severity, test gaps, and a short verdict. Do not create work for purely theoretical concerns with no credible user impact; record deferred observations without turning each one into a blocking issue.
 
-Summarize actionable results in the linked PR and Linear issue. A real blocking finding keeps the issue out of Done until fixed or disproven.
+Summarize actionable results in the pull request. A real blocking finding must be fixed or disproven before merge.

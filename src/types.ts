@@ -146,7 +146,13 @@ export interface RecordingStatus {
   macroProfile?: MacroProfile | null;
   sessionId?: string | null;
   steps?: InputStep[];
+  edit?: RecordingEdit | null;
 }
+
+export type RecordingEdit =
+  | { kind: "replaceAll" }
+  | { kind: "insert"; index: number }
+  | { kind: "replaceRange"; start: number; end: number };
 
 export interface RecordingEvent {
   sessionId: string;

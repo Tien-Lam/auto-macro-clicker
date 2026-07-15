@@ -348,6 +348,7 @@ fn recording_status_serializes_the_backend_owned_draft() {
             delay_ms: 10,
             duration_ms: 25,
         }],
+        edit: None,
     };
 
     let raw = serde_json::to_string(&status).expect("serialize recording status");

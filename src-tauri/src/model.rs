@@ -189,6 +189,18 @@ pub enum InputStep {
     },
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum RecordingEdit {
+    ReplaceAll,
+    Insert { index: usize },
+    ReplaceRange { start: usize, end: usize },
+}
+
 impl InputStep {
     pub fn delay_ms(&self) -> u64 {
         match self {
@@ -403,6 +415,8 @@ pub struct RecordingStatus {
     pub session_id: Option<String>,
     #[serde(default)]
     pub steps: Vec<InputStep>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edit: Option<RecordingEdit>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

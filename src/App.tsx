@@ -1,12 +1,17 @@
 import {
   Ban,
+  CheckSquare,
+  ChevronDown,
+  ChevronUp,
   Circle,
   Clock3,
   Crosshair,
   Download,
+  Edit3,
   Import,
   Keyboard,
   ListRestart,
+  Moon,
   MousePointer2,
   MousePointerClick,
   Pause,
@@ -16,20 +21,30 @@ import {
   Save,
   Search,
   Square,
+  Sun,
   Trash2,
   Upload,
+  X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke, listen } from "./ipc";
 import {
   createEmptyMacro,
+  createInputStep,
+  indexesAreContiguous,
+  insertInputSteps,
+  moveSelectedInputSteps,
   parseImportedMacroJson,
+  selectedStepIndexes,
+  stepMatchesFilter,
   SUPPORTED_GAMEPAD_BUTTONS,
   stepDetail,
   stepTitle,
   targetLabel,
   triggerLabel,
+  validateInputStep,
 } from "./macro-utils";
+import type { InputStepType } from "./macro-utils";
 import type {
   EmergencyStopHotkeyStatus,
   EmergencyStopStatus,
@@ -40,6 +55,7 @@ import type {
   PlaybackConfig,
   PlaybackStatus,
   RecordingEvent,
+  RecordingEdit,
   RecordingStatus,
   TargetSpec,
   TargetWindow,
@@ -100,7 +116,21 @@ const mergeRecordingSteps = (...groups: InputStep[][]): InputStep[] => {
   return [...byId.values()];
 };
 
+const recordingEditLabel = (edit: RecordingEdit): string => {
+  if (edit.kind === "insert") return `inserting at step ${edit.index + 1}`;
+  if (edit.kind === "replaceRange") {
+    return edit.end - edit.start === 1
+      ? `re-recording step ${edit.start + 1}`
+      : `re-recording steps ${edit.start + 1}–${edit.end}`;
+  }
+  return "replacing the timeline";
+};
+
 type StatusKind = "info" | "error";
+type Theme = "light" | "dark" | "oled";
+type StepEditorContext =
+  | { mode: "edit"; stepId: string }
+  | { mode: "insert"; index: number };
 
 export default function App() {
   const [macros, setMacros] = useState<MacroProfile[]>([]);
@@ -121,6 +151,19 @@ export default function App() {
     error: "not loaded",
   });
   const [query, setQuery] = useState("");
+  const [stepQuery, setStepQuery] = useState("");
+  const [selectedStepIds, setSelectedStepIds] = useState<Set<string>>(new Set());
+  const [stepEditor, setStepEditor] = useState<StepEditorContext | null>(null);
+  const [stepDraft, setStepDraft] = useState<InputStep | null>(null);
+  const [stepEditorError, setStepEditorError] = useState<string | null>(null);
+  const [stepSavePending, setStepSavePending] = useState(false);
+  const [activeInsertionIndex, setActiveInsertionIndex] = useState<number | null>(null);
+  const [recordingEdit, setRecordingEdit] = useState<RecordingEdit>({ kind: "replaceAll" });
+  const [theme, setTheme] = useState<Theme>(() => {
+    const stored = window.localStorage.getItem("auto-macro-clicker-theme");
+    if (stored === "light" || stored === "dark" || stored === "oled") return stored;
+    return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  });
   const [recording, setRecording] = useState(false);
   const [recordingPending, setRecordingPending] = useState(false);
   const [playbackPending, setPlaybackPending] = useState(false);
@@ -188,6 +231,30 @@ export default function App() {
     () => macros.find((item) => item.id === selectedId) ?? macros[0] ?? null,
     [macros, selectedId],
   );
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    window.localStorage.setItem("auto-macro-clicker-theme", theme);
+  }, [theme]);
+
+  useEffect(() => {
+    setSelectedStepIds(new Set());
+    setStepEditor(null);
+    setStepDraft(null);
+    setStepEditorError(null);
+    setStepQuery("");
+    setActiveInsertionIndex(null);
+  }, [selected?.id]);
+
+  useEffect(() => {
+    setActiveInsertionIndex((current) =>
+      current !== null && current <= (selected?.steps.length ?? 0) ? current : null,
+    );
+    setSelectedStepIds((current) => {
+      const available = new Set(selected?.steps.map((step) => step.id) ?? []);
+      return new Set([...current].filter((id) => available.has(id)));
+    });
+  }, [selected?.steps]);
 
   const filteredMacros = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -282,6 +349,7 @@ export default function App() {
     }
     if (recordingMutationVersion.current === recordingVersionBeforeLoad) {
       setRecording(loadedRecording.active);
+      setRecordingEdit(loadedRecording.edit ?? { kind: "replaceAll" });
       recordingMacroRef.current = loadedRecording.active ? recordingMacro : null;
       recordingSessionRef.current = loadedRecording.active
         ? (loadedRecording.sessionId ?? null)
@@ -472,7 +540,7 @@ export default function App() {
     showStatus("Deleted");
   };
 
-  const toggleRecording = async () => {
+  const toggleRecording = async (requestedEdit: RecordingEdit = { kind: "replaceAll" }) => {
     if (!selected) {
       await createMacro();
       return;
@@ -488,6 +556,7 @@ export default function App() {
         const started = await invoke<RecordingStatus>("start_recording", {
           macroProfile: recordingMacro,
           expectedEmergencyGeneration: emergencyGeneration.current,
+          recordingEdit: requestedEdit,
         });
         if (recordingMutationVersion.current !== mutation) return;
         recordingMacroRef.current = started.macroProfile ?? recordingMacro;
@@ -497,6 +566,7 @@ export default function App() {
           : [];
         recordingPreviewBuffer.current.clear();
         setRecordedPreview(mergeRecordingSteps(started.steps ?? [], bufferedPreview));
+        setRecordingEdit(started.edit ?? requestedEdit);
         setRecording(true);
         showStatus("Recording");
         return;
@@ -516,7 +586,7 @@ export default function App() {
       recordingSessionRef.current = null;
       recordingPreviewBuffer.current.clear();
       setRecordedPreview([]);
-      showStatus(`Recorded ${saved.steps.length} events`);
+      showStatus(`Recorded ${recordedPreview.length} events`);
     } catch (error) {
       if (recordingMutationVersion.current !== mutation) return;
       if (!recording) {
@@ -697,27 +767,122 @@ export default function App() {
     }));
   };
 
-  const deleteStep = (stepId: string) => {
-    patchSelected((macro) => ({
-      ...macro,
-      steps: macro.steps.filter((step) => step.id !== stepId),
-    }));
+  const commitSteps = async (steps: InputStep[], successMessage: string): Promise<boolean> => {
+    if (!selected) return false;
+    setStepSavePending(true);
+    setStepEditorError(null);
+    try {
+      const saved = await invoke<MacroProfile>("save_macro", {
+        macroProfile: { ...selected, steps, updatedAt: new Date().toISOString() },
+      });
+      setSelectedMacro(saved);
+      showStatus(successMessage);
+      return true;
+    } catch (error) {
+      const message = errorMessage(error);
+      setStepEditorError(`${message} Your original timeline is unchanged; retry when ready.`);
+      showError(error);
+      return false;
+    } finally {
+      setStepSavePending(false);
+    }
   };
 
-  const addWaitStep = () => {
-    patchSelected((macro) => ({
-      ...macro,
-      steps: [
-        ...macro.steps,
-        {
-          type: "wait",
-          id: crypto.randomUUID(),
-          enabled: true,
-          delayMs: 0,
-          durationMs: 500,
-        },
-      ],
-    }));
+  const openStepEditor = (step: InputStep) => {
+    setStepEditor({ mode: "edit", stepId: step.id });
+    setStepDraft(structuredClone(step));
+    setStepEditorError(null);
+  };
+
+  const openInsertEditor = (index: number, type: InputStepType = "wait") => {
+    setActiveInsertionIndex(null);
+    setStepEditor({ mode: "insert", index });
+    setStepDraft(createInputStep(type));
+    setStepEditorError(null);
+  };
+
+  const closeStepEditor = () => {
+    setStepEditor(null);
+    setStepDraft(null);
+    setStepEditorError(null);
+  };
+
+  useEffect(() => {
+    if (!stepEditor) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !stepSavePending) closeStepEditor();
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [stepEditor, stepSavePending]);
+
+  const saveStepDraft = async () => {
+    if (!selected || !stepDraft || !stepEditor) return;
+    const validation = validateInputStep(stepDraft);
+    if (validation) {
+      setStepEditorError(validation);
+      return;
+    }
+    const steps = stepEditor.mode === "insert"
+      ? insertInputSteps(selected.steps, stepEditor.index, [stepDraft])
+      : selected.steps.map((step) => step.id === stepEditor.stepId ? stepDraft : step);
+    if (await commitSteps(steps, stepEditor.mode === "insert" ? "Step inserted" : "Step saved")) {
+      setSelectedStepIds(new Set([stepDraft.id]));
+      closeStepEditor();
+    }
+  };
+
+  const toggleStepSelection = (stepId: string, selectedState: boolean) => {
+    setSelectedStepIds((current) => {
+      const next = new Set(current);
+      if (selectedState) next.add(stepId);
+      else next.delete(stepId);
+      return next;
+    });
+  };
+
+  const moveSelection = async (direction: "up" | "down") => {
+    if (!selected) return;
+    if (stepQuery.trim()) {
+      setStepEditorError("Clear the step filter before reordering so the destination is unambiguous.");
+      return;
+    }
+    try {
+      const next = moveSelectedInputSteps(selected.steps, selectedStepIds, direction);
+      if (next !== selected.steps) await commitSteps(next, `Selected steps moved ${direction}`);
+    } catch (error) {
+      setStepEditorError(errorMessage(error));
+    }
+  };
+
+  const deleteSteps = async (ids: ReadonlySet<string>) => {
+    if (!selected || ids.size === 0) return;
+    const label = ids.size === 1 ? "this step" : `${ids.size} selected steps`;
+    if (!window.confirm(`Delete ${label}? This saves immediately and cannot be undone.`)) return;
+    const next = selected.steps.filter((step) => !ids.has(step.id));
+    if (await commitSteps(next, ids.size === 1 ? "Step deleted" : `${ids.size} steps deleted`)) {
+      setSelectedStepIds(new Set());
+      if (stepEditor?.mode === "edit" && ids.has(stepEditor.stepId)) closeStepEditor();
+    }
+  };
+
+  const startInsertRecording = (index: number) => {
+    closeStepEditor();
+    toggleRecording({ kind: "insert", index }).catch(showError);
+  };
+
+  const startRerecording = () => {
+    if (!selected) return;
+    const indexes = selectedStepIndexes(selected.steps, selectedStepIds);
+    if (indexes.length === 0 || !indexesAreContiguous(indexes)) {
+      setStepEditorError("Select one contiguous range to re-record.");
+      return;
+    }
+    toggleRecording({
+      kind: "replaceRange",
+      start: indexes[0],
+      end: indexes[indexes.length - 1] + 1,
+    }).catch(showError);
   };
 
   const exportSelected = () => {
@@ -740,11 +905,22 @@ export default function App() {
     setSelectedId(saved.id);
   };
 
-  const visibleSteps = recording ? recordedPreview : selected?.steps ?? [];
+  const timelineSteps = recording ? recordedPreview : selected?.steps ?? [];
+  const visibleStepEntries = timelineSteps
+    .map((step, index) => ({ step, index }))
+    .filter(({ step }) => recording || stepMatchesFilter(step, stepQuery));
+  const selectedIndexes = selected ? selectedStepIndexes(selected.steps, selectedStepIds) : [];
+  const selectionIsContiguous = selectedIndexes.length > 0 && indexesAreContiguous(selectedIndexes);
+  const canMoveUp = selectionIsContiguous && selectedIndexes[0] > 0 && !stepQuery.trim();
+  const canMoveDown = selectionIsContiguous &&
+    selectedIndexes[selectedIndexes.length - 1] < (selected?.steps.length ?? 0) - 1 &&
+    !stepQuery.trim();
   const macroEditingLocked = recording || recordingPending;
   const targetValue =
     selected?.target.kind === "window" ? String(selected.target.hwnd) : "global";
   const triggerKind = selected?.trigger.kind ?? "manual";
+  const nextTheme: Theme = theme === "light" ? "dark" : theme === "dark" ? "oled" : "light";
+  const nextThemeLabel = nextTheme === "oled" ? "OLED" : nextTheme;
 
   return (
     <div className="app-shell">
@@ -754,15 +930,27 @@ export default function App() {
             <h1>Auto Macro Clicker</h1>
             <p>Windows macro recorder</p>
           </div>
-          <button
-            className="icon-button"
-            onClick={createMacro}
-            disabled={macroEditingLocked}
-            aria-label="Create macro"
-            title="Create macro"
-          >
-            <Plus size={18} />
-          </button>
+          <div className="brand-actions">
+            <button
+              className="icon-button"
+              onClick={() => setTheme(nextTheme)}
+              aria-label={`Use ${nextThemeLabel} theme`}
+              title={`Use ${nextThemeLabel} theme`}
+            >
+              {theme === "light" && <Moon size={17} />}
+              {theme === "dark" && <Circle size={16} fill="currentColor" />}
+              {theme === "oled" && <Sun size={17} />}
+            </button>
+            <button
+              className="icon-button"
+              onClick={createMacro}
+              disabled={macroEditingLocked}
+              aria-label="Create macro"
+              title="Create macro"
+            >
+              <Plus size={18} />
+            </button>
+          </div>
         </div>
 
         <label className="search-box">
@@ -827,6 +1015,7 @@ export default function App() {
             <div className="target-control">
               <Crosshair size={17} />
               <select
+                aria-label="Target window"
                 value={targetValue}
                 onChange={(event) => updateTarget(event.target.value)}
                 disabled={macroEditingLocked}
@@ -873,7 +1062,7 @@ export default function App() {
                 onClick={() => playSelected().catch(showError)}
                 disabled={
                   !selected ||
-                  visibleSteps.length === 0 ||
+                  timelineSteps.length === 0 ||
                   playback.state !== "idle" ||
                   recording ||
                   recordingPending ||
@@ -919,16 +1108,8 @@ export default function App() {
             <div className="timeline-actions">
               <button
                 className="secondary-button"
-                onClick={addWaitStep}
-                disabled={!selected || macroEditingLocked}
-              >
-                <Clock3 size={16} />
-                Wait
-              </button>
-              <button
-                className="secondary-button"
                 onClick={() => selected && persistMacro(selected).catch(showError)}
-                disabled={!selected || macroEditingLocked}
+                disabled={!selected || macroEditingLocked || stepSavePending}
               >
                 <Save size={16} />
                 Save
@@ -937,27 +1118,146 @@ export default function App() {
                 className="icon-button danger"
                 onClick={deleteSelected}
                 disabled={!selected || macroEditingLocked}
+                aria-label="Delete macro"
+                title="Delete macro"
               >
                 <Trash2 size={16} />
               </button>
             </div>
           </div>
 
+          {recording && (
+            <div className="recording-context" role="status">
+              <Circle size={14} fill="currentColor" />
+              Capturing input · {recordingEditLabel(recordingEdit)}. Stop to apply or discard to keep the original timeline.
+            </div>
+          )}
+
+          {!recording && selected && (
+            <div className="step-tools" aria-label="Step editing tools">
+              <label className="step-filter">
+                <Search size={15} />
+                <input
+                  value={stepQuery}
+                  onChange={(event) => {
+                    setStepQuery(event.target.value);
+                    setActiveInsertionIndex(null);
+                  }}
+                  placeholder="Search steps"
+                  aria-label="Search steps"
+                />
+                {stepQuery && (
+                  <button className="clear-button" onClick={() => setStepQuery("")} aria-label="Clear step search">
+                    <X size={14} />
+                  </button>
+                )}
+              </label>
+              <button
+                className="icon-button"
+                onClick={() => {
+                  const visibleIds = visibleStepEntries.map(({ step }) => step.id);
+                  const allSelected = visibleIds.length > 0 && visibleIds.every((id) => selectedStepIds.has(id));
+                  setSelectedStepIds((current) => {
+                    const next = new Set(current);
+                    visibleIds.forEach((id) => allSelected ? next.delete(id) : next.add(id));
+                    return next;
+                  });
+                }}
+                title="Toggle visible step selection"
+                aria-label="Toggle visible step selection"
+              >
+                <CheckSquare size={16} />
+              </button>
+              <span className="selection-count">{selectedStepIds.size} selected</span>
+              <button className="icon-button" onClick={() => moveSelection("up")} disabled={!canMoveUp || stepSavePending} title="Move selection up" aria-label="Move selection up">
+                <ChevronUp size={17} />
+              </button>
+              <button className="icon-button" onClick={() => moveSelection("down")} disabled={!canMoveDown || stepSavePending} title="Move selection down" aria-label="Move selection down">
+                <ChevronDown size={17} />
+              </button>
+              <button className="secondary-button" aria-label="Replace selected input" onClick={startRerecording} disabled={!selectionIsContiguous || stepSavePending || !emergencyHotkey.registered}>
+                <ListRestart size={15} /> Re-record
+              </button>
+              <button className="secondary-button danger-text" onClick={() => deleteSteps(selectedStepIds)} disabled={selectedStepIds.size === 0 || stepSavePending}>
+                <Trash2 size={15} /> Delete
+              </button>
+            </div>
+          )}
+
+          {stepEditor && stepDraft && (
+            <StepEditor
+              context={stepEditor}
+              step={stepDraft}
+              error={stepEditorError}
+              pending={stepSavePending}
+              onChange={setStepDraft}
+              onSave={() => saveStepDraft().catch(showError)}
+              onCancel={closeStepEditor}
+              onTypeChange={(type) => setStepDraft(createInputStep(type))}
+              onRecord={stepEditor.mode === "insert"
+                ? () => startInsertRecording(stepEditor.index)
+                : undefined}
+              recordingAvailable={emergencyHotkey.registered}
+              totalSteps={selected?.steps.length ?? 0}
+            />
+          )}
+
+          {!stepEditor && stepSavePending && (
+            <div className="operation-progress" role="status">
+              <RefreshCw size={14} /> Saving timeline change…
+            </div>
+          )}
+
+          {!stepEditor && stepEditorError && (
+            <div className="operation-error" role="alert">
+              <span>{stepEditorError}</span>
+              <button className="clear-button" onClick={() => setStepEditorError(null)} aria-label="Dismiss step error"><X size={14} /></button>
+            </div>
+          )}
+
           <div className="timeline">
-            {visibleSteps.map((step, index) => (
-              <TimelineRow
-                key={step.id}
-                step={step}
-                index={index}
-                readonly={macroEditingLocked}
-                onChange={(patch) => updateStep(step.id, patch)}
-                onDelete={() => deleteStep(step.id)}
-              />
+            {visibleStepEntries.map(({ step, index }) => (
+              <Fragment key={step.id}>
+                {!recording && !stepQuery.trim() && (
+                  <StepInsertionCursor
+                    index={index}
+                    totalSteps={selected?.steps.length ?? 0}
+                    active={activeInsertionIndex === index}
+                    disabled={!selected || macroEditingLocked || stepSavePending}
+                    onActivate={() => setActiveInsertionIndex(index)}
+                    onInsert={() => openInsertEditor(index)}
+                  />
+                )}
+                <TimelineRow
+                  step={step}
+                  index={index}
+                  readonly={macroEditingLocked}
+                  selected={selectedStepIds.has(step.id)}
+                  onSelect={(checked) => toggleStepSelection(step.id, checked)}
+                  onChange={(patch) => updateStep(step.id, patch)}
+                  onEdit={() => openStepEditor(step)}
+                  onDelete={() => deleteSteps(new Set([step.id]))}
+                />
+              </Fragment>
             ))}
-            {visibleSteps.length === 0 && (
+            {selected && !recording && !stepQuery.trim() && (
+              <StepInsertionCursor
+                index={selected.steps.length}
+                totalSteps={selected.steps.length}
+                active={activeInsertionIndex === selected.steps.length}
+                disabled={macroEditingLocked || stepSavePending}
+                onActivate={() => setActiveInsertionIndex(selected.steps.length)}
+                onInsert={() => openInsertEditor(selected.steps.length)}
+              />
+            )}
+            {visibleStepEntries.length === 0 && (
               <div className="timeline-empty">
                 <MousePointerClick size={28} />
-                <span>Record input or add a wait step to start the timeline.</span>
+                <span>
+                  {stepQuery.trim()
+                    ? "No steps match this search. Clear the filter to see the full timeline."
+                    : "Use the insertion cursor to add the first step."}
+                </span>
               </div>
             )}
           </div>
@@ -1017,17 +1317,74 @@ export default function App() {
   );
 }
 
+function StepInsertionCursor({
+  index,
+  totalSteps,
+  active,
+  disabled,
+  onActivate,
+  onInsert,
+}: {
+  index: number;
+  totalSteps: number;
+  active: boolean;
+  disabled: boolean;
+  onActivate: () => void;
+  onInsert: () => void;
+}) {
+  const location = index === totalSteps ? "at end" : `before step ${index + 1}`;
+
+  return (
+    <div
+      className={`step-insertion-cursor ${active ? "active" : ""}`}
+      data-index={index}
+    >
+      <button
+        className="step-insertion-hit-area"
+        type="button"
+        disabled={disabled}
+        aria-label={`Place insertion cursor ${location}`}
+        title={`Click to place insertion cursor ${location}`}
+        onClick={onActivate}
+        onFocus={onActivate}
+      />
+      <button
+        className="step-insertion-button"
+        type="button"
+        disabled={disabled}
+        tabIndex={active ? 0 : -1}
+        aria-hidden={!active}
+        onClick={(event) => {
+          event.stopPropagation();
+          onInsert();
+        }}
+        aria-label={`Add step ${location}`}
+        title={`Add step ${location}`}
+      >
+        <Plus size={12} />
+      </button>
+      <span className="step-insertion-line" aria-hidden="true" />
+    </div>
+  );
+}
+
 function TimelineRow({
   step,
   index,
   readonly,
+  selected,
+  onSelect,
   onChange,
+  onEdit,
   onDelete,
 }: {
   step: InputStep;
   index: number;
   readonly: boolean;
+  selected: boolean;
+  onSelect: (selected: boolean) => void;
   onChange: (patch: Partial<InputStep>) => void;
+  onEdit: () => void;
   onDelete: () => void;
 }) {
   const icon = step.type.startsWith("key") ? (
@@ -1039,14 +1396,23 @@ function TimelineRow({
   );
 
   return (
-    <div className={`timeline-row ${!step.enabled ? "disabled" : ""}`}>
+    <div className={`timeline-row ${!step.enabled ? "disabled" : ""} ${selected ? "selected" : ""}`}>
+      <label className="step-select" title={`Select step ${index + 1}`}>
+        <input
+          type="checkbox"
+          checked={selected}
+          disabled={readonly}
+          onChange={(event) => onSelect(event.target.checked)}
+          aria-label={`Select step ${index + 1}`}
+        />
+      </label>
       <span className="step-index">{index + 1}</span>
       <span className="step-icon">{icon}</span>
       <div className="step-copy">
         <strong>{stepTitle(step)}</strong>
         <span>{stepDetail(step)}</span>
       </div>
-      <label className="compact-field">
+      <label className="compact-field delay-field">
         <span>Delay</span>
         <input
           type="number"
@@ -1057,7 +1423,7 @@ function TimelineRow({
         />
       </label>
       {"durationMs" in step && (
-        <label className="compact-field">
+        <label className="compact-field duration-field">
           <span>Hold</span>
           <input
             type="number"
@@ -1077,9 +1443,184 @@ function TimelineRow({
         />
         <span>On</span>
       </label>
-      <button className="icon-button danger" onClick={onDelete} disabled={readonly}>
+      <button className="icon-button edit-step-button" onClick={onEdit} disabled={readonly} title="Edit step" aria-label={`Edit step ${index + 1}`}>
+        <Edit3 size={15} />
+      </button>
+      <button
+        className="icon-button danger delete-step-button"
+        onClick={onDelete}
+        disabled={readonly}
+        aria-label={`Delete step ${index + 1}`}
+        title={`Delete step ${index + 1}`}
+      >
         <Trash2 size={16} />
       </button>
+    </div>
+  );
+}
+
+function StepEditor({
+  context,
+  step,
+  error,
+  pending,
+  onChange,
+  onSave,
+  onCancel,
+  onTypeChange,
+  onRecord,
+  recordingAvailable,
+  totalSteps,
+}: {
+  context: StepEditorContext;
+  step: InputStep;
+  error: string | null;
+  pending: boolean;
+  onChange: (step: InputStep) => void;
+  onSave: () => void;
+  onCancel: () => void;
+  onTypeChange: (type: InputStepType) => void;
+  onRecord?: () => void;
+  recordingAvailable: boolean;
+  totalSteps: number;
+}) {
+  const patch = (next: Partial<InputStep>) => onChange({ ...step, ...next } as InputStep);
+  const integer = (value: string) => {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? Math.round(parsed) : 0;
+  };
+
+  const location = context.mode === "insert"
+    ? context.index === totalSteps
+      ? "Add at end"
+      : `Add before step ${context.index + 1}`
+    : "Edit selected step";
+
+  return (
+    <div className="step-editor-backdrop" onMouseDown={pending ? undefined : onCancel}>
+    <section
+      className="step-editor"
+      role="dialog"
+      aria-modal="true"
+      aria-label={context.mode === "insert" ? "Add step" : "Edit step"}
+      onMouseDown={(event) => event.stopPropagation()}
+    >
+      <div className="step-editor-heading">
+        <div>
+          <span>{location}</span>
+          <strong>{stepTitle(step)}</strong>
+        </div>
+        <button className="icon-button" onClick={onCancel} disabled={pending} aria-label="Close step editor"><X size={16} /></button>
+      </div>
+      <div className="step-editor-grid">
+        {context.mode === "insert" && (
+          <label className="field">
+            <span>Step type</span>
+            <select
+              aria-label="Step type"
+              value={step.type}
+              disabled={pending}
+              autoFocus
+              onChange={(event) => onTypeChange(event.target.value as InputStepType)}
+            >
+              <option value="wait">Wait</option>
+              <option value="keyDown">Key down</option>
+              <option value="keyUp">Key up</option>
+              <option value="mouseMove">Mouse move</option>
+              <option value="mouseDown">Mouse down</option>
+              <option value="mouseUp">Mouse up</option>
+              <option value="wheel">Mouse wheel</option>
+            </select>
+          </label>
+        )}
+        <label className="field">
+          <span>Delay (ms)</span>
+          <input type="number" min="0" value={step.delayMs} disabled={pending} onChange={(event) => patch({ delayMs: clampMs(event.target.value) })} />
+        </label>
+        <label className="toggle-field editor-toggle">
+          <input type="checkbox" checked={step.enabled} disabled={pending} onChange={(event) => patch({ enabled: event.target.checked })} />
+          <span>Enabled</span>
+        </label>
+
+        {(step.type === "keyDown" || step.type === "keyUp") && (
+          <>
+            <label className="field">
+              <span>Key label</span>
+              <input value={step.label} disabled={pending} onChange={(event) => patch({ label: event.target.value })} />
+            </label>
+            <label className="field">
+              <span>Virtual key</span>
+              <input type="number" min="0" max="65535" value={step.vk} disabled={pending} onChange={(event) => patch({ vk: integer(event.target.value) } as Partial<InputStep>)} />
+            </label>
+            <label className="field">
+              <span>Scan code</span>
+              <input type="number" min="0" max="65535" value={step.scanCode} disabled={pending} onChange={(event) => patch({ scanCode: integer(event.target.value) } as Partial<InputStep>)} />
+            </label>
+            <label className="toggle-field editor-toggle">
+              <input type="checkbox" checked={step.extended} disabled={pending} onChange={(event) => patch({ extended: event.target.checked } as Partial<InputStep>)} />
+              <span>Extended key</span>
+            </label>
+          </>
+        )}
+
+        {(step.type === "mouseMove" || step.type === "mouseDown" || step.type === "mouseUp" || step.type === "wheel") && (
+          <>
+            <label className="field">
+              <span>X coordinate</span>
+              <input type="number" value={step.x} disabled={pending} onChange={(event) => patch({ x: integer(event.target.value) } as Partial<InputStep>)} />
+            </label>
+            <label className="field">
+              <span>Y coordinate</span>
+              <input type="number" value={step.y} disabled={pending} onChange={(event) => patch({ y: integer(event.target.value) } as Partial<InputStep>)} />
+            </label>
+          </>
+        )}
+
+        {(step.type === "mouseDown" || step.type === "mouseUp") && (
+          <label className="field">
+            <span>Mouse button</span>
+            <select value={step.button} disabled={pending} onChange={(event) => patch({ button: event.target.value } as Partial<InputStep>)}>
+              <option value="left">Left</option>
+              <option value="right">Right</option>
+              <option value="middle">Middle</option>
+              <option value="x1">X1</option>
+              <option value="x2">X2</option>
+            </select>
+          </label>
+        )}
+
+        {step.type === "wheel" && (
+          <label className="field">
+            <span>Wheel delta</span>
+            <input type="number" value={step.delta} disabled={pending} onChange={(event) => patch({ delta: integer(event.target.value) } as Partial<InputStep>)} />
+          </label>
+        )}
+
+        {step.type === "wait" && (
+          <label className="field">
+            <span>Duration (ms)</span>
+            <input type="number" min="0" value={step.durationMs} disabled={pending} onChange={(event) => patch({ durationMs: clampMs(event.target.value) } as Partial<InputStep>)} />
+          </label>
+        )}
+      </div>
+      {error && <div className="field-error" role="alert">{error}</div>}
+      <div className="step-editor-actions">
+        {context.mode === "insert" && onRecord && (
+          <button
+            className="secondary-button record-here-button"
+            onClick={onRecord}
+            disabled={pending || !recordingAvailable}
+            title={recordingAvailable ? undefined : "Emergency stop must be available before recording"}
+          >
+            <Circle size={14} /> Record input here
+          </button>
+        )}
+        <button className="secondary-button" onClick={onCancel} disabled={pending}>Cancel</button>
+        <button className="primary-button" onClick={onSave} disabled={pending}>
+          <Save size={15} /> {pending ? "Saving…" : "Save step"}
+        </button>
+      </div>
+    </section>
     </div>
   );
 }
