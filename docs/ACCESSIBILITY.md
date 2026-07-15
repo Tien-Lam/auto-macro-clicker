@@ -12,7 +12,7 @@ bun run test:a11y
 
 The same tests run automatically inside `bun run test:e2e` and the required frontend CI job. A detected violation fails the command.
 
-The Playwright audit uses axe-core's WCAG 2.0, 2.1, and 2.2 Level A/AA rules across representative light and dark workspaces, dialogs, empty content, active recording, and persistent error states. A complementary browser check enforces readable native selects and options in dark mode, including a minimum 4.5:1 text contrast ratio.
+The Playwright audit uses axe-core's WCAG 2.0, 2.1, and 2.2 Level A/AA rules across representative light, dark, and OLED workspaces, dialogs, empty content, active recording, and persistent error states. A complementary browser check enforces readable native selects and options in dark and OLED modes, including a minimum 4.5:1 text contrast ratio.
 
 ## Review Boundary
 

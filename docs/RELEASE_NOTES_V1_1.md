@@ -7,7 +7,7 @@
 - Re-record one step or a contiguous selected range while preserving the surrounding timeline.
 - Select adjacent or non-adjacent steps for bulk deletion and move contiguous selections as a stable block.
 - Search step type, label, detail, enabled state, and timing metadata in long timelines.
-- Use a polished responsive interface with persistent light and dark themes.
+- Use a polished responsive interface with persistent light, dark, and OLED themes.
 - Use a stable required CI status backed by parallel frontend, MSRV, and pinned Rust validation jobs.
 
 ## Safety and compatibility

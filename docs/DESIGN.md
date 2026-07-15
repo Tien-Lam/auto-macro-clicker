@@ -12,6 +12,6 @@ Auto Macro Clicker uses a compact desktop-workbench direction: the macro library
 
 ## Themes and interaction
 
-Light and dark themes share the same semantic variables and interaction hierarchy. The user's choice is stored locally and restored before normal editing begins. All interactive controls expose visible keyboard focus, disabled state, and hover/active feedback.
+Light, dark, and OLED themes share the same semantic variables and interaction hierarchy. The user's choice is stored locally and restored before normal editing begins. All interactive controls expose visible keyboard focus, disabled state, and hover/active feedback.
 
 At the minimum 1040×680 window size, tool groups wrap rather than overflow, timeline rows keep their actions inside the panel, and the timeline remains scrollable. Primary Record and Run controls stay in the top transport; step refinement actions stay adjacent to the timeline.

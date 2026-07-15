@@ -315,7 +315,12 @@ test("persists the selected color theme", async ({ page }) => {
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   await page.reload();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-  await expect(page.getByRole("button", { name: "Use light theme" })).toBeVisible();
+  await page.getByRole("button", { name: "Use OLED theme" }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "oled");
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "oled");
+  await page.getByRole("button", { name: "Use light theme" }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
 });
 
 test("keeps the original timeline recoverable when an edit save fails", async ({ page }) => {

@@ -44,7 +44,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 - Stop recording or playback globally with `Ctrl+Alt+Esc`.
 - Store macros locally as JSON under the app data directory.
 - Edit every step type, insert manual or newly recorded steps, re-record a selected range, move contiguous ranges, bulk delete, and filter long timelines.
-- Switch between persistent light and dark themes.
+- Switch between persistent light, dark, and OLED themes.
 - Keep one app instance per desktop user so local macro writes cannot race.
 - Release held replay input and stop recording hooks during normal application shutdown.
 

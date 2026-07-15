@@ -87,7 +87,7 @@ test.describe("WCAG 2.2 AA accessibility gate", () => {
     await page.emulateMedia({ reducedMotion: "reduce" });
   });
 
-  test("audits the default workspace in light and dark themes", async ({ page }) => {
+  test("audits the default workspace in light, dark, and OLED themes", async ({ page }) => {
     await page.goto("/");
     await page.getByRole("heading", { name: "Demo text click" }).waitFor();
     await assertNoAutomatedWcagViolations(page, "default light workspace");
@@ -96,16 +96,22 @@ test.describe("WCAG 2.2 AA accessibility gate", () => {
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
     await page.waitForTimeout(200);
     await assertNoAutomatedWcagViolations(page, "default dark workspace");
+
+    await page.getByRole("button", { name: "Use OLED theme" }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "oled");
+    await page.waitForTimeout(200);
+    await assertNoAutomatedWcagViolations(page, "default OLED workspace");
   });
 
-  test("audits dialogs and every native dropdown variant in dark mode", async ({ page }) => {
+  test("audits dialogs and every native dropdown variant in OLED mode", async ({ page }) => {
     await page.goto("/");
     await page.getByRole("button", { name: "Use dark theme" }).click();
+    await page.getByRole("button", { name: "Use OLED theme" }).click();
     await page.getByRole("button", { name: "Gamepad" }).click();
     await openAddStep(page, "before step 1");
     await page.getByLabel("Step type").selectOption("mouseDown");
 
-    await assertNoAutomatedWcagViolations(page, "dark add-step dialog and configured inspector");
+    await assertNoAutomatedWcagViolations(page, "OLED add-step dialog and configured inspector");
     const audit = await auditDarkFormControlContrast(page);
 
     expect(audit.selects.length).toBeGreaterThanOrEqual(5);

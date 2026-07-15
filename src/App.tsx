@@ -127,7 +127,7 @@ const recordingEditLabel = (edit: RecordingEdit): string => {
 };
 
 type StatusKind = "info" | "error";
-type Theme = "light" | "dark";
+type Theme = "light" | "dark" | "oled";
 type StepEditorContext =
   | { mode: "edit"; stepId: string }
   | { mode: "insert"; index: number };
@@ -161,7 +161,7 @@ export default function App() {
   const [recordingEdit, setRecordingEdit] = useState<RecordingEdit>({ kind: "replaceAll" });
   const [theme, setTheme] = useState<Theme>(() => {
     const stored = window.localStorage.getItem("auto-macro-clicker-theme");
-    if (stored === "light" || stored === "dark") return stored;
+    if (stored === "light" || stored === "dark" || stored === "oled") return stored;
     return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
   });
   const [recording, setRecording] = useState(false);
@@ -919,6 +919,8 @@ export default function App() {
   const targetValue =
     selected?.target.kind === "window" ? String(selected.target.hwnd) : "global";
   const triggerKind = selected?.trigger.kind ?? "manual";
+  const nextTheme: Theme = theme === "light" ? "dark" : theme === "dark" ? "oled" : "light";
+  const nextThemeLabel = nextTheme === "oled" ? "OLED" : nextTheme;
 
   return (
     <div className="app-shell">
@@ -931,11 +933,13 @@ export default function App() {
           <div className="brand-actions">
             <button
               className="icon-button"
-              onClick={() => setTheme((current) => current === "dark" ? "light" : "dark")}
-              aria-label={`Use ${theme === "dark" ? "light" : "dark"} theme`}
-              title={`Use ${theme === "dark" ? "light" : "dark"} theme`}
+              onClick={() => setTheme(nextTheme)}
+              aria-label={`Use ${nextThemeLabel} theme`}
+              title={`Use ${nextThemeLabel} theme`}
             >
-              {theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
+              {theme === "light" && <Moon size={17} />}
+              {theme === "dark" && <Circle size={16} fill="currentColor" />}
+              {theme === "oled" && <Sun size={17} />}
             </button>
             <button
               className="icon-button"
