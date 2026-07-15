@@ -73,6 +73,23 @@ textarea {
   font: inherit;
 }
 
+select {
+  color: var(--text);
+  color-scheme: light;
+}
+
+select option,
+select optgroup {
+  background-color: var(--panel-strong);
+  color: var(--text);
+}
+
+:root[data-theme="dark"] select,
+:root[data-theme="dark"] select option,
+:root[data-theme="dark"] select optgroup {
+  color-scheme: dark;
+}
+
 button {
   border: 0;
 }
