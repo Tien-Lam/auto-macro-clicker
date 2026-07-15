@@ -157,6 +157,7 @@ export default function App() {
   const [stepDraft, setStepDraft] = useState<InputStep | null>(null);
   const [stepEditorError, setStepEditorError] = useState<string | null>(null);
   const [stepSavePending, setStepSavePending] = useState(false);
+  const [activeInsertionIndex, setActiveInsertionIndex] = useState<number | null>(null);
   const [recordingEdit, setRecordingEdit] = useState<RecordingEdit>({ kind: "replaceAll" });
   const [theme, setTheme] = useState<Theme>(() => {
     const stored = window.localStorage.getItem("auto-macro-clicker-theme");
@@ -242,9 +243,13 @@ export default function App() {
     setStepDraft(null);
     setStepEditorError(null);
     setStepQuery("");
+    setActiveInsertionIndex(null);
   }, [selected?.id]);
 
   useEffect(() => {
+    setActiveInsertionIndex((current) =>
+      current !== null && current <= (selected?.steps.length ?? 0) ? current : null,
+    );
     setSelectedStepIds((current) => {
       const available = new Set(selected?.steps.map((step) => step.id) ?? []);
       return new Set([...current].filter((id) => available.has(id)));
@@ -790,6 +795,7 @@ export default function App() {
   };
 
   const openInsertEditor = (index: number, type: InputStepType = "wait") => {
+    setActiveInsertionIndex(null);
     setStepEditor({ mode: "insert", index });
     setStepDraft(createInputStep(type));
     setStepEditorError(null);
@@ -1126,7 +1132,10 @@ export default function App() {
                 <Search size={15} />
                 <input
                   value={stepQuery}
-                  onChange={(event) => setStepQuery(event.target.value)}
+                  onChange={(event) => {
+                    setStepQuery(event.target.value);
+                    setActiveInsertionIndex(null);
+                  }}
                   placeholder="Search steps"
                   aria-label="Search steps"
                 />
@@ -1206,7 +1215,9 @@ export default function App() {
                   <StepInsertionCursor
                     index={index}
                     totalSteps={selected?.steps.length ?? 0}
+                    active={activeInsertionIndex === index}
                     disabled={!selected || macroEditingLocked || stepSavePending}
+                    onActivate={() => setActiveInsertionIndex(index)}
                     onInsert={() => openInsertEditor(index)}
                   />
                 )}
@@ -1226,7 +1237,9 @@ export default function App() {
               <StepInsertionCursor
                 index={selected.steps.length}
                 totalSteps={selected.steps.length}
+                active={activeInsertionIndex === selected.steps.length}
                 disabled={macroEditingLocked || stepSavePending}
+                onActivate={() => setActiveInsertionIndex(selected.steps.length)}
                 onInsert={() => openInsertEditor(selected.steps.length)}
               />
             )}
@@ -1300,27 +1313,47 @@ export default function App() {
 function StepInsertionCursor({
   index,
   totalSteps,
+  active,
   disabled,
+  onActivate,
   onInsert,
 }: {
   index: number;
   totalSteps: number;
+  active: boolean;
   disabled: boolean;
+  onActivate: () => void;
   onInsert: () => void;
 }) {
   const location = index === totalSteps ? "at end" : `before step ${index + 1}`;
 
   return (
-    <div className="step-insertion-cursor" data-index={index}>
+    <div
+      className={`step-insertion-cursor ${active ? "active" : ""}`}
+      data-index={index}
+    >
+      <button
+        className="step-insertion-hit-area"
+        type="button"
+        disabled={disabled}
+        aria-label={`Place insertion cursor ${location}`}
+        onClick={onActivate}
+        onFocus={onActivate}
+      />
       <button
         className="step-insertion-button"
         type="button"
         disabled={disabled}
-        onClick={onInsert}
+        tabIndex={active ? 0 : -1}
+        aria-hidden={!active}
+        onClick={(event) => {
+          event.stopPropagation();
+          onInsert();
+        }}
         aria-label={`Add step ${location}`}
         title={`Add step ${location}`}
       >
-        <Plus size={14} />
+        <Plus size={12} />
       </button>
       <span className="step-insertion-line" aria-hidden="true" />
     </div>

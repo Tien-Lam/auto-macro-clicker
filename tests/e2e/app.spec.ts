@@ -1,4 +1,9 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
+
+async function openAddStep(page: Page, location: string) {
+  await page.getByRole("button", { name: `Place insertion cursor ${location}` }).click();
+  await page.getByRole("button", { name: `Add step ${location}` }).click();
+}
 
 test("loads the macro workspace", async ({ page }) => {
   await page.goto("/");
@@ -58,7 +63,8 @@ test("creates a macro in browser mock mode", async ({ page }) => {
 
   await expect(page.getByRole("heading", { name: /Macro \d+/ })).toBeVisible();
   await expect(page.getByText("Use the insertion cursor to add the first step")).toBeVisible();
-  await expect(page.getByLabel("Add step at end")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Place insertion cursor at end" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Add step at end" })).toHaveCount(0);
 });
 
 test("saves and deletes a macro in browser mock mode", async ({ page }) => {
@@ -84,7 +90,7 @@ test("edits a new macro timeline", async ({ page }) => {
   await page.getByTitle("Create macro").click();
   await expect(page.getByRole("heading", { name: /Macro \d+/ })).toBeVisible();
 
-  await page.getByLabel("Add step at end").click();
+  await openAddStep(page, "at end");
   await expect(page.getByRole("dialog", { name: "Add step" })).toBeVisible();
   await page.getByRole("button", { name: "Save step" }).click();
 
@@ -135,7 +141,7 @@ test("toggles wait steps on and off", async ({ page }) => {
   await page.goto("/");
   await page.getByTitle("Create macro").click();
   await expect(page.getByRole("heading", { name: /Macro \d+/ })).toBeVisible();
-  await page.getByLabel("Add step at end").click();
+  await openAddStep(page, "at end");
   await page.getByRole("button", { name: "Save step" }).click();
 
   const row = page.locator(".timeline-row").last();
@@ -160,7 +166,7 @@ test("edits and inserts steps with persisted field validation", async ({ page })
 
   await expect(page.getByLabel("Insertion point")).toHaveCount(0);
   await expect(page.locator(".step-insertion-cursor")).toHaveCount(6);
-  await page.getByLabel("Add step before step 1").click();
+  await openAddStep(page, "before step 1");
   await expect(page.getByRole("dialog", { name: "Add step" })).toBeVisible();
   await page.getByLabel("Step type").selectOption("wait");
   await page.getByLabel("Duration (ms)").fill("700");
@@ -178,16 +184,50 @@ test("places insertion cursors directly between timeline steps", async ({ page }
   await page.goto("/");
 
   await expect(page.locator(".step-insertion-cursor")).toHaveCount(6);
-  const cursorGeometryIsValid = await page.locator(".step-insertion-cursor").evaluateAll((cursors) =>
-    cursors.every((cursor) => {
-      const button = cursor.querySelector("button")?.getBoundingClientRect();
-      const line = cursor.querySelector<HTMLElement>(".step-insertion-line")?.getBoundingClientRect();
-      return Boolean(button && line && button.right <= line.left && line.width > 0 && line.height > 0);
+  await expect(page.locator(".step-insertion-cursor.active")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Add step before step 3" })).toHaveCount(0);
+
+  const rowPositionsBefore = await page.locator(".timeline-row").evaluateAll((rows) =>
+    rows.map((row) => {
+      const box = row.getBoundingClientRect();
+      return { top: box.top, left: box.left, width: box.width, height: box.height };
     }),
   );
-  expect(cursorGeometryIsValid).toBe(true);
 
-  await page.getByLabel("Add step before step 3").click();
+  await page.getByRole("button", { name: "Place insertion cursor before step 3" }).click();
+  await expect(page.locator(".step-insertion-cursor.active")).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "Add step before step 3" })).toBeVisible();
+
+  const cursorGeometry = await page.locator(".step-insertion-cursor.active").evaluate((cursor) => {
+    const cursorBox = cursor.getBoundingClientRect();
+    const button = cursor.querySelector<HTMLElement>(".step-insertion-button")?.getBoundingClientRect();
+    const line = cursor.querySelector<HTMLElement>(".step-insertion-line")?.getBoundingClientRect();
+    return {
+      cursorHeight: cursorBox.height,
+      buttonWidth: button?.width ?? 0,
+      buttonHeight: button?.height ?? 0,
+      buttonRight: button?.right ?? 0,
+      lineLeft: line?.left ?? 0,
+      lineWidth: line?.width ?? 0,
+      lineHeight: line?.height ?? 0,
+    };
+  });
+  expect(cursorGeometry.cursorHeight).toBe(18);
+  expect(cursorGeometry.buttonWidth).toBe(18);
+  expect(cursorGeometry.buttonHeight).toBe(18);
+  expect(cursorGeometry.buttonRight).toBeLessThanOrEqual(cursorGeometry.lineLeft);
+  expect(cursorGeometry.lineWidth).toBeGreaterThan(0);
+  expect(cursorGeometry.lineHeight).toBe(1);
+
+  const rowPositionsAfter = await page.locator(".timeline-row").evaluateAll((rows) =>
+    rows.map((row) => {
+      const box = row.getBoundingClientRect();
+      return { top: box.top, left: box.left, width: box.width, height: box.height };
+    }),
+  );
+  expect(rowPositionsAfter).toEqual(rowPositionsBefore);
+
+  await page.getByRole("button", { name: "Add step before step 3" }).click();
   const dialog = page.getByRole("dialog", { name: "Add step" });
   await expect(dialog).toContainText("Add before step 3");
   await page.keyboard.press("Escape");
@@ -232,13 +272,13 @@ test("filters long timelines without changing the underlying sequence", async ({
 test("inserts and replaces recorded ranges in place", async ({ page }) => {
   await page.goto("/");
 
-  await page.getByLabel("Add step at end").click();
+  await openAddStep(page, "at end");
   await page.getByRole("button", { name: "Record input here" }).click();
   await expect(page.getByText("Capturing input · inserting at step 6")).toBeVisible();
   await page.getByRole("button", { name: "Discard" }).click();
   await expect(page.locator(".timeline-row")).toHaveCount(5);
 
-  await page.getByLabel("Add step at end").click();
+  await openAddStep(page, "at end");
   await page.getByRole("button", { name: "Record input here" }).click();
   await page.getByRole("button", { name: "Stop Rec" }).click();
   await expect(page.locator(".timeline-row")).toHaveCount(8);

@@ -654,43 +654,75 @@ textarea:focus-visible {
 }
 
 .step-insertion-cursor {
+  position: relative;
   display: grid;
-  grid-template-columns: 24px minmax(0, 1fr);
+  grid-template-columns: 18px minmax(0, 1fr);
   align-items: center;
-  gap: 8px;
-  min-height: 24px;
+  gap: 6px;
+  height: 18px;
+  min-height: 18px;
   padding: 0 8px;
+  cursor: text;
+}
+
+.step-insertion-hit-area {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  cursor: text;
 }
 
 .step-insertion-button {
+  position: relative;
+  z-index: 2;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 18px;
+  height: 18px;
   border: 1px solid var(--line-strong);
   border-radius: 999px;
   background: var(--panel-strong);
   color: var(--text-muted);
   cursor: pointer;
-  transition: background 140ms ease, border-color 140ms ease, color 140ms ease, transform 140ms ease;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 100ms ease, background 140ms ease, border-color 140ms ease, color 140ms ease, transform 140ms ease;
 }
 
 .step-insertion-line {
+  position: relative;
+  z-index: 2;
   height: 1px;
   background: var(--line);
-  transition: background 140ms ease;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 100ms ease, background 140ms ease;
+  pointer-events: none;
 }
 
-.step-insertion-cursor:hover .step-insertion-button,
+.step-insertion-cursor.active .step-insertion-button,
+.step-insertion-cursor.active .step-insertion-line {
+  opacity: 1;
+  visibility: visible;
+}
+
+.step-insertion-cursor.active .step-insertion-button {
+  pointer-events: auto;
+}
+
+.step-insertion-button:hover,
 .step-insertion-button:focus-visible {
   border-color: var(--accent);
   background: var(--accent-soft);
   color: var(--accent);
 }
 
-.step-insertion-cursor:hover .step-insertion-line,
-.step-insertion-cursor:focus-within .step-insertion-line {
+.step-insertion-cursor.active:focus-within .step-insertion-line {
   background: var(--accent);
 }
 
