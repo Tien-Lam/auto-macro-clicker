@@ -194,9 +194,26 @@ test("places insertion cursors directly between timeline steps", async ({ page }
     }),
   );
 
-  await page.getByRole("button", { name: "Place insertion cursor before step 3" }).click();
+  const placementTarget = page.getByRole("button", { name: "Place insertion cursor before step 3" });
+  const thirdCursor = page.locator('.step-insertion-cursor[data-index="2"]');
+  await expect(placementTarget).toHaveCSS("cursor", "pointer");
+  await placementTarget.hover();
+  await expect(thirdCursor.locator(".step-insertion-button")).toHaveCSS("opacity", "0.55");
+  await expect(thirdCursor.locator(".step-insertion-line")).toHaveCSS("opacity", "0.45");
+
+  const rowPositionsAfterHover = await page.locator(".timeline-row").evaluateAll((rows) =>
+    rows.map((row) => {
+      const box = row.getBoundingClientRect();
+      return { top: box.top, left: box.left, width: box.width, height: box.height };
+    }),
+  );
+  expect(rowPositionsAfterHover).toEqual(rowPositionsBefore);
+
+  await placementTarget.click();
   await expect(page.locator(".step-insertion-cursor.active")).toHaveCount(1);
   await expect(page.getByRole("button", { name: "Add step before step 3" })).toBeVisible();
+  await expect(thirdCursor.locator(".step-insertion-button")).toHaveCSS("opacity", "1");
+  await expect(thirdCursor.locator(".step-insertion-line")).toHaveCSS("opacity", "1");
 
   const cursorGeometry = await page.locator(".step-insertion-cursor.active").evaluate((cursor) => {
     const cursorBox = cursor.getBoundingClientRect();

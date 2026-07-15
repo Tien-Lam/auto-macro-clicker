@@ -662,7 +662,7 @@ textarea:focus-visible {
   height: 18px;
   min-height: 18px;
   padding: 0 8px;
-  cursor: text;
+  cursor: pointer;
 }
 
 .step-insertion-hit-area {
@@ -672,7 +672,7 @@ textarea:focus-visible {
   border: 0;
   background: transparent;
   padding: 0;
-  cursor: text;
+  cursor: pointer;
 }
 
 .step-insertion-button {
@@ -708,6 +708,16 @@ textarea:focus-visible {
 .step-insertion-cursor.active .step-insertion-button,
 .step-insertion-cursor.active .step-insertion-line {
   opacity: 1;
+  visibility: visible;
+}
+
+.step-insertion-cursor:not(.active):hover .step-insertion-button {
+  opacity: 0.55;
+  visibility: visible;
+}
+
+.step-insertion-cursor:not(.active):hover .step-insertion-line {
+  opacity: 0.45;
   visibility: visible;
 }
 

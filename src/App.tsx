@@ -1337,6 +1337,7 @@ function StepInsertionCursor({
         type="button"
         disabled={disabled}
         aria-label={`Place insertion cursor ${location}`}
+        title={`Click to place insertion cursor ${location}`}
         onClick={onActivate}
         onFocus={onActivate}
       />
