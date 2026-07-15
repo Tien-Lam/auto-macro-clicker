@@ -56,6 +56,72 @@ test("keeps compact desktop controls inside their panels", async ({ page }) => {
   expect(layout.toolOverflow).toEqual([]);
 });
 
+test("keeps timeline content centered and columns aligned", async ({ page }) => {
+  const audit = async (width: number) => {
+    await page.setViewportSize({ width, height: 680 });
+    await page.goto("/");
+    await expect(page.getByRole("heading", { name: "Demo text click" })).toBeVisible();
+
+    return page.locator(".timeline").evaluate((timeline) => {
+      const rows = Array.from(timeline.querySelectorAll<HTMLElement>(".timeline-row"));
+      const selectors = [
+        ".delay-field",
+        ".toggle-field",
+        ".edit-step-button",
+        ".delete-step-button",
+      ];
+      const columnLefts = Object.fromEntries(
+        selectors.map((selector) => [
+          selector,
+          rows.map((row) => row.querySelector<HTMLElement>(selector)?.getBoundingClientRect().left ?? -1),
+        ]),
+      );
+
+      return {
+        rowHeights: rows.map((row) => row.getBoundingClientRect().height),
+        centerOffsets: rows.flatMap((row) => {
+          const rowBox = row.getBoundingClientRect();
+          const center = rowBox.top + rowBox.height / 2;
+          return Array.from(row.children)
+            .filter((child): child is HTMLElement => child instanceof HTMLElement && getComputedStyle(child).display !== "none")
+            .map((child) => {
+              const box = child.getBoundingClientRect();
+              return Math.abs(box.top + box.height / 2 - center);
+            });
+        }),
+        minimumVerticalInset: Math.min(
+          ...rows.flatMap((row) => {
+            const rowBox = row.getBoundingClientRect();
+            return Array.from(row.children)
+              .filter((child): child is HTMLElement => child instanceof HTMLElement && getComputedStyle(child).display !== "none")
+              .flatMap((child) => {
+                const box = child.getBoundingClientRect();
+                return [box.top - rowBox.top, rowBox.bottom - box.bottom];
+              });
+          }),
+        ),
+        deleteRightInsets: rows.map((row) => {
+          const rowBox = row.getBoundingClientRect();
+          const deleteBox = row.querySelector<HTMLElement>(".delete-step-button")?.getBoundingClientRect();
+          return deleteBox ? rowBox.right - deleteBox.right : -1;
+        }),
+        columnLefts,
+      };
+    });
+  };
+
+  for (const width of [1440, 1040]) {
+    const result = await audit(width);
+    expect(Math.max(...result.rowHeights) - Math.min(...result.rowHeights)).toBeLessThanOrEqual(1);
+    expect(Math.max(...result.centerOffsets)).toBeLessThanOrEqual(1);
+    expect(result.minimumVerticalInset).toBeGreaterThanOrEqual(10);
+    expect(result.deleteRightInsets.every((inset) => inset >= 9 && inset <= 11)).toBe(true);
+    for (const lefts of Object.values(result.columnLefts)) {
+      expect(Math.max(...lefts) - Math.min(...lefts)).toBeLessThanOrEqual(1);
+    }
+  }
+});
+
 test("creates a macro in browser mock mode", async ({ page }) => {
   await page.goto("/");
 

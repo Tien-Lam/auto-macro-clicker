@@ -423,6 +423,7 @@ h2 {
 
 .timeline-row {
   display: grid;
+  flex: 0 0 auto;
   grid-template-columns: 30px 32px 38px minmax(150px, 1fr) 82px 82px 56px 34px 34px;
   align-items: center;
   gap: 8px;
@@ -430,8 +431,48 @@ h2 {
   border: 1px solid var(--line);
   border-radius: 7px;
   background: var(--panel-strong);
-  padding: 7px 8px;
+  padding: 10px 8px;
   transition: border-color 140ms ease, background 140ms ease;
+}
+
+.timeline-row > * {
+  grid-row: 1;
+}
+
+.timeline-row > .step-select {
+  grid-column: 1;
+}
+
+.timeline-row > .step-index {
+  grid-column: 2;
+}
+
+.timeline-row > .step-icon {
+  grid-column: 3;
+}
+
+.timeline-row > .step-copy {
+  grid-column: 4;
+}
+
+.timeline-row > .delay-field {
+  grid-column: 5;
+}
+
+.timeline-row > .duration-field {
+  grid-column: 6;
+}
+
+.timeline-row > .toggle-field {
+  grid-column: 7;
+}
+
+.timeline-row > .edit-step-button {
+  grid-column: 8;
+}
+
+.timeline-row > .delete-step-button {
+  grid-column: 9;
 }
 
 .timeline-row:hover {
@@ -1057,6 +1098,22 @@ textarea:focus-visible {
 
   .timeline-row .compact-field:nth-of-type(3) {
     display: none;
+  }
+
+  .timeline-row > .delay-field {
+    grid-column: 5;
+  }
+
+  .timeline-row > .toggle-field {
+    grid-column: 6;
+  }
+
+  .timeline-row > .edit-step-button {
+    grid-column: 7;
+  }
+
+  .timeline-row > .delete-step-button {
+    grid-column: 8;
   }
 
   .step-editor-grid {

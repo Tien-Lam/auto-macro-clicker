@@ -1412,7 +1412,7 @@ function TimelineRow({
         <strong>{stepTitle(step)}</strong>
         <span>{stepDetail(step)}</span>
       </div>
-      <label className="compact-field">
+      <label className="compact-field delay-field">
         <span>Delay</span>
         <input
           type="number"
@@ -1423,7 +1423,7 @@ function TimelineRow({
         />
       </label>
       {"durationMs" in step && (
-        <label className="compact-field">
+        <label className="compact-field duration-field">
           <span>Hold</span>
           <input
             type="number"
@@ -1443,11 +1443,11 @@ function TimelineRow({
         />
         <span>On</span>
       </label>
-      <button className="icon-button" onClick={onEdit} disabled={readonly} title="Edit step" aria-label={`Edit step ${index + 1}`}>
+      <button className="icon-button edit-step-button" onClick={onEdit} disabled={readonly} title="Edit step" aria-label={`Edit step ${index + 1}`}>
         <Edit3 size={15} />
       </button>
       <button
-        className="icon-button danger"
+        className="icon-button danger delete-step-button"
         onClick={onDelete}
         disabled={readonly}
         aria-label={`Delete step ${index + 1}`}
