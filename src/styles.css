@@ -359,7 +359,7 @@ h2 {
   min-height: 0;
   flex: 1;
   flex-direction: column;
-  gap: 8px;
+  gap: 0;
   overflow: auto;
   padding-right: 4px;
 }
@@ -653,6 +653,56 @@ textarea:focus-visible {
   box-shadow: var(--shadow-soft);
 }
 
+.step-insertion-cursor {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+  padding: 0 8px;
+}
+
+.step-insertion-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--panel-strong);
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease, transform 140ms ease;
+}
+
+.step-insertion-line {
+  height: 1px;
+  background: var(--line);
+  transition: background 140ms ease;
+}
+
+.step-insertion-cursor:hover .step-insertion-button,
+.step-insertion-button:focus-visible {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.step-insertion-cursor:hover .step-insertion-line,
+.step-insertion-cursor:focus-within .step-insertion-line {
+  background: var(--accent);
+}
+
+.step-insertion-button:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+.step-insertion-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
 .step-filter {
   display: flex;
   align-items: center;
@@ -690,34 +740,6 @@ textarea:focus-visible {
   padding: 3px;
   color: var(--text-muted);
   cursor: pointer;
-}
-
-.tool-select {
-  display: grid;
-  gap: 4px;
-}
-
-.tool-select > span {
-  color: var(--text-muted);
-  font-size: 10px;
-  font-weight: 750;
-  text-transform: uppercase;
-}
-
-.tool-select select {
-  max-width: 130px;
-  height: 34px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--panel-strong);
-  padding: 0 8px;
-  color: var(--text);
-}
-
-.tool-divider {
-  width: 1px;
-  height: 34px;
-  background: var(--line);
 }
 
 .selection-count {
@@ -781,9 +803,23 @@ textarea:focus-visible {
   accent-color: var(--accent);
 }
 
+.step-editor-backdrop {
+  position: fixed;
+  z-index: 20;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, #08111f 58%, transparent);
+  padding: 24px;
+  backdrop-filter: blur(3px);
+}
+
 .step-editor {
   display: grid;
+  width: min(720px, 100%);
+  max-height: calc(100vh - 48px);
   gap: 12px;
+  overflow: auto;
   border: 1px solid var(--accent-border);
   border-radius: 12px;
   background: var(--panel-strong);
@@ -828,6 +864,10 @@ textarea:focus-visible {
 .step-editor-actions {
   justify-content: flex-end;
   gap: 8px;
+}
+
+.record-here-button {
+  margin-right: auto;
 }
 
 .field-error,
@@ -885,6 +925,10 @@ textarea:focus-visible {
 
   .step-editor-grid {
     grid-template-columns: repeat(2, minmax(92px, 1fr));
+  }
+
+  .step-editor-backdrop {
+    padding: 16px;
   }
 
 }

@@ -26,7 +26,7 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke, listen } from "./ipc";
 import {
   createEmptyMacro,
@@ -157,8 +157,6 @@ export default function App() {
   const [stepDraft, setStepDraft] = useState<InputStep | null>(null);
   const [stepEditorError, setStepEditorError] = useState<string | null>(null);
   const [stepSavePending, setStepSavePending] = useState(false);
-  const [insertIndex, setInsertIndex] = useState(0);
-  const [manualStepType, setManualStepType] = useState<InputStepType>("wait");
   const [recordingEdit, setRecordingEdit] = useState<RecordingEdit>({ kind: "replaceAll" });
   const [theme, setTheme] = useState<Theme>(() => {
     const stored = window.localStorage.getItem("auto-macro-clicker-theme");
@@ -244,11 +242,9 @@ export default function App() {
     setStepDraft(null);
     setStepEditorError(null);
     setStepQuery("");
-    setInsertIndex(selected?.steps.length ?? 0);
   }, [selected?.id]);
 
   useEffect(() => {
-    setInsertIndex((current) => Math.min(current, selected?.steps.length ?? 0));
     setSelectedStepIds((current) => {
       const available = new Set(selected?.steps.map((step) => step.id) ?? []);
       return new Set([...current].filter((id) => available.has(id)));
@@ -793,7 +789,7 @@ export default function App() {
     setStepEditorError(null);
   };
 
-  const openInsertEditor = (index = insertIndex, type = manualStepType) => {
+  const openInsertEditor = (index: number, type: InputStepType = "wait") => {
     setStepEditor({ mode: "insert", index });
     setStepDraft(createInputStep(type));
     setStepEditorError(null);
@@ -804,6 +800,15 @@ export default function App() {
     setStepDraft(null);
     setStepEditorError(null);
   };
+
+  useEffect(() => {
+    if (!stepEditor) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !stepSavePending) closeStepEditor();
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [stepEditor, stepSavePending]);
 
   const saveStepDraft = async () => {
     if (!selected || !stepDraft || !stepEditor) return;
@@ -817,18 +822,7 @@ export default function App() {
       : selected.steps.map((step) => step.id === stepEditor.stepId ? stepDraft : step);
     if (await commitSteps(steps, stepEditor.mode === "insert" ? "Step inserted" : "Step saved")) {
       setSelectedStepIds(new Set([stepDraft.id]));
-      setInsertIndex(Math.min(steps.length, steps.findIndex((step) => step.id === stepDraft.id) + 1));
       closeStepEditor();
-    }
-  };
-
-  const addWaitStep = async () => {
-    if (!selected) return;
-    const step = createInputStep("wait");
-    const steps = insertInputSteps(selected.steps, insertIndex, [step]);
-    if (await commitSteps(steps, "Wait step inserted")) {
-      setSelectedStepIds(new Set([step.id]));
-      setInsertIndex(insertIndex + 1);
     }
   };
 
@@ -866,8 +860,9 @@ export default function App() {
     }
   };
 
-  const startInsertRecording = () => {
-    toggleRecording({ kind: "insert", index: insertIndex }).catch(showError);
+  const startInsertRecording = (index: number) => {
+    closeStepEditor();
+    toggleRecording({ kind: "insert", index }).catch(showError);
   };
 
   const startRerecording = () => {
@@ -1102,14 +1097,6 @@ export default function App() {
             <div className="timeline-actions">
               <button
                 className="secondary-button"
-                onClick={() => addWaitStep().catch(showError)}
-                disabled={!selected || macroEditingLocked || stepSavePending}
-              >
-                <Clock3 size={16} />
-                Wait
-              </button>
-              <button
-                className="secondary-button"
                 onClick={() => selected && persistMacro(selected).catch(showError)}
                 disabled={!selected || macroEditingLocked || stepSavePending}
               >
@@ -1149,44 +1136,6 @@ export default function App() {
                   </button>
                 )}
               </label>
-              <label className="tool-select">
-                <span>Insert</span>
-                <select
-                  aria-label="Insertion point"
-                  value={insertIndex}
-                  onChange={(event) => setInsertIndex(Number(event.target.value))}
-                  disabled={stepSavePending}
-                >
-                  {selected.steps.map((_, index) => (
-                    <option key={index} value={index}>Before step {index + 1}</option>
-                  ))}
-                  <option value={selected.steps.length}>At end</option>
-                </select>
-              </label>
-              <label className="tool-select">
-                <span>Type</span>
-                <select
-                  aria-label="Step type"
-                  value={manualStepType}
-                  onChange={(event) => setManualStepType(event.target.value as InputStepType)}
-                  disabled={stepSavePending}
-                >
-                  <option value="wait">Wait</option>
-                  <option value="keyDown">Key down</option>
-                  <option value="keyUp">Key up</option>
-                  <option value="mouseMove">Mouse move</option>
-                  <option value="mouseDown">Mouse down</option>
-                  <option value="mouseUp">Mouse up</option>
-                  <option value="wheel">Mouse wheel</option>
-                </select>
-              </label>
-              <button className="secondary-button" onClick={() => openInsertEditor()} disabled={stepSavePending}>
-                <Plus size={15} /> Add
-              </button>
-              <button className="secondary-button" aria-label="Insert captured input" onClick={startInsertRecording} disabled={stepSavePending || !emergencyHotkey.registered}>
-                <Circle size={14} /> Record here
-              </button>
-              <span className="tool-divider" />
               <button
                 className="icon-button"
                 onClick={() => {
@@ -1228,6 +1177,12 @@ export default function App() {
               onChange={setStepDraft}
               onSave={() => saveStepDraft().catch(showError)}
               onCancel={closeStepEditor}
+              onTypeChange={(type) => setStepDraft(createInputStep(type))}
+              onRecord={stepEditor.mode === "insert"
+                ? () => startInsertRecording(stepEditor.index)
+                : undefined}
+              recordingAvailable={emergencyHotkey.registered}
+              totalSteps={selected?.steps.length ?? 0}
             />
           )}
 
@@ -1246,25 +1201,42 @@ export default function App() {
 
           <div className="timeline">
             {visibleStepEntries.map(({ step, index }) => (
-              <TimelineRow
-                key={step.id}
-                step={step}
-                index={index}
-                readonly={macroEditingLocked}
-                selected={selectedStepIds.has(step.id)}
-                onSelect={(checked) => toggleStepSelection(step.id, checked)}
-                onChange={(patch) => updateStep(step.id, patch)}
-                onEdit={() => openStepEditor(step)}
-                onDelete={() => deleteSteps(new Set([step.id]))}
-              />
+              <Fragment key={step.id}>
+                {!recording && !stepQuery.trim() && (
+                  <StepInsertionCursor
+                    index={index}
+                    totalSteps={selected?.steps.length ?? 0}
+                    disabled={!selected || macroEditingLocked || stepSavePending}
+                    onInsert={() => openInsertEditor(index)}
+                  />
+                )}
+                <TimelineRow
+                  step={step}
+                  index={index}
+                  readonly={macroEditingLocked}
+                  selected={selectedStepIds.has(step.id)}
+                  onSelect={(checked) => toggleStepSelection(step.id, checked)}
+                  onChange={(patch) => updateStep(step.id, patch)}
+                  onEdit={() => openStepEditor(step)}
+                  onDelete={() => deleteSteps(new Set([step.id]))}
+                />
+              </Fragment>
             ))}
+            {selected && !recording && !stepQuery.trim() && (
+              <StepInsertionCursor
+                index={selected.steps.length}
+                totalSteps={selected.steps.length}
+                disabled={macroEditingLocked || stepSavePending}
+                onInsert={() => openInsertEditor(selected.steps.length)}
+              />
+            )}
             {visibleStepEntries.length === 0 && (
               <div className="timeline-empty">
                 <MousePointerClick size={28} />
                 <span>
                   {stepQuery.trim()
                     ? "No steps match this search. Clear the filter to see the full timeline."
-                    : "Record input or add a wait step to start the timeline."}
+                    : "Use the insertion cursor to add the first step."}
                 </span>
               </div>
             )}
@@ -1321,6 +1293,36 @@ export default function App() {
           {statusKind === "error" ? "Issue reported" : status}
         </span>
       </footer>
+    </div>
+  );
+}
+
+function StepInsertionCursor({
+  index,
+  totalSteps,
+  disabled,
+  onInsert,
+}: {
+  index: number;
+  totalSteps: number;
+  disabled: boolean;
+  onInsert: () => void;
+}) {
+  const location = index === totalSteps ? "at end" : `before step ${index + 1}`;
+
+  return (
+    <div className="step-insertion-cursor" data-index={index}>
+      <button
+        className="step-insertion-button"
+        type="button"
+        disabled={disabled}
+        onClick={onInsert}
+        aria-label={`Add step ${location}`}
+        title={`Add step ${location}`}
+      >
+        <Plus size={14} />
+      </button>
+      <span className="step-insertion-line" aria-hidden="true" />
     </div>
   );
 }
@@ -1418,6 +1420,10 @@ function StepEditor({
   onChange,
   onSave,
   onCancel,
+  onTypeChange,
+  onRecord,
+  recordingAvailable,
+  totalSteps,
 }: {
   context: StepEditorContext;
   step: InputStep;
@@ -1426,6 +1432,10 @@ function StepEditor({
   onChange: (step: InputStep) => void;
   onSave: () => void;
   onCancel: () => void;
+  onTypeChange: (type: InputStepType) => void;
+  onRecord?: () => void;
+  recordingAvailable: boolean;
+  totalSteps: number;
 }) {
   const patch = (next: Partial<InputStep>) => onChange({ ...step, ...next } as InputStep);
   const integer = (value: string) => {
@@ -1433,16 +1443,49 @@ function StepEditor({
     return Number.isFinite(parsed) ? Math.round(parsed) : 0;
   };
 
+  const location = context.mode === "insert"
+    ? context.index === totalSteps
+      ? "Add at end"
+      : `Add before step ${context.index + 1}`
+    : "Edit selected step";
+
   return (
-    <section className="step-editor" aria-label="Step editor">
+    <div className="step-editor-backdrop" onMouseDown={pending ? undefined : onCancel}>
+    <section
+      className="step-editor"
+      role="dialog"
+      aria-modal="true"
+      aria-label={context.mode === "insert" ? "Add step" : "Edit step"}
+      onMouseDown={(event) => event.stopPropagation()}
+    >
       <div className="step-editor-heading">
         <div>
-          <span>{context.mode === "insert" ? `Insert at position ${context.index + 1}` : "Edit selected step"}</span>
+          <span>{location}</span>
           <strong>{stepTitle(step)}</strong>
         </div>
         <button className="icon-button" onClick={onCancel} disabled={pending} aria-label="Close step editor"><X size={16} /></button>
       </div>
       <div className="step-editor-grid">
+        {context.mode === "insert" && (
+          <label className="field">
+            <span>Step type</span>
+            <select
+              aria-label="Step type"
+              value={step.type}
+              disabled={pending}
+              autoFocus
+              onChange={(event) => onTypeChange(event.target.value as InputStepType)}
+            >
+              <option value="wait">Wait</option>
+              <option value="keyDown">Key down</option>
+              <option value="keyUp">Key up</option>
+              <option value="mouseMove">Mouse move</option>
+              <option value="mouseDown">Mouse down</option>
+              <option value="mouseUp">Mouse up</option>
+              <option value="wheel">Mouse wheel</option>
+            </select>
+          </label>
+        )}
         <label className="field">
           <span>Delay (ms)</span>
           <input type="number" min="0" value={step.delayMs} disabled={pending} onChange={(event) => patch({ delayMs: clampMs(event.target.value) })} />
@@ -1515,12 +1558,23 @@ function StepEditor({
       </div>
       {error && <div className="field-error" role="alert">{error}</div>}
       <div className="step-editor-actions">
+        {context.mode === "insert" && onRecord && (
+          <button
+            className="secondary-button record-here-button"
+            onClick={onRecord}
+            disabled={pending || !recordingAvailable}
+            title={recordingAvailable ? undefined : "Emergency stop must be available before recording"}
+          >
+            <Circle size={14} /> Record input here
+          </button>
+        )}
         <button className="secondary-button" onClick={onCancel} disabled={pending}>Cancel</button>
         <button className="primary-button" onClick={onSave} disabled={pending}>
           <Save size={15} /> {pending ? "Saving…" : "Save step"}
         </button>
       </div>
     </section>
+    </div>
   );
 }
 
