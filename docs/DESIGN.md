@@ -7,7 +7,7 @@ Auto Macro Clicker uses a compact desktop-workbench direction: the macro library
 - Spacing follows a compact 4/8/12/16/24 px rhythm. Dense step rows use the smaller intervals; panel separation uses the larger intervals.
 - System UI fonts keep the Windows bundle lightweight. Tight heading letter spacing and stronger weights establish hierarchy without oversized type.
 - A violet accent identifies selection and primary execution actions. Teal identifies recording and input-step imagery. Rose is reserved for destructive actions and failures.
-- Panels use subtle tonal separation, 8–12 px radii, one-pixel borders, and low-elevation shadows. Selected timeline rows use both border and surface changes so state is not communicated by color alone.
+- Panels use subtle tonal separation, compact 6–8 px radii, and one-pixel borders. Elevation is reserved for overlays; selected timeline rows use both border and surface changes so state is not communicated by color alone.
 - Shared buttons, fields, segmented controls, cards, empty states, and focus rings use the same tokens from `src/styles.css`.
 
 ## Themes and interaction
