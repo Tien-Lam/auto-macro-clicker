@@ -8,6 +8,7 @@ Windows-first desktop macro recorder built with Tauri 2, Rust, React, TypeScript
 - Workflow: [docs/WORKFLOW.md](docs/WORKFLOW.md)
 - Branch protection: [docs/BRANCH_PROTECTION.md](docs/BRANCH_PROTECTION.md)
 - Testing: [docs/TESTING.md](docs/TESTING.md)
+- Accessibility: [docs/ACCESSIBILITY.md](docs/ACCESSIBILITY.md)
 - Interface design: [docs/DESIGN.md](docs/DESIGN.md)
 - Macro schema: [docs/macro-schema.md](docs/macro-schema.md)
 - Windows distribution: [docs/WINDOWS_DISTRIBUTION.md](docs/WINDOWS_DISTRIBUTION.md)
@@ -24,6 +25,7 @@ bun run dev
 bun run web:build
 bun run test:unit
 bun run test:integration
+bun run test:a11y
 bun run test:e2e
 bun run build
 cargo test --manifest-path src-tauri/Cargo.toml

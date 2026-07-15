@@ -13,16 +13,18 @@
   --line: #d8deea;
   --line-strong: #bcc6d7;
   --text: #172033;
-  --text-muted: #69758a;
+  --text-muted: #59657a;
   --accent: #5b5ce2;
   --accent-strong: #4748c8;
+  --accent-text: #ffffff;
   --accent-soft: #eeefff;
   --accent-border: #c9caff;
   --danger: #c2415d;
   --danger-soft: #fff0f3;
   --danger-border: #fecdd7;
-  --record: #0f8b78;
-  --record-strong: #0a725f;
+  --record: #0b7667;
+  --record-strong: #075f52;
+  --record-text: #ffffff;
   --ok: #047857;
   --shadow: 0 16px 40px rgba(30, 42, 68, 0.09);
   --shadow-soft: 0 4px 16px rgba(30, 42, 68, 0.07);
@@ -43,6 +45,7 @@
   --text-muted: #a3aec1;
   --accent: #898aff;
   --accent-strong: #a5a6ff;
+  --accent-text: #11141c;
   --accent-soft: #292b50;
   --accent-border: #5558a0;
   --danger: #ff7893;
@@ -50,6 +53,7 @@
   --danger-border: #713b4b;
   --record: #27b69f;
   --record-strong: #35ccb3;
+  --record-text: #11141c;
   --ok: #4fd1a7;
   --shadow: 0 18px 50px rgba(0, 0, 0, 0.26);
   --shadow-soft: 0 6px 18px rgba(0, 0, 0, 0.2);
@@ -323,11 +327,11 @@ h2 {
 .primary-button,
 .record-button {
   padding: 0 14px;
-  color: #ffffff;
 }
 
 .primary-button {
   background: var(--accent);
+  color: var(--accent-text);
 }
 
 .primary-button:hover {
@@ -336,6 +340,7 @@ h2 {
 
 .record-button {
   background: var(--record);
+  color: var(--record-text);
 }
 
 .record-button.active {

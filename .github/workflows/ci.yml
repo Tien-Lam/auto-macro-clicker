@@ -58,7 +58,7 @@ jobs:
       - name: TypeScript unit tests
         run: bun run test:unit:ts
 
-      - name: Browser E2E tests
+      - name: Browser E2E and WCAG 2.2 AA gate
         run: bun run test:e2e
 
   rust-msrv:

@@ -1011,6 +1011,7 @@ export default function App() {
             <div className="target-control">
               <Crosshair size={17} />
               <select
+                aria-label="Target window"
                 value={targetValue}
                 onChange={(event) => updateTarget(event.target.value)}
                 disabled={macroEditingLocked}
@@ -1113,6 +1114,8 @@ export default function App() {
                 className="icon-button danger"
                 onClick={deleteSelected}
                 disabled={!selected || macroEditingLocked}
+                aria-label="Delete macro"
+                title="Delete macro"
               >
                 <Trash2 size={16} />
               </button>
@@ -1439,7 +1442,13 @@ function TimelineRow({
       <button className="icon-button" onClick={onEdit} disabled={readonly} title="Edit step" aria-label={`Edit step ${index + 1}`}>
         <Edit3 size={15} />
       </button>
-      <button className="icon-button danger" onClick={onDelete} disabled={readonly}>
+      <button
+        className="icon-button danger"
+        onClick={onDelete}
+        disabled={readonly}
+        aria-label={`Delete step ${index + 1}`}
+        title={`Delete step ${index + 1}`}
+      >
         <Trash2 size={16} />
       </button>
     </div>

@@ -83,6 +83,7 @@ bun run test:e2e
 Current scope:
 
 - Playwright tests under `tests/e2e/`.
+- The WCAG 2.2 Level AA gate described in [Accessibility](ACCESSIBILITY.md). It runs automatically with the full E2E suite; use `bun run test:a11y` for a focused local pass.
 - Browser mock IPC flows for initial load, macro creation, timeline wait-step editing, target selection, validated gamepad/hotkey binding, and strict import normalization.
 - Regression coverage for pinned recording destinations and disabled mutation controls, backend/mock command rejection while recording, capture-session-scoped preview events, persisted-hotkey recovery, canonical any-controller gamepad bindings, complete-draft trigger saves, startup hotkey-health snapshots, stale playback command responses, stale startup snapshots, old-run timer events, generation-token rejection of pre-stop native commands and trigger events, emergency-stop races against recording finalization, and retryable captured recordings after persistence failure.
 
