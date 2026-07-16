@@ -162,10 +162,10 @@ test("edits a new macro timeline", async ({ page }) => {
 
   const row = page.locator(".timeline-row").last();
   await expect(row.getByText("Wait")).toBeVisible();
-  await expect(row.getByRole("spinbutton").nth(1)).toHaveValue("500");
+  await expect(row.getByRole("spinbutton")).toHaveValue("500");
 
-  await row.getByRole("spinbutton").nth(1).fill("750");
-  await expect(row.getByRole("spinbutton").nth(1)).toHaveValue("750");
+  await row.getByRole("spinbutton").fill("750");
+  await expect(row.getByRole("spinbutton")).toHaveValue("750");
 });
 
 test("reports normal mock playback state changes", async ({ page }) => {
@@ -235,7 +235,8 @@ test("edits and inserts steps with persisted field validation", async ({ page })
   await openAddStep(page, "before step 1");
   await expect(page.getByRole("dialog", { name: "Add step" })).toBeVisible();
   await page.getByLabel("Step type").selectOption("wait");
-  await page.getByLabel("Duration (ms)").fill("700");
+  await expect(page.getByLabel("Wait before step (ms)")).toHaveCount(0);
+  await page.getByLabel("Wait duration (ms)").fill("700");
   await page.getByRole("button", { name: "Save step" }).click();
   await expect(page.locator(".timeline-row")).toHaveCount(6);
   await expect(page.locator(".timeline-row").first()).toContainText("Wait");

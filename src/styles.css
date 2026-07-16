@@ -681,6 +681,13 @@ h2 {
   padding: 3px;
 }
 
+.playback-help {
+  margin: -2px 0 10px;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
 .segmented button {
   min-height: 28px;
   border-radius: 5px;
@@ -753,7 +760,8 @@ h2 {
 button:focus-visible,
 input:focus-visible,
 select:focus-visible,
-textarea:focus-visible {
+textarea:focus-visible,
+.inspector:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }

@@ -168,8 +168,8 @@ export function stepMatchesFilter(step: InputStep, query: string): boolean {
 }
 
 export function validateInputStep(step: InputStep): string | null {
-  if (!Number.isSafeInteger(step.delayMs) || step.delayMs < 0) {
-    return "Delay must be a non-negative whole number.";
+  if (step.type !== "wait" && (!Number.isSafeInteger(step.delayMs) || step.delayMs < 0)) {
+    return "Wait before step must be a non-negative whole number.";
   }
   if ((step.type === "keyDown" || step.type === "keyUp") && !step.label.trim()) {
     return "Key label is required.";
@@ -234,7 +234,7 @@ export function defaultPlayback(): PlaybackConfig {
     repeatCount: 1,
     durationMs: null,
     initialDelayMs: 0,
-    repeatDelayMs: 250,
+    repeatDelayMs: 0,
     timingMode: "recorded",
     fixedStepDelayMs: 40,
   };
@@ -344,9 +344,14 @@ function normalizePlayback(value: unknown): PlaybackConfig {
     );
   }
   const timingMode = value.timingMode === "fixed" ? "fixed" : "recorded";
+  const durationMs = nullableBoundedInteger(
+    value.durationMs,
+    defaults.durationMs,
+    U64_JSON_MAX,
+  );
   return {
-    repeatCount: nullableBoundedInteger(value.repeatCount, defaults.repeatCount, U32_MAX),
-    durationMs: nullableBoundedInteger(value.durationMs, defaults.durationMs, U64_JSON_MAX),
+    repeatCount: boundedInteger(value.repeatCount, defaults.repeatCount ?? 1, 1, U32_MAX),
+    durationMs: durationMs && durationMs > 0 ? durationMs : null,
     initialDelayMs: boundedInteger(value.initialDelayMs, defaults.initialDelayMs, 0, U64_JSON_MAX),
     repeatDelayMs: boundedInteger(value.repeatDelayMs, defaults.repeatDelayMs, 0, U64_JSON_MAX),
     timingMode,
@@ -424,6 +429,9 @@ function normalizeStep(value: unknown, index: number): InputStep {
     case "wait":
       return {
         ...base,
+        // Wait steps use durationMs as their only timing value. Keep the
+        // legacy field at zero so schema-version 1 remains compatible.
+        delayMs: 0,
         type: "wait",
         durationMs: boundedInteger(value.durationMs, 500, 0, U64_JSON_MAX),
       };

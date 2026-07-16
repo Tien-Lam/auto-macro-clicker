@@ -63,6 +63,7 @@ impl MacroStore {
 
     pub fn save(&self, mut macro_profile: MacroProfile) -> Result<MacroProfile> {
         validate_schema_versions(std::slice::from_ref(&macro_profile))?;
+        macro_profile.normalize_timing();
 
         let mut macros = self.macros.write();
         let mut next_macros = macros.clone();
@@ -113,8 +114,11 @@ fn parse_macro_file(raw: &str) -> Result<(Vec<MacroProfile>, Vec<Value>)> {
 
     for value in values {
         match classify_stored_schema(&value) {
-            StoredSchema::Load => match serde_json::from_value(value.clone()) {
-                Ok(profile) => macros.push(profile),
+            StoredSchema::Load => match serde_json::from_value::<MacroProfile>(value.clone()) {
+                Ok(mut profile) => {
+                    profile.normalize_timing();
+                    macros.push(profile);
+                }
                 Err(_) => unsupported.push(value),
             },
             StoredSchema::PreserveUnsupported => unsupported.push(value),
@@ -192,6 +196,8 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use crate::model::{new_step_id, InputStep};
+
     use super::*;
 
     #[test]
@@ -207,6 +213,39 @@ mod tests {
         assert_eq!(store.get(&saved.id).unwrap().name, "Smoke");
         assert!(store.delete(&saved.id).unwrap());
         assert!(store.list().is_empty());
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn save_normalizes_legacy_ambiguous_timing() {
+        let path = std::env::temp_dir().join(format!(
+            "auto_macro_clicker_test_{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let store = MacroStore::open(&path).unwrap();
+        let mut macro_profile = MacroProfile::empty("Timing");
+        macro_profile.playback.repeat_count = None;
+        macro_profile.playback.duration_ms = Some(0);
+        macro_profile.steps.push(InputStep::Wait {
+            id: new_step_id(),
+            enabled: true,
+            delay_ms: 900,
+            duration_ms: 250,
+        });
+
+        let saved = store.save(macro_profile).unwrap();
+
+        assert_eq!(saved.playback.repeat_count, Some(1));
+        assert_eq!(saved.playback.duration_ms, None);
+        assert!(matches!(
+            saved.steps.as_slice(),
+            [InputStep::Wait {
+                delay_ms: 0,
+                duration_ms: 250,
+                ..
+            }]
+        ));
 
         let _ = fs::remove_file(path);
     }

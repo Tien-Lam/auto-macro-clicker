@@ -41,6 +41,17 @@ impl MacroProfile {
     pub fn has_supported_schema_version(&self) -> bool {
         self.schema_version == CURRENT_MACRO_SCHEMA_VERSION
     }
+
+    pub fn normalize_timing(&mut self) {
+        self.playback.repeat_count = Some(self.playback.repeat_count.unwrap_or(1).max(1));
+        self.playback.duration_ms = self
+            .playback
+            .duration_ms
+            .filter(|duration_ms| *duration_ms > 0);
+        for step in &mut self.steps {
+            step.normalize_timing();
+        }
+    }
 }
 
 fn default_schema_version() -> u32 {
@@ -99,7 +110,7 @@ impl Default for PlaybackConfig {
             repeat_count: Some(1),
             duration_ms: None,
             initial_delay_ms: 0,
-            repeat_delay_ms: 250,
+            repeat_delay_ms: 0,
             timing_mode: TimingMode::Recorded,
             fixed_step_delay_ms: 40,
         }
@@ -202,6 +213,12 @@ pub enum RecordingEdit {
 }
 
 impl InputStep {
+    fn normalize_timing(&mut self) {
+        if let Self::Wait { delay_ms, .. } = self {
+            *delay_ms = 0;
+        }
+    }
+
     pub fn delay_ms(&self) -> u64 {
         match self {
             Self::KeyDown { delay_ms, .. }
