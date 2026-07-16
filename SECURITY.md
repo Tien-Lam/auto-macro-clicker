@@ -2,9 +2,9 @@
 
 ## Supported Target
 
-V1 is Windows-first. Security triage and release validation must prioritize the Windows desktop build and its active runtime dependency graph.
+Auto Macro Clicker is Windows-first. Security triage and release validation must prioritize the Windows desktop build and its active runtime dependency graph.
 
-macOS and Linux dependencies may appear in the lockfile through Tauri's cross-platform stack even when they are not compiled into the Windows target. Do not treat those alerts as automatically exploitable in V1; verify the target graph first.
+macOS and Linux dependencies may appear in the lockfile through Tauri's cross-platform stack even when they are not compiled into the Windows target. Do not treat those alerts as automatically exploitable in the supported Windows build; verify the target graph first.
 
 ## Dependency Alert Triage
 
@@ -19,7 +19,7 @@ For every dependency alert:
 
 ### `glib` via Tauri Linux GTK stack
 
-`glib` is present in `src-tauri/Cargo.lock` through Tauri's Linux GTK/WebKit dependency graph. It is not part of the Windows target graph for V1.
+`glib` is present in `src-tauri/Cargo.lock` through Tauri's Linux GTK/WebKit dependency graph. It is not part of the supported Windows target graph.
 
 Evidence:
 
@@ -30,4 +30,4 @@ cargo tree --manifest-path src-tauri/Cargo.toml --target all -i glib
 
 The explicit Windows target prints no dependency path. For all targets, Cargo resolves `glib` through `gtk v0.18.2`, which is pulled by Tauri's Linux windowing stack. Attempting to force `glib 0.20.0` fails because that stack requires `glib ^0.18`.
 
-Triage decision: dismiss Windows V1 Dependabot alerts for this package as `not_used`, with a note that the vulnerable package is not in the Windows execution path. Linux support must re-triage or update the Tauri/GTK stack before release.
+Triage decision: dismiss Windows Dependabot alerts for this package as `not_used`, with a note that the vulnerable package is not in the Windows execution path. Linux support must re-triage or update the Tauri/GTK stack before release.

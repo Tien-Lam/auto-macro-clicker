@@ -1,6 +1,6 @@
 # Windows Distribution
 
-Auto Macro Clicker V1 is distributed as a Windows-first Tauri desktop app.
+Auto Macro Clicker is distributed as a Windows-first Tauri desktop app.
 
 ## Build Outputs
 
@@ -21,9 +21,9 @@ bun run build
 Expected unsigned local outputs:
 
 - `src-tauri/target/release/auto-macro-clicker.exe`
-- `src-tauri/target/release/bundle/nsis/Auto Macro Clicker_0.1.0_x64-setup.exe`
+- `src-tauri/target/release/bundle/nsis/Auto Macro Clicker_<version>_x64-setup.exe`
 
-The installer is configured as a current-user install so users do not need Administrator access just to install the app. Native input automation still cannot bypass Windows integrity/UIPI restrictions; elevated target apps may require running Auto Macro Clicker elevated and are not guaranteed in V1.
+The installer is configured as a current-user install so users do not need Administrator access just to install the app. Native input automation still cannot bypass Windows integrity/UIPI restrictions; elevated target apps may require running Auto Macro Clicker elevated and are not guaranteed.
 
 The installer uses Tauri's WebView2 `downloadBootstrapper` mode. On a clean Windows machine without WebView2 already installed, installation requires network access so the bootstrapper can download the runtime.
 
@@ -48,7 +48,7 @@ The bundle config references:
 
 Do not commit private keys, PFX files, certificate passwords, or timestamp service credentials.
 
-Windows distribution uses Authenticode signing rather than Apple-style notarization. For V1, treat a signed executable plus a signed installer, verified with `signtool`, as the Windows release trust gate. Microsoft SmartScreen reputation is separate from signing and can still warn on new publishers until reputation is established.
+Windows distribution uses Authenticode signing rather than Apple-style notarization. Treat a signed executable plus a signed installer, verified with `signtool`, as the Windows release trust gate. Microsoft SmartScreen reputation is separate from signing and can still warn on new publishers until reputation is established.
 
 For a release build, use an Authenticode code-signing certificate from a trusted CA. Configure signing either by local environment/CI secrets and Tauri's Windows signing fields, or by a custom signing command.
 

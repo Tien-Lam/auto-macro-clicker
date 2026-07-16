@@ -7,7 +7,7 @@ Refuses profiles with existing product state, verifies install/launch/persistenc
 and writes machine-readable evidence. Run only in a disposable Windows user profile or VM.
 
 .EXAMPLE
-bun run test:installer:windows -- -InstallerPath "src-tauri/target/release/bundle/nsis/Auto Macro Clicker_0.1.0_x64-setup.exe" -BuildCommit (git rev-parse HEAD) -ExpectedInstallerSha256 <SHA256> -DisposableProfile
+bun run test:installer:windows -- -InstallerPath "src-tauri/target/release/bundle/nsis/Auto Macro Clicker_<version>_x64-setup.exe" -BuildCommit (git rev-parse HEAD) -ExpectedInstallerSha256 <SHA256> -DisposableProfile
 #>
 [CmdletBinding()]
 param(
