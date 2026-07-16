@@ -64,12 +64,6 @@ import type {
   TriggerSpec,
 } from "./types";
 
-const numberOrNull = (value: string): number | null => {
-  if (value.trim() === "") return null;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
-};
-
 const clampMs = (value: string): number => {
   const parsed = Number(value);
   return Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed) : 0;
@@ -114,6 +108,17 @@ const mergeRecordingSteps = (...groups: InputStep[][]): InputStep[] => {
     for (const step of group) byId.set(step.id, step);
   }
   return [...byId.values()];
+};
+
+const clampRunCount = (value: string): number => {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? Math.max(1, Math.round(parsed)) : 1;
+};
+
+const optionalPositiveMs = (value: string): number | null => {
+  if (value.trim() === "") return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed) : null;
 };
 
 const recordingEditLabel = (edit: RecordingEdit): string => {
@@ -1412,24 +1417,28 @@ function TimelineRow({
         <strong>{stepTitle(step)}</strong>
         <span>{stepDetail(step)}</span>
       </div>
-      <label className="compact-field delay-field">
-        <span>Delay</span>
-        <input
-          type="number"
-          min="0"
-          value={step.delayMs}
-          disabled={readonly}
-          onChange={(event) => onChange({ delayMs: clampMs(event.target.value) })}
-        />
-      </label>
-      {"durationMs" in step && (
+      {step.type !== "wait" && (
+        <label className="compact-field delay-field">
+          <span>Before (ms)</span>
+          <input
+            type="number"
+            min="0"
+            value={step.delayMs}
+            disabled={readonly}
+            aria-label={`Wait before step ${index + 1} (ms)`}
+            onChange={(event) => onChange({ delayMs: clampMs(event.target.value) })}
+          />
+        </label>
+      )}
+      {step.type === "wait" && (
         <label className="compact-field duration-field">
-          <span>Hold</span>
+          <span>Duration (ms)</span>
           <input
             type="number"
             min="0"
             value={step.durationMs}
             disabled={readonly}
+            aria-label={`Wait duration for step ${index + 1} (ms)`}
             onChange={(event) => onChange({ durationMs: clampMs(event.target.value) } as Partial<InputStep>)}
           />
         </label>
@@ -1533,10 +1542,12 @@ function StepEditor({
             </select>
           </label>
         )}
-        <label className="field">
-          <span>Delay (ms)</span>
-          <input type="number" min="0" value={step.delayMs} disabled={pending} onChange={(event) => patch({ delayMs: clampMs(event.target.value) })} />
-        </label>
+        {step.type !== "wait" && (
+          <label className="field">
+            <span>Wait before step (ms)</span>
+            <input type="number" min="0" value={step.delayMs} disabled={pending} onChange={(event) => patch({ delayMs: clampMs(event.target.value) })} />
+          </label>
+        )}
         <label className="toggle-field editor-toggle">
           <input type="checkbox" checked={step.enabled} disabled={pending} onChange={(event) => patch({ enabled: event.target.checked })} />
           <span>Enabled</span>
@@ -1598,7 +1609,7 @@ function StepEditor({
 
         {step.type === "wait" && (
           <label className="field">
-            <span>Duration (ms)</span>
+            <span>Wait duration (ms)</span>
             <input type="number" min="0" value={step.durationMs} disabled={pending} onChange={(event) => patch({ durationMs: clampMs(event.target.value) } as Partial<InputStep>)} />
           </label>
         )}
@@ -1646,7 +1657,7 @@ function Inspector({
 }) {
   if (!macro) {
     return (
-      <aside className="inspector">
+      <aside className="inspector" tabIndex={0}>
         <h2>Inspector</h2>
         <div className="empty-state">Select a macro to edit playback and triggers.</div>
       </aside>
@@ -1660,7 +1671,7 @@ function Inspector({
   );
 
   return (
-    <aside className="inspector">
+    <aside className="inspector" tabIndex={0}>
       <div className="inspector-heading">
         <h2>Inspector</h2>
         <span>{macro.steps.length} steps</span>
@@ -1760,29 +1771,34 @@ function Inspector({
         <ListRestart size={16} />
         Playback
       </div>
+      <p className="playback-help">
+        Each action waits before it runs. A down action stays held until its matching up action.
+        Wait steps have one duration and no separate before-step delay.
+      </p>
       <div className="two-column">
         <label className="field">
-          <span>Repeat</span>
+          <span>Runs</span>
           <input
             type="number"
-            min="0"
-            value={macro.playback.repeatCount ?? ""}
+            min="1"
+            value={macro.playback.repeatCount ?? 1}
             disabled={readonly}
-            onChange={(event) => onPlaybackPatch({ repeatCount: numberOrNull(event.target.value) })}
+            onChange={(event) => onPlaybackPatch({ repeatCount: clampRunCount(event.target.value) })}
           />
         </label>
         <label className="field">
-          <span>Duration</span>
+          <span>Stop after (ms)</span>
           <input
             type="number"
-            min="0"
+            min="1"
+            placeholder="No limit"
             value={macro.playback.durationMs ?? ""}
             disabled={readonly}
-            onChange={(event) => onPlaybackPatch({ durationMs: numberOrNull(event.target.value) })}
+            onChange={(event) => onPlaybackPatch({ durationMs: optionalPositiveMs(event.target.value) })}
           />
         </label>
         <label className="field">
-          <span>Initial delay</span>
+          <span>Start delay (ms)</span>
           <input
             type="number"
             min="0"
@@ -1792,7 +1808,7 @@ function Inspector({
           />
         </label>
         <label className="field">
-          <span>Repeat delay</span>
+          <span>Between runs (ms)</span>
           <input
             type="number"
             min="0"
@@ -1802,9 +1818,13 @@ function Inspector({
           />
         </label>
       </div>
+      <p className="playback-help">
+        Stop after is optional active playback time. It starts after the start delay, includes
+        action waits, Wait steps, and between-run waits, and does not count paused time.
+      </p>
 
       <label className="field">
-        <span>Timing</span>
+        <span>Action timing</span>
         <select
           value={macro.playback.timingMode}
           disabled={readonly}
@@ -1812,14 +1832,14 @@ function Inspector({
             onPlaybackPatch({ timingMode: event.target.value as PlaybackConfig["timingMode"] })
           }
         >
-          <option value="recorded">Recorded timing</option>
-          <option value="fixed">Fixed per step</option>
+          <option value="recorded">Use recorded waits</option>
+          <option value="fixed">Use one wait for every action</option>
         </select>
       </label>
 
       {macro.playback.timingMode === "fixed" && (
         <label className="field">
-          <span>Fixed delay</span>
+          <span>Wait before each action (ms)</span>
           <input
             type="number"
             min="0"

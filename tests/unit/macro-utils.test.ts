@@ -113,10 +113,27 @@ describe("macro utilities", () => {
     expect(macro.target).toEqual({ kind: "global" });
     expect(macro.trigger).toEqual({ kind: "manual" });
     expect(macro.playback.repeatCount).toBe(3);
-    expect(macro.playback.repeatDelayMs).toBe(250);
+    expect(macro.playback.repeatDelayMs).toBe(0);
     expect(macro.steps[0]).toMatchObject({
       type: "wait",
       enabled: true,
+      delayMs: 0,
+      durationMs: 250,
+    });
+  });
+
+  it("normalizes playback timing to explicit runs and one Wait duration", () => {
+    const macro = parseImportedMacroJson(
+      JSON.stringify({
+        playback: { repeatCount: null, durationMs: 0 },
+        steps: [{ type: "wait", delayMs: 900, durationMs: 250 }],
+      }),
+    );
+
+    expect(macro.playback.repeatCount).toBe(1);
+    expect(macro.playback.durationMs).toBeNull();
+    expect(macro.steps[0]).toMatchObject({
+      type: "wait",
       delayMs: 0,
       durationMs: 250,
     });

@@ -371,7 +371,11 @@ fn run_profile_inner(
         return Ok(());
     }
 
-    let duration_limit = profile.playback.duration_ms.map(Duration::from_millis);
+    let duration_limit = profile
+        .playback
+        .duration_ms
+        .filter(|duration_ms| *duration_ms > 0)
+        .map(Duration::from_millis);
     let mut clock = ActiveClock::new(paused.load(Ordering::SeqCst));
     let max_repeats = repeat_limit(&profile.playback);
     let enabled_steps: Vec<_> = profile
@@ -816,7 +820,7 @@ fn duration_expired(
 
 pub(crate) fn planned_step_delay(config: &PlaybackConfig, step: &InputStep) -> u64 {
     if matches!(step, InputStep::Wait { .. }) {
-        return step.delay_ms();
+        return 0;
     }
 
     match config.timing_mode {
@@ -826,13 +830,7 @@ pub(crate) fn planned_step_delay(config: &PlaybackConfig, step: &InputStep) -> u
 }
 
 pub(crate) fn repeat_limit(config: &PlaybackConfig) -> u32 {
-    config.repeat_count.unwrap_or_else(|| {
-        if config.duration_ms.is_some() {
-            u32::MAX
-        } else {
-            1
-        }
-    })
+    config.repeat_count.unwrap_or(1).max(1)
 }
 
 #[cfg(test)]
@@ -844,7 +842,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fixed_timing_replaces_action_delay_but_not_wait_delay() {
+    fn wait_steps_have_one_explicit_duration_in_every_timing_mode() {
         let config = PlaybackConfig {
             timing_mode: TimingMode::Fixed,
             fixed_step_delay_ms: 75,
@@ -867,18 +865,28 @@ mod tests {
         };
 
         assert_eq!(planned_step_delay(&config, &key), 75);
-        assert_eq!(planned_step_delay(&config, &wait), 20);
+        assert_eq!(planned_step_delay(&config, &wait), 0);
+
+        let recorded = PlaybackConfig::default();
+        assert_eq!(planned_step_delay(&recorded, &wait), 0);
     }
 
     #[test]
-    fn duration_without_repeat_count_runs_until_deadline() {
+    fn missing_or_zero_repeat_count_runs_once() {
         let config = PlaybackConfig {
             repeat_count: None,
             duration_ms: Some(1_000),
             ..PlaybackConfig::default()
         };
 
-        assert_eq!(repeat_limit(&config), u32::MAX);
+        assert_eq!(repeat_limit(&config), 1);
+        assert_eq!(
+            repeat_limit(&PlaybackConfig {
+                repeat_count: Some(0),
+                ..PlaybackConfig::default()
+            }),
+            1
+        );
     }
 
     #[test]
@@ -930,17 +938,6 @@ mod tests {
             &paused,
             Some(Duration::from_millis(30)),
         ));
-    }
-
-    #[test]
-    fn no_duration_or_repeat_defaults_to_once() {
-        let config = PlaybackConfig {
-            repeat_count: None,
-            duration_ms: None,
-            ..PlaybackConfig::default()
-        };
-
-        assert_eq!(repeat_limit(&config), 1);
     }
 
     #[test]
