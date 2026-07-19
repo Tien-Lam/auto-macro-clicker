@@ -212,7 +212,7 @@ struct LifecycleCallbackState {
     termination_requested_at_unix_ms: Option<u128>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct DisplayEvidence {
     id: u32,
@@ -5119,10 +5119,8 @@ fn session_evidence() -> SessionEvidence {
     // CGSession.h exposes no public current lock-state key. Private dictionary
     // entries are not acceptable as a safety signal.
     let screen_locked = None;
-    let fail_closed_active = on_console == Some(true)
-        && login_done == Some(true)
-        && screen_locked == Some(false)
-        && !secure_input_enabled;
+    let fail_closed_active =
+        session_allows_dispatch(on_console, login_done, screen_locked, secure_input_enabled);
 
     SessionEvidence {
         present: true,
@@ -5132,6 +5130,18 @@ fn session_evidence() -> SessionEvidence {
         secure_input_enabled,
         fail_closed_active,
     }
+}
+
+fn session_allows_dispatch(
+    on_console: Option<bool>,
+    login_done: Option<bool>,
+    screen_locked: Option<bool>,
+    secure_input_enabled: bool,
+) -> bool {
+    on_console == Some(true)
+        && login_done == Some(true)
+        && screen_locked == Some(false)
+        && !secure_input_enabled
 }
 
 fn secure_event_input_enabled() -> bool {
@@ -5187,7 +5197,7 @@ fn display_evidence() -> HarnessResult<Vec<DisplayEvidence>> {
 fn display_topology_evidence(
     displays: &[DisplayEvidence],
 ) -> HarnessResult<DisplayTopologyEvidence> {
-    let identity = serde_json::to_string(displays)?;
+    let identity = canonical_display_topology_identity(displays)?;
     let expected_identity = env::var_os(EXPECTED_DISPLAY_TOPOLOGY_ENV)
         .map(|value| {
             value
@@ -5203,6 +5213,15 @@ fn display_topology_evidence(
         expected_identity,
         matches_expected,
     })
+}
+
+fn canonical_display_topology_identity(displays: &[DisplayEvidence]) -> HarnessResult<String> {
+    let mut canonical = displays.to_vec();
+    canonical.sort_unstable_by_key(|display| display.id);
+    if canonical.windows(2).any(|pair| pair[0].id == pair[1].id) {
+        return Err("active display topology contains a duplicate display ID".into());
+    }
+    Ok(serde_json::to_string(&canonical)?)
 }
 
 fn display_topology_matches(display_count: usize, expected: &str, observed: &str) -> bool {
@@ -5453,6 +5472,23 @@ fn path_str(path: &Path) -> HarnessResult<&str> {
 mod tests {
     use super::*;
 
+    fn display_fixture(id: u32, main: bool, x: f64, y: f64) -> DisplayEvidence {
+        DisplayEvidence {
+            id,
+            main,
+            bounds: RectEvidence {
+                x,
+                y,
+                width: 1920.0,
+                height: 1080.0,
+            },
+            pixels_wide: 3840,
+            pixels_high: 2160,
+            points_to_pixels_x: Some(2.0),
+            points_to_pixels_y: Some(2.0),
+        }
+    }
+
     #[test]
     fn rectangle_correlation_uses_a_bounded_tolerance() {
         let expected = RectEvidence {
@@ -5596,6 +5632,77 @@ mod tests {
         assert!(!display_topology_matches(0, "[]", "[]"));
         assert!(display_topology_matches(1, "saved", "saved"));
         assert!(!display_topology_matches(1, "saved", "changed"));
+    }
+
+    #[test]
+    fn global_session_gate_requires_every_explicit_safe_fact() {
+        assert!(session_allows_dispatch(
+            Some(true),
+            Some(true),
+            Some(false),
+            false
+        ));
+
+        for refused in [
+            (None, Some(true), Some(false), false),
+            (Some(false), Some(true), Some(false), false),
+            (Some(true), None, Some(false), false),
+            (Some(true), Some(false), Some(false), false),
+            (Some(true), Some(true), None, false),
+            (Some(true), Some(true), Some(true), false),
+            (Some(true), Some(true), Some(false), true),
+        ] {
+            assert!(!session_allows_dispatch(
+                refused.0, refused.1, refused.2, refused.3
+            ));
+        }
+    }
+
+    #[test]
+    fn topology_identity_is_canonical_and_change_sensitive() {
+        let main = display_fixture(10, true, 0.0, 0.0);
+        let secondary = display_fixture(20, false, -1920.0, -200.0);
+        let ordered = vec![main.clone(), secondary.clone()];
+        let reversed = vec![secondary, main];
+        let identity =
+            canonical_display_topology_identity(&ordered).expect("valid topology should serialize");
+
+        assert_eq!(
+            identity,
+            canonical_display_topology_identity(&reversed)
+                .expect("enumeration order should not affect identity")
+        );
+        assert!(identity.find("\"id\":10").unwrap() < identity.find("\"id\":20").unwrap());
+        assert!(identity.contains("\"x\":-1920.0"));
+
+        let mut changed_bounds = ordered.clone();
+        changed_bounds[1].bounds.x = -1280.0;
+        assert_ne!(
+            identity,
+            canonical_display_topology_identity(&changed_bounds).unwrap()
+        );
+
+        let mut changed_scale = ordered.clone();
+        changed_scale[1].pixels_wide = 1920;
+        changed_scale[1].points_to_pixels_x = Some(1.0);
+        assert_ne!(
+            identity,
+            canonical_display_topology_identity(&changed_scale).unwrap()
+        );
+
+        let mut changed_main = ordered.clone();
+        changed_main[0].main = false;
+        changed_main[1].main = true;
+        assert_ne!(
+            identity,
+            canonical_display_topology_identity(&changed_main).unwrap()
+        );
+
+        assert!(canonical_display_topology_identity(&[
+            display_fixture(10, true, 0.0, 0.0),
+            display_fixture(10, false, 1920.0, 0.0),
+        ])
+        .is_err());
     }
 
     #[test]
