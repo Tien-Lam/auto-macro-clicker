@@ -1,0 +1,1046 @@
+# macOS Compatibility Plan
+
+Status: proposed implementation plan, researched 2026-07-17.
+
+This document plans a safety-preserving macOS port of Auto Macro Clicker. It is
+not a claim that macOS is supported today. Windows remains the only supported
+native-input platform until every release gate in this plan passes.
+
+## Executive Decision
+
+Build macOS support as a new native backend behind the existing Rust lifecycle,
+playback scheduler, storage, and Tauri IPC boundaries. Do not translate Win32
+identifiers or key codes in place.
+
+The first supported distribution should be a Developer ID signed, hardened,
+notarized, and stapled direct-download `.dmg`. A Mac App Store build is out of
+scope for the first release. The App Store requires App Sandbox, while Apple
+documents restrictions on accessibility APIs and cross-application behavior in
+sandboxed apps. App Store feasibility must be proven with a separately signed
+prototype and App Review guidance before it enters the product roadmap.
+
+The port has three blocking technical gates before feature work can be called
+complete:
+
+1. Introduce a platform-explicit schema that preserves Windows version 1 data
+   without guessing at macOS equivalents.
+2. Prove exact-window focus and identity revalidation immediately before every
+   input dispatch. A frontmost application is not enough for a multi-window app.
+3. Prove emergency stop, cancellation, shutdown, and permission-revocation paths
+   release every synthetic held key and mouse button before completion.
+
+## Scope
+
+The macOS release is intended to reach parity for:
+
+- keyboard and mouse recording;
+- keyboard, pointer, button, and vertical scroll playback;
+- Global and selected-window target modes;
+- manual, global-hotkey, and supported gamepad triggers;
+- the reserved `Ctrl+Alt+Esc` emergency stop, displayed to Mac users as
+  `Control+Option+Escape` without changing its canonical stored identity;
+- local JSON persistence and safe import/export;
+- repeat, duration, pause, stop, recording edit, and single-instance behavior;
+- light, dark, and OLED themes in the existing three-pane workbench;
+- signed and notarized Apple Silicon and Intel delivery, subject to the hardware
+  validation gate below.
+
+The first release does not promise:
+
+- background or per-process input injection;
+- playback into login, lock, authorization, password, or other protected system
+  surfaces;
+- automatic conversion of Windows-native keyboard steps or window targets;
+- gestures, pressure, force click, pinch, rotate, momentum fidelity, or horizontal
+  trackpad scrolling;
+- App Store distribution;
+- automation of apps that decline activation or cannot expose a verifiable exact
+  target window;
+- compatibility with remote, headless, or non-GUI login sessions.
+
+## Phase 0 Support Envelope Decisions
+
+These decisions constrain the feasibility work and the first beta. They do not
+constitute a macOS support claim; the Phase 0 hardware gates and later release
+gates still have to pass.
+
+- The minimum target is macOS 14.0. Native validation must cover the latest
+  macOS 14 update and the current macOS major release. The first signed evidence
+  run was collected on Apple Silicon with macOS 26.5.2; minimum-version hardware
+  evidence remains outstanding.
+- The first beta is Apple Silicon only. An `x86_64-apple-darwin` build is useful
+  compile evidence but cannot expand the support claim. The isolated Phase 0
+  harness now passes a locked Rust 1.88 `cargo check --all-targets` for both
+  `aarch64-apple-darwin` and `x86_64-apple-darwin` with a macOS 14 deployment
+  target. Universal/Intel delivery remains deferred until the complete native
+  acceptance matrix passes on real Intel hardware.
+- The production Rust binding baseline is the `objc2` project: `objc2` 0.6.4
+  with `objc2-app-kit`, `objc2-application-services`,
+  `objc2-core-foundation`, and `objc2-core-graphics` 0.3.2. These releases
+  declare Rust 1.71 compatibility and therefore fit the repository's Rust 1.88
+  MSRV. Enable only the framework features the backend uses and keep the
+  dependencies macOS-target-specific.
+- The production backend remains Rust-only inside the signed Tauri process. The
+  Phase 0 multi-window target is a separate disposable test application, not a
+  shipping helper. A Swift or other helper executable requires proof that the
+  Rust bindings cannot meet a named acceptance criterion plus a separate review
+  of signing, TCC identity, cancellation, and shutdown costs.
+- Initial distribution remains a Developer ID signed, hardened, notarized, and
+  stapled direct-download DMG. Mac App Store work is deferred as a separate
+  sandboxed feasibility track; the direct-download configuration must not enable
+  App Sandbox, and no App Store support is claimed.
+
+The supported input categories and selected-window versus Global-only scope are
+not decided by this envelope. They remain fail-closed outcomes of the signed
+destination, permission, emergency-stop, and held-release measurements below.
+
+### Phase 0 signed-spike result
+
+The current Apple Silicon spike is a **no-go for a macOS parity implementation**
+until the remaining hardware and transition gates are demonstrated. This is a
+safety result, not a failure of the selected-window approach:
+
+An attribution audit found that the initial wrapper invoked the executable inside
+the signed bundle directly. macOS granted those processes the terminal/Codex
+parent's TCC capabilities; the harness bundle itself had no corresponding TCC
+record. Those runs remain useful mechanics and refusal observations, but they do
+not satisfy app-identity permission or release acceptance. The wrapper now launches
+every harness process through LaunchServices, resolves the exact application PID,
+and has a fail-closed emergency F13-up fallback for interrupted live runs. The
+status below treats only the rerun LaunchServices evidence as app-identity
+acceptance and keeps the remaining manual and hardware cases open.
+
+- App-owned foreground keyboard and pointer delivery now passes against the
+  disposable exact-window target. Each path proved CG/AX correlation, focused-
+  window identity, final permission/session/destination revalidation, executable
+  hash and launch instance, the emergency input epoch and final queued drain,
+  signal handlers installed before down, marked target down/up receipts, and
+  combined-session observed-up. Listen-only physical record/replay remains open:
+  the current rerun received no physical key pair and failed safely with
+  `posting: null`, orderly target cleanup, and A/F13 observed up.
+- App-owned selected-window vertical line-scroll delivery passes on the current
+  Apple Silicon/macOS 26.5.2 host. The signed harness passed post-move cursor readback
+  and repeated exact-window, point-owner, permission, topology, session, and
+  emergency checks, delivered exactly one marked discrete `-3` line event at the
+  selected window and action point with zero scroll/momentum phases, then restored
+  the cursor with readback. Its first semantic runs were correctly refused because
+  an active Mouse Glide interceptor replaced that event with multiple accelerated,
+  reversed, continuous precise events. The wrapper now monitors for that known
+  interceptor throughout the probe. Physical scroll record/replay and minimum
+  macOS 14 evidence remain required before vertical scroll enters the supported
+  category set; transformed events must not be normalized into apparent parity.
+- App-owned ambiguous correlation, stale launch identity, changed executable hash,
+  target death before down, protected secure input, a same-process wrong-window
+  focus change, and a topmost foreign-process pointer overlay were refused before
+  down dispatch. Target death immediately after marked F13-down did not prevent
+  the harness from posting and observing F13-up. The emergency-under-load,
+  recording cancellation, and lifecycle-emergency observations from the earlier
+  parent-attributed run remain provisional until their LaunchServices reruns.
+- The LaunchServices signed-update probe now proves app-owned TCC retention on
+  the current host: distinct baseline and update executable hashes shared an
+  unchanged designated requirement, and both signed app runs reported Input
+  Monitoring, Post Event, and Accessibility available without prompting. This
+  closes the development-signature update gate; Developer ID distribution and
+  clean-user update acceptance remain later release gates.
+- App-owned signal-aware termination probes observed marked F13-down followed by each
+  registered catchable signal (`SIGTERM`, `SIGINT`, and `SIGHUP`), unconditional
+  F13-up, and combined-session observed-up before process exit, without permission
+  or emergency contamination. A lifecycle-held F13 probe also proved bounded
+  timeout cleanup, but no real workspace lifecycle notification was observed in
+  that run. Permission revocation at the final dispatch boundary and real
+  notification-triggered held cleanup remain open pending manual transition
+  probes.
+- The tested host exposed one display on the current macOS major. Mixed-scale,
+  negative-origin, reordered-display, and minimum macOS 14 hardware evidence is
+  unavailable, so coordinate and minimum-version gates remain open.
+- A locked-desktop run exposed `loginwindow` as frontmost and zero active Core
+  Graphics displays. The wrapper now rejects an empty saved topology before
+  launching a posting command; the end-to-end refusal produced no marked target
+  input and left F13 and the left button observed up. Empty topology is also a
+  unit-tested hard refusal even when the saved and current identities are both
+  `[]`.
+- App-owned non-posting Global classification recognizes the signed normal fixture and
+  refuses Secure Input/`AXSecureTextField`, identical-bounds ambiguity, and a
+  topmost foreign-process pointer overlay. The final Global gate nevertheless
+  refuses even the normal fixture:
+  the tested public session dictionary does not prove that the screen is unlocked.
+  Pointer movement, buttons, and vertical scroll currently share one point-owner
+  classification rather than category-specific routing evidence. Authorization
+  UI, Fast User Switching, live permission loss, and real dispatch-boundary
+  destination changes remain unproven, so Global playback is a Phase 0 no-go and
+  macOS support remains disabled.
+
+## Current Architecture Audit
+
+The renderer, storage layer, scheduler, and lifecycle state machine are reusable,
+but the current native and persisted contracts are Windows-shaped.
+
+| Area | Current state | macOS implication |
+| --- | --- | --- |
+| Platform backend | `platform.rs` routes Windows to `windows_impl.rs`; every non-Windows native method is a stub. | Add a real `macos_impl.rs`; retain fallback only for platforms other than Windows and macOS. |
+| Emergency stop | The non-Windows hotkey runtime reports the stop shortcut unavailable, so recording and playback fail their safety preflight. | Add a macOS hotkey runtime that registers emergency stop first and preserves the existing epoch/revision rules. |
+| Window target | `TargetSpec::Window` stores HWND, PID, executable path/name, and Windows process start identity. | Define a macOS target variant. Never place a `CGWindowID` in `hwnd` or treat PID alone as durable identity. |
+| Keyboard step | Version 1 stores Windows `vk`, `scanCode`, and `extended`. | Define a platform-tagged keyboard payload. Never cast a Windows numeric code to `CGKeyCode`. |
+| Pointer step | Coordinates are Windows virtual-desktop integers; replay maps them to `SendInput` absolute coordinates. | Specify Quartz desktop coordinate semantics and fail closed after display topology changes. |
+| Scroll step | A single Windows-style integer delta is stored. | Define the supported macOS unit/axis behavior and reject unsupported precision rather than silently altering it. |
+| Trigger parsing | Renderer aliases Command/Meta/Win together; production hotkeys use Win32 registration. | Give Command and Control distinct canonical meanings on macOS while retaining strict emergency-stop matching. |
+| Packaging | Tauri bundle target is NSIS and the icon set has no `.icns`. | Split platform configuration and add app/DMG, icon, signing, hardened runtime, and notarization settings. |
+| CI | Every blocking build job runs on Windows. | Add a blocking macOS build/test job and separate platform-neutral checks from PowerShell-only lint. |
+| Native validation | The interactive harness creates real Win32 windows and uses Win32 hooks. | Add a signed macOS target helper and an opt-in GUI-session harness with equivalent safety assertions. |
+
+Relevant implementation surfaces include `src-tauri/src/model.rs`,
+`src-tauri/src/platform.rs`, `src-tauri/src/windows_impl.rs`,
+`src-tauri/src/playback.rs`, `src-tauri/src/triggers.rs`, `src/types.ts`,
+`src/macro-utils.ts`, `src/App.tsx`, and `src/ipc.mock.ts`.
+
+## Confirmed Platform Constraints
+
+These constraints come from current Apple and Tauri primary documentation and
+must be rechecked when implementation starts:
+
+- Quartz event taps observe low-level input, and `CGEvent` can create and post
+  keyboard, mouse, and scroll events. A non-root session event tap is the intended
+  boundary; do not use the HID tap, which Apple documents as root-only for event
+  tap creation. See [CGEvent](https://developer.apple.com/documentation/coregraphics/cgevent),
+  [CGEventTapCreate](https://developer.apple.com/documentation/coregraphics/cgevent/tapcreate%28tap%3Aplace%3Aoptions%3Aeventsofinterest%3Acallback%3Auserinfo%3A%29),
+  and [kCGSessionEventTap](https://developer.apple.com/documentation/coregraphics/cgeventtaplocation/cgsessioneventtap).
+- Monitoring input belonging to other apps requires user approval. macOS exposes
+  preflight/request APIs for listen and post access, and users control background
+  keyboard, mouse, and trackpad monitoring in Privacy & Security. See
+  [Core Graphics functions](https://developer.apple.com/documentation/coregraphics/core-graphics-functions),
+  [Input Monitoring settings](https://support.apple.com/guide/mac-help/mchl4cedafb6/mac),
+  and Apple's [macOS security session](https://developer.apple.com/videos/play/wwdc2019/701/).
+- Accessibility trust is queryable with `AXIsProcessTrustedWithOptions`; the
+  system prompt is asynchronous. The app must not interpret a prompt request as
+  permission being granted. See
+  [AXIsProcessTrustedWithOptions](https://developer.apple.com/documentation/applicationservices/1459186-axisprocesstrustedwithoptions).
+- App activation is a request, not a guarantee. The system may refuse it, and
+  `kAXRaiseAction` only raises a window as far as the containing application's
+  circumstances allow. See
+  [cooperative activation](https://developer.apple.com/documentation/appkit/passing-control-from-one-app-to-another-with-cooperative-activation)
+  and [kAXRaiseAction](https://developer.apple.com/documentation/applicationservices/kaxraiseaction).
+- `CGWindowListCopyWindowInfo` provides current-session window IDs, bounds, and
+  owner information. These are discovery and live-validation facts, not durable
+  identities; a `CGWindowID` is unique only within the current user session.
+  `NSRunningApplication` supplies bundle ID, executable URL, launch
+  date, and PID, but Apple warns not to use PID alone for process comparison. See
+  [window list information](https://developer.apple.com/documentation/coregraphics/cgwindowlistcopywindowinfo%28_%3A_%3A%29),
+  [window number](https://developer.apple.com/documentation/coregraphics/kcgwindownumber),
+  and [NSRunningApplication](https://developer.apple.com/documentation/appkit/nsrunningapplication).
+- Event taps can be disabled by timeout or user action. A recording must surface
+  that transition and stop coherently rather than continue with an unnoticed gap.
+  See [CGEvent tap enablement](https://developer.apple.com/documentation/coregraphics/cgevent/tapenable%28tap%3Aenable%3A%29).
+- Tauri supports macOS app bundles, DMGs, platform-specific merged configuration,
+  entitlements, minimum-system-version configuration, and universal binaries.
+  See [Tauri configuration](https://v2.tauri.app/reference/config/),
+  [macOS app bundles](https://v2.tauri.app/distribute/macos-application-bundle/),
+  and [DMG distribution](https://v2.tauri.app/distribute/dmg/).
+- Direct distribution requires a Developer ID Application signature, hardened
+  runtime, notarization, and stapling. Keep a stable bundle ID and designated
+  requirement so updates retain TCC identity. See
+  [Tauri macOS signing](https://v2.tauri.app/distribute/sign/macos/),
+  [Apple notarization](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution),
+  [hardened runtime](https://developer.apple.com/documentation/security/hardened-runtime),
+  and [code designated requirements](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements).
+- Mac App Store delivery requires App Sandbox. Apple lists accessibility APIs in
+  assistive apps and some simulated-input behavior among sandbox incompatibilities.
+  This makes App Store delivery a separate feasibility and policy problem, not an
+  alternative packaging checkbox. See
+  [App Sandbox](https://developer.apple.com/documentation/security/app-sandbox)
+  and [sandbox incompatibilities](https://developer.apple.com/documentation/security/protecting-user-data-with-app-sandbox).
+
+Apple does not document a stable public API that maps an arbitrary
+`CGWindowID` directly to an Accessibility `AXUIElement`. Exact selected-window
+targeting therefore remains a feasibility question until the Phase 0 spike proves
+a public correlation strategy. Private Accessibility symbols are not acceptable.
+
+## Architecture
+
+### Shared policy, platform-specific mechanics
+
+Keep the safety state machine in shared Rust. The following behavior must remain
+owned by `lib.rs`, `playback.rs`, storage, and trigger dispatch rather than being
+reimplemented in Cocoa callbacks:
+
+- recording and playback mutual exclusion;
+- emergency generation and pending-stop checks;
+- trigger registration revision and stale-event rejection;
+- capture session IDs and stale-preview rejection;
+- playback cancellation, pause, timing, and duration behavior;
+- dispatch gating around the final cancellation check;
+- synthetic held-input tracking and unconditional cleanup;
+- shutdown ordering and store ownership.
+
+Refactor the current free-function platform surface into explicit backend
+contracts only where that improves testability. The required operations are:
+
+```text
+permission_status / request_permission
+recorder.start / capture_for_finalization / discard / shutdown
+targets.list / focus_and_verify / verify_before_step
+input.dispatch / release_held
+hotkeys.refresh / emergency_status / shutdown
+```
+
+Avoid a broad platform abstraction that hides materially different identity,
+permission, key, or coordinate semantics. Platform-specific payloads should remain
+visible at the model boundary and be rejected by the wrong backend.
+
+### macOS implementation boundary
+
+Add `src-tauri/src/macos_impl.rs`, selected with
+`#[cfg(target_os = "macos")]`. Use target-specific Rust dependencies for AppKit,
+ApplicationServices/Core Graphics, Core Foundation run loops, and required POSIX
+process inspection. Select and pin the binding crates during the feasibility spike
+after verifying their MSRV, framework coverage, maintenance, and generated API
+signatures. Do not introduce a Swift helper unless Rust bindings cannot implement
+an acceptance criterion; an extra executable complicates signing, TCC identity,
+shutdown, and release verification.
+
+Native AppKit work must execute on the main thread when the API requires it.
+Event-tap callbacks must do bounded work: copy the needed fields, update capture
+state, and enqueue renderer preview events. They must never perform storage,
+window enumeration, sleeps, or focus changes.
+
+## Schema Version 2
+
+Schema design is the first implementation phase and a merge blocker for the
+native backend.
+
+### Platform origin
+
+Add an explicit platform origin to every current macro. Version 1 is defined as
+`windows` because its target and key representations are Win32-native. Version 2
+must support at least `windows` and `macos` and must preserve unknown future
+platform values as raw unsupported entries.
+
+Do not rewrite all stored version 1 macros on startup. Load supported Windows v1
+profiles on Windows as today. On macOS, keep Windows v1 profiles visible only
+through a non-editing unsupported/foreign state or keep them outside the editable
+list; in both cases preserve their JSON value without interpreting it as current
+macOS data and exclude them from triggers and playback. An explicit user export
+must retain the original data. Formatting and object-key order need not be
+byte-identical after the containing store is serialized, but values must not be
+normalized, defaulted, dropped, or migrated on macOS.
+
+### Target identity
+
+Replace the generic `window` payload with platform-explicit variants, for example:
+
+```json
+{
+  "kind": "window",
+  "platform": "macos",
+  "windowId": 123,
+  "processId": 456,
+  "bundleId": "com.example.Editor",
+  "executablePath": "/Applications/Editor.app/Contents/MacOS/Editor",
+  "processStartedAt": "2026-07-17T01:02:03.456Z",
+  "userSessionId": "opaque-session-provenance",
+  "title": "Draft"
+}
+```
+
+`title` is display-only. A supported selected target requires all durable process
+fields plus the transient window ID. If bundle ID, canonical executable path, or
+launch/start identity cannot be obtained, list the window as unsupported or omit
+it; never weaken the check to PID/title.
+
+### Keyboard payload
+
+Represent key down/up with an explicitly tagged native key identity:
+
+```json
+{
+  "type": "keyDown",
+  "key": {
+    "platform": "macos",
+    "keyCode": 0,
+    "label": "A"
+  }
+}
+```
+
+Retain the Windows `vk`, `scanCode`, and `extended` fields inside a Windows key
+variant. A label is never dispatch identity. Record physical macOS virtual key
+codes and handle `flagsChanged` by maintaining modifier state so left/right
+modifier down/up pairs are explicit. Define Caps Lock behavior in fixtures. Record
+the active keyboard layout as metadata for diagnostics, but do not silently
+reinterpret a native key code after layout changes.
+
+Cross-platform keyboard conversion is a later, explicit feature. It requires a
+portable key vocabulary, a per-platform mapping table, layout tests, and a UI that
+shows lossy/unsupported steps before conversion. Numeric code reuse is forbidden.
+
+### Pointer and scroll payloads
+
+Version 2 pointer steps must state their coordinate space and recording display
+topology. The macOS backend should store Quartz global desktop points and a
+fingerprint of display IDs, bounds, scale factors, and arrangement. Before pointer
+playback:
+
+- compare current topology with the recorded topology;
+- refuse pointer actions if the mapping is ambiguous or the point is outside all
+  active displays;
+- for targeted actions, verify the exact target window owns the point;
+- set the pointer, read it back, then repeat target and cancellation checks before
+  posting the button or scroll event.
+
+The feasibility spike must confirm Quartz point/pixel and origin behavior across
+Retina and mixed-scale displays before the final JSON shape is frozen.
+
+For scroll, store axis, unit (`line` or `pixel`), and signed delta. Version 1
+Windows wheel steps remain Windows-native. The initial macOS player may accept only
+vertical, non-momentum events; it must mark other recorded events unsupported
+rather than collapsing them into a vertical integer.
+
+### Compatibility rules
+
+Add fixtures and tests for all of these rules before enabling macOS playback:
+
+- Windows v1 loads and round-trips unchanged on Windows.
+- Windows v1 is preserved, inactive, and not rewritten on macOS.
+- Windows and macOS v2 profiles round-trip on their owning platform.
+- Foreign platform targets and native key steps are readable but not playable or
+  trigger-active.
+- Imported current-version unknown platform, target, key, pointer-space,
+  scroll-unit, step, and trigger values are rejected without store mutation.
+- The same unknown values found in existing stored entries are preserved raw and
+  excluded from current behavior.
+- Import never fills an unknown platform field with the current host platform.
+- Saving one supported profile does not mutate an adjacent unsupported profile.
+- Downgrading to a v1 app cannot be presented as safe; back up the store before
+  first v2 write and document the one-way store upgrade.
+- The pre-upgrade backup is created atomically, restore behavior is tested, and a
+  failed backup prevents the first v2 write.
+- An unknown nested payload makes the containing behavior unsupported; editing a
+  sibling field must not drop or normalize that nested value.
+
+## Permissions and Capability State
+
+Add a typed backend capability status to Rust, IPC, the browser mock, and renderer:
+
+```text
+recording: available | notGranted | error
+inputPosting: available | notGranted | error
+targetControl: available | notGranted | error
+hotkeys: available | unavailable | error
+secureInput: clear | active | unknown | error
+userSession: active | inactive | unknown | error
+```
+
+Derive user actions from capabilities instead of a single `isMac` switch.
+The listen, post, and AX preflight APIs return Boolean authorization, so
+`notGranted` is the only authoritative negative state. Keep local
+`requestAttempted` history separately to tune remediation copy, but never present it
+as authoritative after a TCC reset, reinstall, signature change, or external
+Settings change.
+
+Permission policy:
+
+1. Launch without prompting. Library editing, safe import/export, and settings
+   remain usable with no native permissions.
+2. Register and verify `Ctrl+Alt+Esc` before enabling Record or Run. A TCC prompt
+   must not temporarily bypass this requirement.
+3. Request Input Monitoring only from an explicit Record action. Query listen
+   access first, request once, then report the asynchronous result accurately.
+4. Request posting/Accessibility access only from an explicit Run or target
+   action. Query both the API used to post events and the API used to inspect or
+   raise the selected window.
+5. Provide an action that opens the relevant Privacy & Security pane and state
+   when an app restart is required. Do not repeatedly prompt after denial.
+6. Recheck immediately before starting, before each input dispatch, and after an
+   event-tap disable notification. Permission can change while the app is open.
+7. If permission disappears during playback, cancel, enter stopping state, release
+   held inputs through the unconditional cleanup path, then report the denial.
+8. If permission disappears during recording, tear down the tap and keep the
+   recording draft retryable or discardable. Do not finalize an apparently complete
+   capture with an unreported gap.
+
+Do not request Screen Recording merely to enumerate targets. Core Graphics owner,
+window ID, position, and size information should be used without it; if titles are
+redacted, use already-authorized Accessibility metadata or an app name plus a
+non-sensitive ordinal/bounds label. Missing titles must never broaden matching.
+
+Test development, ad hoc, Developer ID, and updated builds separately. TCC tracks
+signed code identity through its designated requirement, so production permission
+acceptance is meaningful only with stable signing. Apple documents `tccutil reset`
+for repeatable permission tests in
+[resetting protected-resource access](https://developer.apple.com/documentation/xcode/resetting-access-to-protected-resources-in-macos).
+
+## Exact-Window Targeting
+
+### Discovery
+
+Build target candidates from on-screen, normal-layer `CGWindowListCopyWindowInfo`
+entries and join them to `NSRunningApplication`. Exclude Auto Macro Clicker,
+system-only surfaces, desktop elements, and windows that cannot produce a complete
+identity. Present app name, available title, and a disambiguating suffix in the UI,
+but key the selection by a platform-neutral opaque renderer ID rather than HWND or
+a bare numeric window ID.
+
+### Selection snapshot
+
+On selection, record:
+
+- transient `CGWindowID`;
+- owner PID;
+- bundle ID;
+- canonical bundle and executable paths;
+- launch date and, if necessary, a POSIX process-start token;
+- an in-memory `NSRunningApplication` identity for the current process lifetime;
+- an in-memory retained AX window element and random selection nonce;
+- title and bounds for display/diagnostics only.
+
+At selection time, correlate the CG and AX candidates using public observations:
+the same PID, membership in the application's current AX window list, compatible
+window role/subrole, and exactly matching position/size after tested coordinate
+conversion. A title or AX identifier may corroborate a match but cannot replace
+those checks. Accept only one candidate; identical-position candidates and every
+other ambiguity are a hard refusal. Retain that exact AX object, and on every later
+check require the same object still appears in the current AX window list. This
+allows a destroyed/recreated same-process window or reused CG ID to fail even when
+its process identity is unchanged. For the first safe
+release, the nonce-to-AX-window registry is valid only for the
+current Auto Macro Clicker process. After Auto Macro Clicker restarts or the login
+session changes, a persisted macOS selected-window target is stale and must be
+refreshed and reselected before playback. A later release may restore targets only
+if a public, unambiguous CG/AX correlation strategy passes the same safety suite.
+Bounds, title, role, subrole, or ordinal correlation alone is never sufficient when
+more than one candidate matches.
+
+### Focus and pre-dispatch algorithm
+
+For every targeted playback start and every enabled input step:
+
+1. Check cancellation, emergency pending state, app-running state, and required
+   permissions.
+2. Re-enumerate the saved window ID and require the saved owner PID.
+3. Resolve the current running application and require matching bundle ID,
+   canonical executable path, and process-start identity. A relaunched process at
+   the same path is stale and must be reselected.
+4. Resolve the selection nonce to the retained AX window. Require that current CG
+   and AX observations still correlate to exactly one window. Refuse absent or
+   ambiguous mapping; do not call private `_AXUIElementGetWindow` or similar APIs.
+5. Request application activation and exact-window raise on the main thread.
+6. Wait only for a short bounded verification period; never assume the request
+   succeeded from its return value.
+7. Verify the application is frontmost and `kAXFocusedWindowAttribute` equals the
+   retained AX window. PID equality alone fails this check.
+8. For a pointer action, require the exact saved window at the recorded point,
+   excluding overlays, sheets, and another window from the same application unless
+   explicitly selected.
+9. Enter the existing dispatch gate, repeat cancellation, permission, process,
+   exact-window, and pointer checks, then post the event.
+10. Treat any mismatch as a hard playback error. Never fall back to Global target
+   and never use `postToPid` as background injection.
+
+Window titles may change without invalidating identity. Window replacement,
+process relaunch, app update/re-exec, Mission Control/Space unavailability, a
+covering window, a modal sheet that changes the actual destination, or focus refusal
+must stop targeted playback until the intended target can be verified.
+
+### Global pre-dispatch policy
+
+Global mode does not focus a selected target, but it still needs a destination
+safety gate before every input step. Inside the existing dispatch gate:
+
+1. Require an active, unlocked GUI login session and `secureInput: clear`.
+2. For keyboard input, require Accessibility trust, query the current systemwide
+   focused application/window/element, and refuse secure text fields,
+   authentication/authorization UI, system-owned protected surfaces, missing AX
+   metadata, or any ambiguous destination. Treat
+   [`kAXSecureTextFieldSubrole`](https://developer.apple.com/documentation/applicationservices/kaxsecuretextfieldsubrole)
+   as one signal, not a complete protected-surface detector.
+3. For pointer/button/scroll input, hit-test the action point and require a normal
+   on-screen application window with a complete current process identity. Refuse
+   system layers, the lock/login UI, authorization surfaces, or an unidentifiable
+   destination.
+4. Repeat session, Secure Input, permission, focus/hit-test, and cancellation checks
+   immediately before posting. A destination change between steps is allowed only
+   when the new destination independently passes the full gate.
+5. Stop playback on session resignation, screen lock, Fast User Switching, Secure
+   Input activation, inspection failure, or permission loss. Never auto-resume.
+
+The Phase 0 spike must prove which protected surfaces public AX and Core Graphics
+metadata can reliably distinguish. If an input category cannot fail closed, omit
+that category from Global macOS playback rather than relying on a denylist that can
+become stale.
+
+## Recorder Backend
+
+Use a listen-only session event tap on a dedicated native run-loop thread. Startup
+must have the same handshake and timeout semantics as the Windows hook thread:
+`start_recording` succeeds only after the tap and run-loop source are active.
+
+The recorder must:
+
+- capture key down/up, modifier `flagsChanged`, mouse move/drag, supported button
+  down/up, and supported scroll events;
+- mark every preview with the existing opaque capture session ID;
+- tag Auto Macro Clicker synthetic events and exclude them from recording;
+- exclude new presses and pointer actions over Auto Macro Clicker's own windows,
+  while retaining a release needed to close a key/button pair that began outside;
+- rate-limit/coalesce mouse movement without reordering button events;
+- use monotonic event timestamps for delays and clamp only according to documented
+  schema bounds;
+- stop with a visible error on tap timeout, user disablement, permission loss, run
+  loop failure, or callback queue overflow;
+- never re-enable a disabled tap after discard, emergency stop, shutdown, or a
+  capture-session change;
+- remove the run-loop source, invalidate the tap, join the worker, and clear native
+  context before reporting discard/shutdown complete.
+
+The spike must test how protected/secure input surfaces affect capture. Missing or
+blocked key events must produce a declared limitation or a recorder failure; the
+app must not imply password/secure-field recording support.
+
+## Secure Input and Session Transitions
+
+Secure Event Input can prevent other processes from observing keyboard events and
+can affect focus transfer. Check the public secure-input state before native work
+and during long operations with `IsSecureEventInputEnabled`; invoke the public
+Carbon SDK symbol on one serialized thread because the SDK marks it non-thread-safe.
+Treat either a true result or a focused `AXSecureTextField` as protected, without
+reading the control's value. The conservative first-release policy is to refuse or
+stop all recording and playback while Secure Input is active or its state cannot be
+determined. Do not tell users to disable protection around password entry, and do
+not claim the emergency shortcut overrides Secure Input. The in-app Stop control
+and lifecycle cleanup remain required recovery paths. Validate behavior against
+Apple's [Secure Keyboard Entry guidance](https://support.apple.com/guide/terminal/use-secure-keyboard-entry-trml109/mac).
+
+Route workspace session-resign, screen lock/Fast User Switching where observable,
+system sleep, logout/power-off, and application termination through the same
+idempotent stop-and-cleanup policy as emergency stop. Stop triggers must advance
+the generation before renderer or main-thread work and must never auto-resume on
+wake or session return. Use supported workspace notifications, including
+[session resignation](https://developer.apple.com/documentation/appkit/nsworkspace/sessiondidresignactivenotification)
+and [will sleep](https://developer.apple.com/documentation/appkit/nsworkspace/willsleepnotification),
+plus Tauri termination events; prove each actual quit path on supported OS versions.
+
+## Playback Backend
+
+Use `CGEvent` construction and session event posting for foreground input only.
+Every generated event should carry a process/session marker used to prevent
+self-recording feedback. Use one long-lived `CGEventSource` created with the public
+private-state source ID per playback runtime, so generated events remain tagged and
+semantically isolated from combined session state. Do not query private-state key or
+button state; observe post-release state through the combined session instead. See
+[CGEventSourceStateID](https://developer.apple.com/documentation/coregraphics/cgeventsourcestateid).
+Keep the shared scheduler and held-input tracker.
+
+The backend must:
+
+- construct macOS-native key down/up events without layout-unsafe Windows code
+  conversion;
+- preserve explicit modifier sides and release order;
+- construct pointer moves, supported buttons, and vertical scroll with the schema
+  v2 unit semantics;
+- verify the actual pointer location after moving it;
+- perform the exact-window algorithm immediately before a targeted event;
+- perform the Global destination gate immediately before a Global event;
+- check cancellation inside any multi-event or duration-producing operation;
+- implement `release_step` without target, focus, or ordinary permission preflight
+  that could prevent cleanup;
+- reserve a `pendingDown` ledger entry before posting a key/button down, promote it
+  after issuing the post, and treat either state as requiring release during unwind;
+- release entries in reverse order and attempt every held release even if one
+  release fails;
+- post mouse-button releases at the current cursor position rather than moving back
+  to a now-untrusted recorded point;
+- query combined-session key/button state after release and use a bounded retry
+  before reporting a critical aggregated cleanup error. The Phase 0 signed probe
+  found that private-state queries can deadlock inside SkyLight on macOS 26.5.2;
+  the event source may remain private, but production cleanup must not depend on
+  querying that state;
+- wait for release cleanup before stop, emergency stop, shutdown, or playback idle
+  is reported;
+- fail clearly on protected surfaces, permission refusal, focus refusal, invalid
+  topology, unsupported key/scroll data, or any observable posting failure.
+
+Whether macOS will accept a release event after posting permission is revoked must
+be measured. If the OS prevents cleanup, the design must add the strongest feasible
+fallback and surface a blocking safety limitation; do not ship based on a best-effort
+assumption. `CGEvent.post` returning no delivery result means source-state queries
+and the native observer harness are required evidence, not proof from the call site.
+Runtime status must distinguish `post issued`, `release state observed up`, and
+`cleanup unverified`; it must never say an intended application handled an event.
+If cleanup cannot be verified after bounded retries, block further native starts
+for that process and report a critical recovery action.
+
+Abrupt process death, `SIGKILL`, kernel failure, and power loss cannot run in-process
+cleanup and are outside the stop/shutdown guarantee. Measure and document the OS
+behavior around a down event followed by process death. An out-of-process watchdog
+is not part of the initial design; adding one would require a separate security,
+signing, TCC, lifecycle, and failure-mode review. The `pendingDown` reservation
+closes ordinary error/cancellation races around the current shared scheduler, but
+cannot make hard process termination recoverable.
+
+## Hotkeys and Triggers
+
+The existing Tauri global-shortcut plugin supports macOS, but its callback and
+registration behavior must be proven against the current safety state machine
+before adoption. A custom backend is preferable only if the plugin cannot provide
+the required registration status, failure isolation, ordering, or shutdown
+semantics. See the official
+[Tauri global-shortcut plugin](https://v2.tauri.app/plugin/global-shortcut/).
+
+Requirements:
+
+- keep emergency registration independent of the recording event tap, because a
+  tap can be denied, disabled, or timed out;
+- register `Control+Option+Escape` first and keep it reserved as canonical
+  `Ctrl+Alt+Esc`;
+- do not enable recording or playback until its registration is confirmed;
+- never unregister emergency stop while refreshing ordinary macro hotkeys;
+- preserve the 256 binding cap unless measurement supports a lower macOS cap;
+- allow one ordinary registration failure without disabling unrelated valid
+  bindings, while keeping the failure visible;
+- preserve trigger revision, emergency epoch, pending-stop, and commit-gate checks
+  before emitting `trigger:fired`;
+- model Command, Control, Option, Shift, and Function distinctly; do not canonicalize
+  Command to Windows/Win in shared storage;
+- retain gamepad behavior through `gilrs` only after macOS build, controller,
+  disconnect, sleep/wake, and shutdown tests pass;
+- unregister all ordinary shortcuts and stop gamepad polling during shutdown, but
+  keep emergency stop active until recorder and playback cleanup is complete.
+
+## Renderer and IPC
+
+Keep the existing three-pane workbench. Add capability-driven states without
+turning the app into an onboarding page:
+
+- replace `hwnd`-based selection values with opaque target IDs;
+- change Windows-only subtitle and field labels according to the active platform;
+- show native key identity read-only by default; editing raw key codes should remain
+  an advanced, validated operation;
+- show a compact permission status and a direct remediation action near disabled
+  Record/Run controls;
+- distinguish `permission not granted`, `emergency unavailable`,
+  `foreign macro`, `stale target`, `focus refused`, and `unsupported step` errors;
+- render Mac shortcut glyphs or words for display while preserving canonical IPC
+  values;
+- keep Record, Run, Stop, and timeline actions visible and non-overlapping at the
+  1040x680 minimum;
+- preserve keyboard operation, focus visibility, screen-reader status announcements,
+  and WCAG 2.2 AA behavior in WKWebView.
+
+Synchronize Rust models, `src/types.ts`, IPC wrappers, `src/ipc.mock.ts`, contract
+tests, browser E2E, and accessibility tests in the same change whenever payloads or
+capability state change.
+
+## Go/No-Go Gates
+
+Do not fund the full parity implementation after Phase 0 unless a signed prototype
+demonstrates all of the following with public APIs:
+
+- one-to-one selected-window CG/AX correlation, activation, focused-window proof,
+  and point hit testing, with ambiguity rejected;
+- a Global destination gate that rejects protected, secure, inactive-session, and
+  uninspectable destinations for every supported input category;
+- process and window reuse/relaunch refusal;
+- independent emergency-hotkey registration and cancellation under event load;
+- coherent Input Monitoring, Post Event, Accessibility, and Secure Input state;
+- observable release-state evidence for every synthetic hold during ordinary stop,
+  permission revocation, session resignation, sleep, and application termination;
+- stable TCC recognition across a normally signed update.
+
+If exact selected-window proof fails, remove selected-window mode from the macOS
+scope. The only acceptable reduced edition is explicitly Global-only, with no
+automatic target focus; an app-level or best-effort window target is not an
+acceptable substitute. If held-input cleanup cannot be made reliable in every
+supported transition, do not ship native playback. Do not use background
+`postToPid`, private AX APIs, root privileges, or weakened identity checks to turn a
+no-go result into apparent parity.
+
+## Implementation Phases and Exit Criteria
+
+### Phase 0: feasibility and product decisions
+
+Deliver:
+
+- choose minimum macOS version and supported architecture policy;
+- verify the exact TCC permissions needed by the selected event-tap, posting,
+  accessibility-window, and activation APIs on the minimum and current macOS;
+- build a throwaway native spike that records and replays into a disposable target;
+- prove exact-window discovery, raise, focus verification, pointer ownership, and
+  process-relaunch rejection;
+- prove public, one-to-one CGWindow-to-AX-window correlation at selection and retain
+  it in the session-bound registry described above;
+- measure coordinate behavior on Retina, mixed-scale, negative-origin, and reordered
+  displays;
+- validate global emergency hotkey availability and callback latency during event
+  flood;
+- prove the Global protected-surface/session gate for each supported input category;
+- measure posting/release observability, permission revocation between preflight and
+  post, and process death immediately before/after a down event;
+- record App Store as rejected, deferred, or separately feasible based on a sandboxed
+  prototype, without blocking direct distribution.
+
+Exit only when a signed development build proves foreground-only record/replay and
+exact-window refusal on real Apple Silicon. Intel can remain a later release gate,
+but the support claim must then say Apple Silicon only.
+
+### Phase 1: schema v2 and storage safety
+
+Deliver the model, TypeScript types, normalizers, raw unsupported preservation,
+fixtures, import/export behavior, backup/upgrade policy, and platform mismatch UI.
+Do not add native macOS dispatch in this phase.
+
+Exit when automated tests demonstrate every compatibility rule in this document
+and Windows version 1 behavior is unchanged.
+
+### Phase 2: platform-boundary refactor
+
+Separate the supported Windows backend, macOS backend contract, and unsupported
+fallback. Add typed permission and platform-capability IPC. Refactor hotkey parsing
+so modifier meaning is platform-correct. Keep Windows behavior byte-for-contract
+compatible where the schema does not intentionally change.
+
+Exit when all current Windows automated tests and the Windows native acceptance
+suite still pass, plus macOS builds with a deliberately unavailable backend.
+
+### Phase 3: permissions, target discovery, and focus safety
+
+Implement capability status, user-initiated permission requests, target listing,
+compound selection snapshots, the session-bound AX registry, main-thread
+activation/raise, exact-window validation,
+and pointer hit testing. Input dispatch remains disabled except in the signed test
+harness.
+
+Exit when the macOS harness rejects stale window IDs, recycled PIDs, same-PID exec,
+process relaunches, same-app wrong windows, identical-title/bounds ambiguity,
+overlays, modal destination changes, focus refusal, Space changes, Auto Macro
+Clicker restart with a live target, and revoked permission.
+
+### Phase 4: emergency stop and recording
+
+Implement emergency-first hotkey registration and the event-tap recorder with
+session isolation, self-input exclusion, modifier pairing, app-window filtering,
+tap-disable handling, and deterministic teardown.
+
+Exit when emergency stop wins every start/finalize race, app controls are not saved
+into recordings, stale preview events are ignored, and no tap survives discard,
+shutdown, permission loss, sleep/wake, or failed startup.
+
+### Phase 5: playback and cleanup
+
+Implement native key, pointer, button, and supported scroll dispatch through the
+shared scheduler. Add macOS held-input identity and unconditional release.
+
+Exit when cancellation and shutdown release held inputs; exact-window checks occur
+inside the final dispatch gate; pointer displacement/covering-window tests refuse
+input; the Global destination gate rejects secure/protected/session transitions;
+and permission loss cannot report idle before cleanup finishes or becomes explicitly
+`cleanup unverified`.
+
+### Phase 6: renderer parity and platform QA
+
+Complete capability states, Mac terminology, target controls, step inspector,
+error recovery, WKWebView behavior, accessibility, gamepad validation, sleep/wake,
+Fast User Switching, and multi-display acceptance.
+
+Exit when browser E2E, WKWebView smoke, automated accessibility, manual VoiceOver,
+keyboard-only use, and the full native checklist pass at 1040x680 and representative
+larger displays.
+
+### Phase 7: distribution and release candidate
+
+Add platform-specific Tauri config, `.icns`, `.app`/DMG builds, stable signing,
+hardened runtime with minimal entitlements, notarization, stapling, checksum,
+upgrade behavior, clean-user installer acceptance, and rollback documentation.
+
+Exit when a clean Mac installs the quarantined download, Gatekeeper accepts it,
+permissions survive a signed update, uninstall/reinstall behavior is documented,
+and all release evidence is attached to the candidate review. Only then update the
+README, Cargo description, app subtitle, security support statement, and public
+support claim.
+
+## Test and CI Plan
+
+### Automated on every pull request
+
+- Keep TypeScript typecheck, unit tests, browser E2E, and accessibility tests
+  platform-neutral and runnable on both developer platforms.
+- Split `bun run lint` so PowerShell lint remains a Windows job and shared TypeScript
+  and Rust checks can run on macOS.
+- Add `macos-latest` Rust check, Clippy, unit, integration, renderer build, and
+  unsigned app bundle smoke jobs.
+- Include the macOS job in `Required CI`; do not leave it informational after the
+  backend is merged.
+- Compile the native code for `aarch64-apple-darwin` and `x86_64-apple-darwin`.
+  A cross-compile is build evidence, not live Intel runtime evidence.
+- Assert bundle metadata, architectures, entitlements, hardened runtime, signature,
+  and absence of private signing material in artifacts.
+- Keep real event posting disabled on ordinary hosted CI.
+
+### macOS native harness
+
+Create `src-tauri/tests/macos_native_input.rs`, gated by
+`AMC_NATIVE_INTEGRATION=1`, a GUI session, and explicit permission preflight. Use a
+disposable signed target helper with multiple windows and machine-readable evidence.
+Run serially.
+
+It must cover:
+
+- ordinary and modifier keyboard down/up recording/replay;
+- autorepeat, Caps Lock, dead keys, layout changes, and explicit refusal of
+  unsupported media/Fn keys;
+- left/right/middle/supported auxiliary mouse buttons;
+- positive and negative vertical scroll;
+- Retina, multiple monitors, negative origins, and topology change refusal;
+- exact selected window versus another window in the same app;
+- identical-title/bounds ambiguity, title change allowed, window recreation refused,
+  same-PID exec refused, process relaunch refused, and app restart requiring target
+  reselection;
+- overlay and cursor displacement refusal;
+- focus refusal and protected/system surface refusal;
+- pause and duration accounting;
+- hotkey conflict isolation and emergency registration failure;
+- trigger immediately before emergency stop;
+- emergency during recording start, finalization, playback start, save, and held
+  input;
+- stop, permission revoke, sleep/wake, last-window close, Dock Quit, `Cmd+Q`, and
+  programmatic exit while input is held;
+- Global playback during secure-field focus, focus changes, authorization UI,
+  lock/unlock, and Fast User Switching;
+- permission revocation after preflight but before post, tagged event observation,
+  release-state evidence, and process death around down-event issue/tracking;
+- TCC reset, reinstall, development-to-Developer-ID transition, and signed update
+  against each capability label;
+- event-tap timeout/disable and callback queue pressure;
+- app UI input exclusion and synthetic replay exclusion;
+- gamepad connect, trigger, disconnect, and shutdown when supported.
+
+### Manual release matrix
+
+At minimum, validate:
+
+| Dimension | Required coverage |
+| --- | --- |
+| OS | minimum supported macOS and current macOS |
+| CPU | Apple Silicon; Intel before claiming Intel support |
+| Displays | single Retina, mixed scale, external left/above, topology change |
+| Permissions | fresh, denied, later granted, revoked while recording, revoked while playing, signed upgrade |
+| Targets | TextEdit, browser, Electron/Tauri app, multi-window app, modal sheet, protected/system surface |
+| Lifecycle | launch, second instance, close window, Dock Quit, `Cmd+Q`, sleep/wake, Fast User Switching, logout/shutdown where testable |
+| Install | quarantined DMG, `/Applications`, moved app, upgrade, uninstall/reinstall |
+
+Fork the reusable native input checklist into a platform-neutral core and separate
+Windows/macOS appendices. Do not report hosted CI as proof of live TCC, focus,
+input, installer, or hardware behavior.
+
+## Packaging and Distribution
+
+Use `tauri.macos.conf.json` for macOS bundle targets and retain the current Windows
+NSIS configuration in `tauri.windows.conf.json` or an equivalent merged structure.
+The macOS configuration must define:
+
+- `.app` and `.dmg` targets;
+- a generated `.icns` icon;
+- the chosen minimum system version;
+- a stable `com.automacroclicker.desktop` bundle identifier unless product identity
+  deliberately changes before the first signed build;
+- minimal entitlements established by the signed spike;
+- Developer ID signing through CI secrets;
+- hardened runtime without unnecessary exceptions;
+- notarization through App Store Connect API credentials or an app-specific
+  password;
+- stapling and verification of the final DMG, app bundle, nested code, and ticket.
+
+Release verification should include `codesign --verify --deep --strict`, inspection
+of the designated requirement and entitlements, `spctl --assess`, `stapler validate`,
+architecture inspection, launch from a quarantined download, checksum generation,
+and installation evidence from a clean standard-user profile. Exact commands belong
+in the future canonical macOS distribution guide once the pipeline exists.
+
+Do not enable App Sandbox for direct distribution unless the native acceptance suite
+passes with it. Do not add broad hardened-runtime exceptions to make a failing build
+work; diagnose the API, binding, and signing failure first.
+
+## Security and Privacy Requirements
+
+- Recordings stay local under the Tauri app-data directory as today.
+- Explain Input Monitoring and Accessibility access at the point of use, including
+  that these permissions can observe or control other apps.
+- Never log captured key identities, typed characters, window titles, executable
+  paths, or complete macro data in production telemetry or crash reports.
+- Mark foreign or unsupported macros inactive before trigger registration.
+- Re-triage the macOS Cargo target graph before enabling support; current security
+  documentation explicitly scopes dependency triage to Windows.
+- Keep release signing keys, App Store Connect credentials, certificates, and TCC
+  test profiles out of the repository and artifacts.
+- Treat loss of permission, target identity, focus proof, display mapping, or hotkey
+  health as a fail-closed runtime condition.
+
+## Adversarial Release Gates
+
+A reviewer should attempt to disprove the port with at least these scenarios:
+
+- a recycled `CGWindowID` points to an unrelated app;
+- a recycled PID or relaunched process at the same path is accepted;
+- the correct app but wrong window is focused;
+- focus changes after validation but before event post;
+- a sheet, popover, menu, overlay, or same-app window covers the pointer point;
+- the user moves the mouse between move verification and click dispatch;
+- display rearrangement or scale change redirects a pointer action;
+- permission is revoked while a key or mouse button is held;
+- emergency stop registration fails but Record or Run remains enabled;
+- an ordinary hotkey or gamepad event queued before emergency stop restarts playback;
+- an event tap records synthetic replay, the Stop control, or a stale session;
+- event tap timeout creates an unreported gap and still finalizes;
+- Windows v1 data is loaded as a Mac key/target or rewritten during an unrelated save;
+- an unknown v2 payload is dropped, normalized, or made trigger-active;
+- unsigned-to-signed or signed-update identity changes lose TCC permission and the
+  app continues partially;
+- closing the last window, Dock Quit, `Cmd+Q`, sleep, or logout skips held-input
+  cleanup;
+- abrupt process death leaves behavior worse than the measured and documented
+  residual risk, or public claims imply that in-process cleanup can cover it;
+- cleanup refuses to release because the target lost focus or permission changed;
+- App Store/sandbox configuration is enabled without re-running native acceptance.
+
+Any credible finding that can misroute input, retain a synthetic hold, restart stale
+work, or corrupt unsupported data blocks release. Broad native-input, persistence,
+security, and release-candidate changes must also follow the repository's
+[adversarial review runbook](reviews/adversarial-review.md).
+
+## Open Decisions
+
+Resolve these in Phase 0 and record them in the implementing Linear issue or an
+architecture decision, not in a duplicate roadmap:
+
+- minimum supported macOS version;
+- Apple Silicon-only first beta versus universal first release;
+- exact Rust framework binding set and whether any Swift helper is unavoidable;
+- final schema v2 key and coordinate representation after hardware measurements;
+- public exact-window CG/AX correlation evidence and whether selected targets must
+  remain process-session-bound;
+- whether unsupported foreign profiles are visible read-only or only exportable;
+- exact TCC split for the chosen focus, window inspection, recording, and posting
+  implementation;
+- whether the global-shortcut plugin meets emergency latency and refresh guarantees;
+- whether auxiliary mouse buttons and line/pixel scroll meet parity on the minimum OS;
+- whether App Store investigation should be closed or maintained as a separate
+  experimental distribution track.
+
+## Definition of Done
+
+macOS compatibility is complete only when:
+
+- all supported macros have explicit, non-ambiguous platform semantics;
+- Windows profiles and unsupported future entries are preserved without coercion;
+- the reserved emergency stop is registered and health-checked before native work;
+- recording and playback are mutually exclusive and stale events cannot restart work;
+- every targeted action proves current process identity, exact window focus, and
+  pointer destination immediately before dispatch;
+- Secure Input and inactive/sleeping user sessions stop native work without
+  automatic resume;
+- stop, emergency, permission loss, and every orderly quit path wait for held-input
+  release and report whether release state was observed or remained unverified;
+- the signed native harness, manual acceptance matrix, accessibility review, and
+  adversarial review pass on supported OS/CPU combinations;
+- Required CI blocks regressions on both Windows and macOS;
+- the delivered DMG and app are signed, hardened, notarized, stapled, and verified;
+- public documentation accurately distinguishes Windows, macOS, and unsupported
+  behavior without claiming background injection or unverified App Store support.
