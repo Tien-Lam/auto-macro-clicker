@@ -2,6 +2,10 @@
 
 Macro JSON uses `schemaVersion` for compatibility. The current version is `1`.
 
+Schema version 2 platform contracts are defined below but are not yet active in
+persistence. The application must not write version 2 until the pre-v2 backup,
+one-way migration, strict import, and foreign-profile preservation work lands.
+
 ## Version 1
 
 Version 1 stores:
@@ -57,3 +61,108 @@ These rules keep exports forward-compatible without letting unknown future data 
 If the local `macros.json` file already contains a macro with an unsupported explicit `schemaVersion`, the app keeps that raw entry out of the editable macro list and writes it back unchanged on the next save. This applies to future versions and invalid older versions such as `0`. Compatible macros still load normally. This avoids startup failure, trigger registration from unsupported data, and silent data loss.
 
 Malformed current-version entries are also preserved raw without preventing other valid macros from loading. This includes keyboard scan codes above the Windows `u16` range: the app keeps the original JSON but does not load or replay that macro, avoiding silent key substitution or data loss when another valid macro is saved.
+
+## Version 2 Platform Contracts
+
+Every version 2 macro must carry a top-level `platform` discriminator. Version 1
+is always Windows-native even though its historical JSON has no platform field.
+Missing platform must never be filled from the host operating system.
+
+The only currently defined origins are:
+
+```json
+{ "schemaVersion": 2, "platform": "windows" }
+{ "schemaVersion": 2, "platform": "macos" }
+```
+
+Unknown future platform values in an existing store are retained as unsupported
+raw JSON. A current-version import with an unknown platform remains an error.
+The version and platform keys are reserved top-level fields; the eventual v2
+profile body cannot redefine or shadow them.
+
+### Window targets
+
+Version 2 window targets use a second platform discriminator so native identity
+fields cannot be numerically reinterpreted by another backend:
+
+```json
+{
+  "kind": "window",
+  "platform": "windows",
+  "hwnd": 123,
+  "processId": 456,
+  "exeName": "editor.exe",
+  "exePath": "C:\\Apps\\editor.exe",
+  "processStartedAt": "133700000000000001",
+  "title": "Draft"
+}
+```
+
+```json
+{
+  "kind": "window",
+  "platform": "macos",
+  "windowId": 789,
+  "processId": 456,
+  "bundleId": "com.example.Editor",
+  "executablePath": "/Applications/Editor.app/Contents/MacOS/Editor",
+  "processStartedAt": "2026-07-20T00:00:00Z",
+  "userSessionId": "opaque-session-provenance",
+  "title": "Draft"
+}
+```
+
+`hwnd` and `windowId` are distinct fields and types. A Windows backend rejects
+the macOS variant and a macOS backend rejects the Windows variant. `title` and
+`exeName` are display metadata, not durable dispatch identity.
+
+Global targets are also platform tagged. The schema can preserve a known Global
+target without claiming that a backend supports it; initial macOS Global playback
+is unavailable because the public Phase 0 session evidence cannot prove an
+unlocked safe destination.
+
+### Native keys
+
+Version 2 key down/up steps embed one of these native key identities:
+
+```json
+{
+  "platform": "windows",
+  "vk": 65,
+  "scanCode": 30,
+  "extended": false,
+  "label": "A"
+}
+```
+
+```json
+{ "platform": "macos", "keyCode": 0, "label": "A" }
+```
+
+The numeric fields are never converted by reuse. `label` is display-only and
+must not participate in dispatch. Unknown future key variants in an existing
+store make their containing behavior unsupported and raw-preserved; imports
+reject them without mutation.
+
+Known variants are strict as well: an extra native identity field, such as
+`windowId` inside a Windows target or `vk` inside a macOS key, makes the containing
+stored value unsupported and raw-preserved rather than being dropped.
+
+### Numeric bounds
+
+Rust and TypeScript use the same unsigned integer domains:
+
+- `vk`, `scanCode`, and macOS `keyCode`: `0` through `65535`;
+- `processId` and macOS `windowId`: `0` through `4294967295`;
+- Windows `hwnd`: `0` through JavaScript's `Number.MAX_SAFE_INTEGER`.
+
+TypeScript constructors reject negative, fractional, unsafe, or oversized values
+before they can inhabit the branded v2 identity types. Rust uses `u16`/`u32` and a
+JSON-safe `u64` wrapper with the same upper bounds. Strict import validation is a
+separate Phase 1 boundary, but existing stored values outside these domains are
+already representable as unsupported raw JSON.
+
+The Rust and TypeScript contracts intentionally exist before schema v2 is made
+current. Pointer/topology, scroll, full-profile migration, backup, import, and
+foreign-profile editing behavior are defined and enabled by their dedicated
+Phase 1 work; until then all runtime profiles remain version 1 and Windows-native.
