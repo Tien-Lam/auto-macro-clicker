@@ -659,6 +659,7 @@ mod macos {
                 };
                 let frame = previous.frame();
                 let replaced_title = previous.title().to_string();
+                let parent = previous.parentWindow();
                 previous.close();
                 let spec = WindowSpec {
                     purpose: "unique",
@@ -668,10 +669,23 @@ mod macos {
                     protected: false,
                 };
                 let (replacement, _) = make_window(mtm, &spec);
+                if let Some(parent) = parent.as_deref() {
+                    // SAFETY: The parent is retained above and the replacement is
+                    // deliberately leaked for the short fixture lifetime. Keep
+                    // the recreated window in the original AppKit group so
+                    // WindowManager cannot substitute unrelated group geometry.
+                    unsafe {
+                        parent.addChildWindow_ordered(&replacement, NSWindowOrderingMode::Above)
+                    };
+                }
                 replacement.setFrame_display(frame, true);
                 replacement.makeKeyAndOrderFront(None);
                 #[allow(deprecated)]
                 app.activateIgnoringOtherApps(true);
+                // Activation can reapply WindowManager group layout. Publish and
+                // acknowledge the fixture only after the saved outer frame is
+                // restored on the active, key replacement.
+                replacement.setFrame_display(frame, true);
                 let replacement_window_id = replacement.windowNumber();
                 let replacement_title = replacement.title().to_string();
                 let replacement_frame = replacement.frame();

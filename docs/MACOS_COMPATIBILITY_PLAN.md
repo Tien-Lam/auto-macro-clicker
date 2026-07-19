@@ -137,12 +137,14 @@ acceptance and keeps the remaining manual and hardware cases open.
   Its headless same-PID/same-binary exec test passes, closing the code-local gap
   left by path/hash/launch-date comparisons. A companion headless exit/relaunch
   test requires `NOTE_EXIT` refusal and explicit observed-PID mismatch rejection;
-  the signed GUI fixture rerun remains open because the continuation host exposed
-  no active display. A deterministic
-  target fixture also recreates the selected window with the same process, title,
-  and frame but a new native window ID; its signed GUI refusal rerun remains open
-  for the same inactive-display reason. Target death immediately after marked
-  F13-down did not prevent the harness from posting and observing F13-up. The
+  the signed GUI same-PID exec fixture also passed once an active display was
+  available, with `NOTE_EXEC` observed and no dispatch issued. A deterministic
+  target fixture recreates the selected window with the same process, title, and
+  exact frame but a new native window ID. Its signed GUI probe passed repeatedly:
+  the replacement was active and key, the stale selected-window identity was
+  refused before pending-down reservation, and no marked input reached the
+  target. Target death immediately after marked F13-down did not prevent the
+  harness from posting and observing F13-up. The
   emergency-under-load,
   recording cancellation, and lifecycle-emergency observations from the earlier
   parent-attributed run remain provisional until their LaunchServices reruns.
