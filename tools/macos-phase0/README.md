@@ -223,6 +223,25 @@ AMC_MACOS_PHASE0=1 scripts/macos-phase0.sh signed-update
 It refuses to produce update evidence when the baseline permissions are not all
 granted; it never opens a permission prompt itself.
 
+The reinstall companion moves only the generated signed harness bundle into its
+unique evidence directory, rebuilds the identical hardened artifact at the same
+canonical path, and reruns non-prompting preflight. The generated bundle and
+evidence directory must be disjoint and on the same filesystem so removal is an
+atomic rename. Any failure after removal and before all acceptance checks finish
+moves the unaccepted replacement aside and restores the removed bundle. It
+requires the same signed CodeDirectory hash, bundle ID, path, designated
+requirement, and all three app-owned permissions after reinstall. Whole-file
+executable hashes are recorded but not treated as identity because repeated
+signing may change CMS signature bytes:
+
+```sh
+AMC_MACOS_PHASE0=1 scripts/macos-phase0.sh signed-reinstall
+```
+
+This measures same-user recognition after generated-bundle removal/recreation. It
+does not claim clean-user, TCC-reset, `/Applications` uninstall, or Developer ID
+distribution evidence.
+
 ## Measure live display topology changes
 
 The monitor records one signed, non-prompting sample per second and succeeds only

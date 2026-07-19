@@ -320,6 +320,143 @@ case "$command_name" in
     fi
     print -- "Signed-update evidence: $update_dir"
     ;;
+  signed-reinstall)
+    if [[ ${AMC_MACOS_PHASE0:-} != 1 ]]; then
+      print -u2 -- "Set AMC_MACOS_PHASE0=1 to opt in to the signed-reinstall probe."
+      exit 1
+    fi
+    timestamp=$(/bin/date -u +%Y%m%dT%H%M%SZ)
+    reinstall_dir="${AMC_MACOS_PHASE0_REINSTALL_DIR:-$repo_dir/test-results/macos-phase0/signed-reinstall-$timestamp}"
+    reinstall_dir=${reinstall_dir:A}
+    canonical_app_dir=${app_dir:A}
+    baseline_evidence="$reinstall_dir/baseline.jsonl"
+    reinstalled_evidence="$reinstall_dir/reinstalled.jsonl"
+    reinstall_verdict="$reinstall_dir/verdict.plist"
+    reinstall_verdict_tmp="$reinstall_dir/.verdict.plist.tmp"
+    removed_app_dir="$reinstall_dir/removed-harness.app"
+    failed_app_dir="$reinstall_dir/failed-reinstall.app"
+    if [[ -e $reinstall_dir ]]; then
+      print -u2 -- "Refusing to reuse signed-reinstall evidence directory: $reinstall_dir"
+      exit 1
+    fi
+    if [[ "$reinstall_dir/" == "$canonical_app_dir/"* || "$canonical_app_dir/" == "$reinstall_dir/"* ]]; then
+      print -u2 -- "Signed-reinstall evidence and generated app directories must be disjoint."
+      exit 1
+    fi
+    /bin/mkdir -p "${reinstall_dir:h}"
+    /bin/mkdir "$reinstall_dir"
+
+    AMC_MACOS_PHASE0_BUILD_MARKER=reinstall-probe build_harness
+    app_device=$(/usr/bin/stat -f '%d' "$canonical_app_dir")
+    evidence_device=$(/usr/bin/stat -f '%d' "$reinstall_dir")
+    if [[ $app_device != $evidence_device ]]; then
+      print -u2 -- "Signed-reinstall evidence and generated app must be on the same filesystem."
+      exit 1
+    fi
+    run_harness_bundle preflight "$baseline_evidence"
+    baseline_hash=$(/usr/bin/plutil -extract harness.executableSha256 raw -o - "$baseline_evidence")
+    baseline_cdhash=$(/usr/bin/codesign --display --verbose=4 "$app_dir" 2>&1 | /usr/bin/sed -n 's/^CDHash=//p')
+    baseline_requirement=$(/usr/bin/plutil -extract harness.designatedRequirement raw -o - "$baseline_evidence")
+    baseline_path=$(/usr/bin/plutil -extract harness.executable raw -o - "$baseline_evidence")
+    baseline_bundle=$(/usr/bin/plutil -extract harness.bundleId raw -o - "$baseline_evidence")
+    baseline_listen=$(/usr/bin/plutil -extract permissions.inputListening raw -o - "$baseline_evidence")
+    baseline_post=$(/usr/bin/plutil -extract permissions.eventPosting raw -o - "$baseline_evidence")
+    baseline_ax=$(/usr/bin/plutil -extract permissions.accessibility raw -o - "$baseline_evidence")
+    baseline_prompt=$(/usr/bin/plutil -extract permissions.promptRequested raw -o - "$baseline_evidence")
+    if [[ $baseline_listen != true || $baseline_post != true || $baseline_ax != true || $baseline_prompt != false ]]; then
+      print -u2 -- "Signed-reinstall evidence requires all three permissions at a nonprompting baseline."
+      exit 1
+    fi
+    if /usr/bin/pgrep -x amc-macos-phase0 >/dev/null; then
+      print -u2 -- "Refusing to remove the generated harness bundle while a harness process is running."
+      exit 1
+    fi
+
+    reinstall_restore_needed=1
+    restore_reinstall_bundle() {
+      if (( reinstall_restore_needed )) && [[ -e $removed_app_dir ]]; then
+        if [[ -e $app_dir ]]; then
+          /bin/mv "$app_dir" "$failed_app_dir"
+        fi
+        if [[ -e $removed_app_dir ]]; then
+          /bin/mv "$removed_app_dir" "$app_dir"
+        fi
+      fi
+    }
+    abort_reinstall_bundle() {
+      local exit_status=$1
+      restore_reinstall_bundle
+      reinstall_restore_needed=0
+      trap - EXIT INT TERM HUP
+      exit "$exit_status"
+    }
+    trap restore_reinstall_bundle EXIT
+    trap 'abort_reinstall_bundle 130' INT
+    trap 'abort_reinstall_bundle 143' TERM
+    trap 'abort_reinstall_bundle 129' HUP
+    /bin/mv "$app_dir" "$removed_app_dir"
+    if [[ ${AMC_MACOS_PHASE0_REINSTALL_FAIL_AFTER_REMOVE:-} == 1 ]]; then
+      print -u2 -- "Injected signed-reinstall failure after generated bundle removal."
+      false
+    fi
+    AMC_MACOS_PHASE0_BUILD_MARKER=reinstall-probe build_harness
+
+    /usr/bin/codesign --verify --deep --strict "$removed_app_dir"
+    run_harness_bundle preflight "$reinstalled_evidence"
+    reinstalled_hash=$(/usr/bin/plutil -extract harness.executableSha256 raw -o - "$reinstalled_evidence")
+    reinstalled_cdhash=$(/usr/bin/codesign --display --verbose=4 "$app_dir" 2>&1 | /usr/bin/sed -n 's/^CDHash=//p')
+    reinstalled_requirement=$(/usr/bin/plutil -extract harness.designatedRequirement raw -o - "$reinstalled_evidence")
+    reinstalled_path=$(/usr/bin/plutil -extract harness.executable raw -o - "$reinstalled_evidence")
+    reinstalled_bundle=$(/usr/bin/plutil -extract harness.bundleId raw -o - "$reinstalled_evidence")
+    reinstalled_listen=$(/usr/bin/plutil -extract permissions.inputListening raw -o - "$reinstalled_evidence")
+    reinstalled_post=$(/usr/bin/plutil -extract permissions.eventPosting raw -o - "$reinstalled_evidence")
+    reinstalled_ax=$(/usr/bin/plutil -extract permissions.accessibility raw -o - "$reinstalled_evidence")
+    reinstalled_prompt=$(/usr/bin/plutil -extract permissions.promptRequested raw -o - "$reinstalled_evidence")
+    if [[ -z $baseline_cdhash || $baseline_cdhash != $reinstalled_cdhash ]]; then
+      print -u2 -- "Reinstalled harness CodeDirectory did not match the removed signed artifact."
+      exit 1
+    fi
+    if [[ $baseline_requirement != $reinstalled_requirement ]]; then
+      print -u2 -- "Designated requirement changed across the signed reinstall."
+      exit 1
+    fi
+    if [[ $baseline_path != $app_binary || $reinstalled_path != $app_binary || $baseline_bundle != com.automacroclicker.phase0.harness || $reinstalled_bundle != $baseline_bundle ]]; then
+      print -u2 -- "Signed reinstall did not preserve the canonical app path and bundle identity."
+      exit 1
+    fi
+    if [[ $reinstalled_listen != true || $reinstalled_post != true || $reinstalled_ax != true || $reinstalled_prompt != false ]]; then
+      print -u2 -- "At least one TCC permission was not retained across the nonprompting signed reinstall."
+      exit 1
+    fi
+    /usr/bin/plutil -create xml1 "$reinstall_verdict_tmp"
+    /usr/bin/plutil -insert schemaVersion -integer 1 "$reinstall_verdict_tmp"
+    /usr/bin/plutil -insert baselineExecutableSha256 -string "$baseline_hash" "$reinstall_verdict_tmp"
+    /usr/bin/plutil -insert reinstalledExecutableSha256 -string "$reinstalled_hash" "$reinstall_verdict_tmp"
+    /usr/bin/plutil -insert baselineCdHash -string "$baseline_cdhash" "$reinstall_verdict_tmp"
+    /usr/bin/plutil -insert reinstalledCdHash -string "$reinstalled_cdhash" "$reinstall_verdict_tmp"
+    /usr/bin/plutil -insert designatedRequirement -string "$reinstalled_requirement" "$reinstall_verdict_tmp"
+    /usr/bin/plutil -insert canonicalExecutablePath -string "$reinstalled_path" "$reinstall_verdict_tmp"
+    /usr/bin/plutil -insert bundleId -string "$reinstalled_bundle" "$reinstall_verdict_tmp"
+    /usr/bin/plutil -insert permissionsRetained -bool true "$reinstall_verdict_tmp"
+    /usr/bin/plutil -insert promptsRequested -bool false "$reinstall_verdict_tmp"
+    /usr/bin/plutil -insert removedBundlePath -string "$removed_app_dir" "$reinstall_verdict_tmp"
+    /usr/bin/plutil -insert passed -bool true "$reinstall_verdict_tmp"
+    /usr/bin/plutil -lint "$reinstall_verdict_tmp" >/dev/null
+    [[ $(/usr/bin/plutil -extract schemaVersion raw -o - "$reinstall_verdict_tmp") == 1 ]]
+    [[ $(/usr/bin/plutil -extract baselineCdHash raw -o - "$reinstall_verdict_tmp") == $baseline_cdhash ]]
+    [[ $(/usr/bin/plutil -extract reinstalledCdHash raw -o - "$reinstall_verdict_tmp") == $reinstalled_cdhash ]]
+    [[ $(/usr/bin/plutil -extract designatedRequirement raw -o - "$reinstall_verdict_tmp") == $reinstalled_requirement ]]
+    [[ $(/usr/bin/plutil -extract canonicalExecutablePath raw -o - "$reinstall_verdict_tmp") == $reinstalled_path ]]
+    [[ $(/usr/bin/plutil -extract bundleId raw -o - "$reinstall_verdict_tmp") == $reinstalled_bundle ]]
+    [[ $(/usr/bin/plutil -extract permissionsRetained raw -o - "$reinstall_verdict_tmp") == true ]]
+    [[ $(/usr/bin/plutil -extract promptsRequested raw -o - "$reinstall_verdict_tmp") == false ]]
+    [[ $(/usr/bin/plutil -extract removedBundlePath raw -o - "$reinstall_verdict_tmp") == $removed_app_dir ]]
+    [[ $(/usr/bin/plutil -extract passed raw -o - "$reinstall_verdict_tmp") == true ]]
+    reinstall_restore_needed=0
+    trap - EXIT INT TERM HUP
+    /bin/mv "$reinstall_verdict_tmp" "$reinstall_verdict"
+    print -- "Signed-reinstall evidence: $reinstall_dir"
+    ;;
   display-monitor)
     build_harness
     if [[ ${AMC_MACOS_PHASE0:-} != 1 ]]; then
@@ -1506,7 +1643,7 @@ case "$command_name" in
     print -- "Target evidence and wrapper verdict: $inventory_dir"
     ;;
   *)
-    print -u2 -- "Usage: scripts/macos-phase0.sh [build|msrv|cross-check|verify|preflight|emergency-probe|emergency-load-probe|lifecycle-probe|lifecycle-cleanup-probe|lifecycle-emergency-probe|permission-cleanup-probe|termination-cleanup-probe|request-permissions|permission-monitor|signed-update|display-monitor|inventory|focus-target|ambiguity-refusal|protected-refusal|global-normal-gate|global-protected-refusal|global-pointer-overlay-refusal|global-ambiguity-refusal|stale-identity|hash-mismatch-refusal|post-key-probe|post-pointer-probe|post-scroll-probe|pointer-overlay-refusal|same-process-focus-refusal|same-pid-exec-refusal|window-recreation-refusal|record-replay-probe|recording-emergency-probe|process-death-before-down|process-death-after-down|target]"
+    print -u2 -- "Usage: scripts/macos-phase0.sh [build|msrv|cross-check|verify|preflight|emergency-probe|emergency-load-probe|lifecycle-probe|lifecycle-cleanup-probe|lifecycle-emergency-probe|permission-cleanup-probe|termination-cleanup-probe|request-permissions|permission-monitor|signed-update|signed-reinstall|display-monitor|inventory|focus-target|ambiguity-refusal|protected-refusal|global-normal-gate|global-protected-refusal|global-pointer-overlay-refusal|global-ambiguity-refusal|stale-identity|hash-mismatch-refusal|post-key-probe|post-pointer-probe|post-scroll-probe|pointer-overlay-refusal|same-process-focus-refusal|same-pid-exec-refusal|window-recreation-refusal|record-replay-probe|recording-emergency-probe|process-death-before-down|process-death-after-down|target]"
     exit 2
     ;;
 esac
