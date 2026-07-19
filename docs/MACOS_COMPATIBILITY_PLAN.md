@@ -138,9 +138,14 @@ acceptance and keeps the remaining manual and hardware cases open.
   left by path/hash/launch-date comparisons. A companion headless exit/relaunch
   test requires `NOTE_EXIT` refusal and explicit observed-PID mismatch rejection;
   the signed GUI same-PID exec fixture also passed once an active display was
-  available, with `NOTE_EXEC` observed and no dispatch issued. A deterministic
-  target fixture recreates the selected window with the same process, title, and
-  exact frame but a new native window ID. Its signed GUI probe passed repeatedly:
+  available, with `NOTE_EXEC` observed and no dispatch issued. A signed
+  LaunchServices relaunch probe also passed repeatedly: the retained monitor
+  refused the selected process's `NOTE_EXIT` before pending-down reservation,
+  while the wrapper proved the same signed bundle returned with a distinct PID,
+  launch date, and native window ID and neither instance received marked input.
+  A deterministic target fixture recreates the selected window with the same
+  process, title, and exact frame but a new native window ID. Its signed GUI
+  probe passed repeatedly:
   the replacement was active and key, the stale selected-window identity was
   refused before pending-down reservation, and no marked input reached the
   target. Target death immediately after marked F13-down did not prevent the
