@@ -491,6 +491,20 @@ AMC_MACOS_PHASE0=1 AMC_MACOS_PHASE0_POST=1 \
   scripts/macos-phase0.sh same-pid-exec-refusal
 ```
 
+The signed process-relaunch fixture uses a bounded shell coordinator to request
+orderly termination of the exact selected target through its app-owned stop
+file, then launches the same signed bundle again through LaunchServices into a
+separate evidence file. The retained monitor must observe `NOTE_EXIT` and refuse
+before pending-down reservation. The wrapper independently requires a live
+replacement with a different PID, launch date, and native window ID, verifies
+the live executable path and saved binary hash plus the signed bundle, and
+rejects any marked input in either process:
+
+```sh
+AMC_MACOS_PHASE0=1 AMC_MACOS_PHASE0_POST=1 \
+  scripts/macos-phase0.sh process-relaunch-refusal
+```
+
 The window-recreation fixture closes and replaces the selected window inside the
 same process with the same title and frame, then acknowledges that the new native
 window ID is focused. The retained AX element and saved CG window ID must fail the

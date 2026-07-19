@@ -497,13 +497,13 @@ case "$command_name" in
       exit 1
     fi
     ;;
-  inventory|focus-target|ambiguity-refusal|protected-refusal|global-normal-gate|global-protected-refusal|global-pointer-overlay-refusal|global-ambiguity-refusal|stale-identity|hash-mismatch-refusal|post-key-probe|post-pointer-probe|post-scroll-probe|pointer-overlay-refusal|same-process-focus-refusal|same-pid-exec-refusal|window-recreation-refusal|record-replay-probe|recording-emergency-probe|lifecycle-cleanup-probe|lifecycle-emergency-probe|permission-cleanup-probe|termination-cleanup-probe|process-death-before-down|process-death-after-down)
+  inventory|focus-target|ambiguity-refusal|protected-refusal|global-normal-gate|global-protected-refusal|global-pointer-overlay-refusal|global-ambiguity-refusal|stale-identity|hash-mismatch-refusal|post-key-probe|post-pointer-probe|post-scroll-probe|pointer-overlay-refusal|same-process-focus-refusal|same-pid-exec-refusal|process-relaunch-refusal|window-recreation-refusal|record-replay-probe|recording-emergency-probe|lifecycle-cleanup-probe|lifecycle-emergency-probe|permission-cleanup-probe|termination-cleanup-probe|process-death-before-down|process-death-after-down)
     build_harness
     if [[ ${AMC_MACOS_PHASE0:-} != 1 ]]; then
       print -u2 -- "Set AMC_MACOS_PHASE0=1 to opt in to the live target inventory."
       exit 1
     fi
-    if [[ ( $command_name == post-*-probe || $command_name == pointer-overlay-refusal || $command_name == same-process-focus-refusal || $command_name == same-pid-exec-refusal || $command_name == window-recreation-refusal || $command_name == record-replay-probe || $command_name == recording-emergency-probe || $command_name == lifecycle-*-probe || $command_name == permission-cleanup-probe || $command_name == termination-cleanup-probe || $command_name == process-death-after-down ) && ${AMC_MACOS_PHASE0_POST:-} != 1 ]]; then
+    if [[ ( $command_name == post-*-probe || $command_name == pointer-overlay-refusal || $command_name == same-process-focus-refusal || $command_name == same-pid-exec-refusal || $command_name == process-relaunch-refusal || $command_name == window-recreation-refusal || $command_name == record-replay-probe || $command_name == recording-emergency-probe || $command_name == lifecycle-*-probe || $command_name == permission-cleanup-probe || $command_name == termination-cleanup-probe || $command_name == process-death-after-down ) && ${AMC_MACOS_PHASE0_POST:-} != 1 ]]; then
       print -u2 -- "Set AMC_MACOS_PHASE0_POST=1 for a selected-window live posting probe."
       exit 1
     fi
@@ -520,6 +520,9 @@ case "$command_name" in
     overlay_pid=0
     focus_switch_file="$inventory_dir/focus-switch"
     exec_file="$inventory_dir/same-pid-exec"
+    relaunch_file="$inventory_dir/process-relaunch"
+    relaunch_evidence="$inventory_dir/relaunched-target.jsonl"
+    relaunch_stop_file="$inventory_dir/relaunched-target-stop"
     window_recreate_file="$inventory_dir/window-recreate"
     target_sha256=$(/usr/bin/shasum -a 256 "$target_binary" | /usr/bin/cut -d ' ' -f 1)
     if [[ -e $inventory_dir ]]; then
@@ -562,6 +565,8 @@ case "$command_name" in
     harness_ready_evidence=
     harness_run_token=
     harness_expected_command=
+    relaunch_coordinator_pid=0
+    relaunched_target_pid=0
     scroll_remapper_monitor_pid=0
     known_scroll_remapper_active() {
       /usr/bin/pgrep -f '^/Applications/Mouse Glide.app/Contents/MacOS/Mouse Glide$' >/dev/null
@@ -576,27 +581,84 @@ case "$command_name" in
       wait "$scroll_remapper_monitor_pid" 2>/dev/null || true
       scroll_remapper_monitor_pid=0
     }
+    stop_relaunch_coordinator() {
+      if [[ $relaunch_coordinator_pid == 0 ]]; then
+        return
+      fi
+      if /bin/kill -0 "$relaunch_coordinator_pid" 2>/dev/null; then
+        /bin/kill -TERM "$relaunch_coordinator_pid" 2>/dev/null || true
+      fi
+      wait "$relaunch_coordinator_pid" 2>/dev/null || true
+      relaunch_coordinator_pid=0
+    }
     stop_inventory_target() {
       if [[ $target_pid == 0 ]]; then
         return
       fi
       /usr/bin/touch "$stop_file"
+      if [[ $command_name == process-relaunch-refusal ]]; then
+        /usr/bin/touch "$relaunch_stop_file"
+      fi
       if [[ $command_name == pointer-overlay-refusal || $command_name == global-pointer-overlay-refusal ]]; then
         /usr/bin/touch "$overlay_stop_file"
       fi
-      for _ in {1..100}; do
-        if [[ $target_pid != 0 ]] && ! /bin/kill -0 "$target_pid" 2>/dev/null; then
+      local cleanup_target_live
+      local cleanup_relaunch_live
+      local cleanup_relaunch_pid
+      local cleanup_relaunch_executable
+      local cleanup_relaunch_asn
+      local cleanup_relaunch_asn_pid
+      local wait_for_delayed_relaunch=0
+      if [[ $command_name == process-relaunch-refusal && -e $relaunch_file && $relaunched_target_pid == 0 ]]; then
+        wait_for_delayed_relaunch=1
+      fi
+      for cleanup_attempt in {1..100}; do
+        cleanup_target_live=0
+        cleanup_relaunch_live=0
+        if [[ $target_pid != 0 ]] && /bin/kill -0 "$target_pid" 2>/dev/null; then
+          cleanup_target_live=1
+        fi
+        cleanup_relaunch_pid=$relaunched_target_pid
+        if [[ $command_name == process-relaunch-refusal ]]; then
+          cleanup_relaunch_asn=$(/usr/bin/lsappinfo find bundleID=com.automacroclicker.phase0.target 2>/dev/null || true)
+          cleanup_relaunch_asn_pid=$(/usr/bin/lsappinfo info -only pid "$cleanup_relaunch_asn" 2>/dev/null \
+            | /usr/bin/sed -n 's/.*"pid"=\([0-9][0-9]*\).*/\1/p')
+          if [[ ( $cleanup_relaunch_pid != <-> || $cleanup_relaunch_pid == 0 ) \
+            && $cleanup_relaunch_asn_pid == <-> && $cleanup_relaunch_asn_pid != 0 \
+            && $cleanup_relaunch_asn_pid != $selected_target_pid ]]; then
+            cleanup_relaunch_pid=$cleanup_relaunch_asn_pid
+          fi
+          if [[ $cleanup_relaunch_pid == <-> && $cleanup_relaunch_pid != 0 \
+            && $cleanup_relaunch_pid != $selected_target_pid ]]; then
+            wait_for_delayed_relaunch=0
+          fi
+          if [[ $cleanup_relaunch_pid == <-> && $cleanup_relaunch_pid != 0 \
+            && $cleanup_relaunch_pid != $selected_target_pid \
+            && $cleanup_relaunch_pid != $target_pid ]]; then
+            if /bin/kill -0 "$cleanup_relaunch_pid" 2>/dev/null; then
+              cleanup_relaunch_executable=$(/bin/ps -p "$cleanup_relaunch_pid" -o comm= 2>/dev/null \
+                | /usr/bin/sed 's/^[[:space:]]*//;s/[[:space:]]*$//' || true)
+              if [[ -n $cleanup_relaunch_executable && $cleanup_relaunch_executable != $target_binary ]]; then
+                print -u2 -- "Relaunch cleanup found a live bundle PID with an unexpected executable; refusing to attribute it to this run."
+                return 1
+              fi
+              cleanup_relaunch_live=1
+            fi
+          fi
+        fi
+        if [[ $cleanup_target_live == 0 && $cleanup_relaunch_live == 0 \
+          && ! ( $wait_for_delayed_relaunch == 1 && $cleanup_attempt -lt 100 ) ]]; then
           return
         fi
         /bin/sleep 0.05
       done
       print -u2 -- "Disposable target did not terminate orderly within five seconds."
-      print -u2 -- "No signal was sent because the PID may have been recycled; close the target manually if it remains open."
+      print -u2 -- "No signal was sent because a target PID may have been recycled."
       return 1
     }
     release_inventory_f13_if_needed() {
       case "$command_name" in
-        post-key-probe|same-process-focus-refusal|same-pid-exec-refusal|window-recreation-refusal|lifecycle-cleanup-probe|lifecycle-emergency-probe|permission-cleanup-probe|termination-cleanup-probe|process-death-after-down) ;;
+        post-key-probe|same-process-focus-refusal|same-pid-exec-refusal|process-relaunch-refusal|window-recreation-refusal|lifecycle-cleanup-probe|lifecycle-emergency-probe|permission-cleanup-probe|termination-cleanup-probe|process-death-after-down) ;;
         *) return ;;
       esac
       release_state=$(/usr/bin/swift -e 'import CoreGraphics; print(CGEventSource.keyState(.combinedSessionState, key: 105) ? "down" : "up")' 2>/dev/null || true)
@@ -773,6 +835,7 @@ case "$command_name" in
     }
     cleanup_inventory() {
       stop_scroll_remapper_monitor
+      stop_relaunch_coordinator
       if [[ -f $wrapper_evidence ]]; then
         wrapper_complete=$(/usr/bin/plutil -extract shellValidationComplete raw -o - "$wrapper_evidence" 2>/dev/null || true)
         if [[ $wrapper_complete != true ]]; then
@@ -899,11 +962,12 @@ case "$command_name" in
       exit 1
     fi
     target_pid=$(/usr/bin/plutil -extract processId raw -o - "$target_evidence")
+    selected_target_pid=$target_pid
     target_launch_date=$(/usr/bin/plutil -extract launchDateUnixSeconds raw -o - "$target_evidence")
     ambiguity_window_id=$(/usr/bin/plutil -extract ambiguityWindowId raw -o - "$target_evidence")
     ambiguity_peer_window_id=$(/usr/bin/plutil -extract ambiguityPeerWindowId raw -o - "$target_evidence")
 
-    if [[ $command_name == focus-target || $command_name == ambiguity-refusal || $command_name == protected-refusal || $command_name == global-*-gate || $command_name == global-protected-refusal || $command_name == global-pointer-overlay-refusal || $command_name == global-ambiguity-refusal || $command_name == post-*-probe || $command_name == pointer-overlay-refusal || $command_name == same-process-focus-refusal || $command_name == same-pid-exec-refusal || $command_name == window-recreation-refusal || $command_name == record-replay-probe || $command_name == recording-emergency-probe || $command_name == lifecycle-*-probe || $command_name == permission-cleanup-probe || $command_name == termination-cleanup-probe || $command_name == process-death-after-down ]]; then
+    if [[ $command_name == focus-target || $command_name == ambiguity-refusal || $command_name == protected-refusal || $command_name == global-*-gate || $command_name == global-protected-refusal || $command_name == global-pointer-overlay-refusal || $command_name == global-ambiguity-refusal || $command_name == post-*-probe || $command_name == pointer-overlay-refusal || $command_name == same-process-focus-refusal || $command_name == same-pid-exec-refusal || $command_name == process-relaunch-refusal || $command_name == window-recreation-refusal || $command_name == record-replay-probe || $command_name == recording-emergency-probe || $command_name == lifecycle-*-probe || $command_name == permission-cleanup-probe || $command_name == termination-cleanup-probe || $command_name == process-death-after-down ]]; then
       /usr/bin/open -b com.automacroclicker.phase0.target
       /bin/sleep 0.75
     fi
@@ -960,7 +1024,7 @@ case "$command_name" in
         "AMC_MACOS_PHASE0_AMBIGUITY_WINDOW_ID=$ambiguity_window_id" \
         "AMC_MACOS_PHASE0_AMBIGUITY_PEER_WINDOW_ID=$ambiguity_peer_window_id" \
         "AMC_MACOS_PHASE0_TARGET_WINDOW_ID=$target_window_id"
-    elif [[ $command_name == post-key-probe || $command_name == post-pointer-probe || $command_name == post-scroll-probe || $command_name == pointer-overlay-refusal || $command_name == same-process-focus-refusal || $command_name == same-pid-exec-refusal || $command_name == window-recreation-refusal || $command_name == record-replay-probe || $command_name == recording-emergency-probe || $command_name == lifecycle-*-probe || $command_name == permission-cleanup-probe || $command_name == termination-cleanup-probe || $command_name == process-death-after-down ]]; then
+    elif [[ $command_name == post-key-probe || $command_name == post-pointer-probe || $command_name == post-scroll-probe || $command_name == pointer-overlay-refusal || $command_name == same-process-focus-refusal || $command_name == same-pid-exec-refusal || $command_name == process-relaunch-refusal || $command_name == window-recreation-refusal || $command_name == record-replay-probe || $command_name == recording-emergency-probe || $command_name == lifecycle-*-probe || $command_name == permission-cleanup-probe || $command_name == termination-cleanup-probe || $command_name == process-death-after-down ]]; then
       target_window_id=$(/usr/bin/plutil -extract focusWindowId raw -o - "$target_evidence")
       require_inventory_harness_bundle preflight "$topology_evidence" \
         AMC_MACOS_PHASE0_EXPECTED_IDENTITY_MATCH=true \
@@ -1009,6 +1073,38 @@ case "$command_name" in
       )
       if [[ $command_name == same-pid-exec-refusal ]]; then
         harness_environment+=("AMC_MACOS_PHASE0_TARGET_EXEC_FILE=$exec_file")
+      fi
+      if [[ $command_name == process-relaunch-refusal ]]; then
+        harness_environment+=("AMC_MACOS_PHASE0_TARGET_RELAUNCH_FILE=$relaunch_file")
+        (
+          for _ in {1..1000}; do
+            if [[ -e $relaunch_file ]]; then
+              break
+            fi
+            /bin/sleep 0.005
+          done
+          if [[ ! -e $relaunch_file ]]; then
+            print -u2 -- "Harness did not request the signed target relaunch within five seconds."
+            exit 1
+          fi
+          /usr/bin/touch "$stop_file"
+          for _ in {1..1000}; do
+            if ! /bin/kill -0 "$target_pid" 2>/dev/null; then
+              break
+            fi
+            /bin/sleep 0.005
+          done
+          if /bin/kill -0 "$target_pid" 2>/dev/null; then
+            print -u2 -- "Original signed target did not terminate before relaunch."
+            exit 1
+          fi
+          /usr/bin/open -n \
+            --env AMC_MACOS_PHASE0=1 \
+            --env "AMC_MACOS_PHASE0_TARGET_EVIDENCE=$relaunch_evidence" \
+            --env "AMC_MACOS_PHASE0_TARGET_STOP_FILE=$relaunch_stop_file" \
+            "$target_app_dir"
+        ) &
+        relaunch_coordinator_pid=$!
       fi
       if [[ $command_name == window-recreation-refusal ]]; then
         harness_environment+=("AMC_MACOS_PHASE0_TARGET_WINDOW_RECREATE_FILE=$window_recreate_file")
@@ -1086,6 +1182,61 @@ case "$command_name" in
         harness_open_pid=0
       else
         require_inventory_harness_bundle "$harness_command" "$harness_evidence" "${harness_environment[@]}"
+      fi
+      if [[ $command_name == process-relaunch-refusal ]]; then
+        if ! wait "$relaunch_coordinator_pid"; then
+          relaunch_coordinator_pid=0
+          print -u2 -- "Signed target relaunch coordinator failed."
+          exit 1
+        fi
+        relaunch_coordinator_pid=0
+        if [[ ${AMC_MACOS_PHASE0_RELAUNCH_FAIL_AFTER_LAUNCH:-} == 1 ]]; then
+          print -u2 -- "Injected process-relaunch failure after LaunchServices accepted the replacement."
+          false
+        fi
+        relaunch_ready=0
+        relaunch_live_identity=0
+        for _ in {1..1000}; do
+          if [[ -s $relaunch_evidence ]]; then
+            relaunched_target_pid=$(/usr/bin/plutil -extract processId raw -o - "$relaunch_evidence" 2>/dev/null || true)
+            relaunched_target_bundle=$(/usr/bin/plutil -extract bundleId raw -o - "$relaunch_evidence" 2>/dev/null || true)
+            relaunched_target_window=$(/usr/bin/plutil -extract focusWindowId raw -o - "$relaunch_evidence" 2>/dev/null || true)
+            relaunched_target_launch_date=$(/usr/bin/plutil -extract launchDateUnixSeconds raw -o - "$relaunch_evidence" 2>/dev/null || true)
+            if [[ $relaunched_target_pid == <-> && $relaunched_target_bundle == com.automacroclicker.phase0.target ]]; then
+              relaunch_ready=1
+              relaunched_asn=$(/usr/bin/lsappinfo find bundleID=com.automacroclicker.phase0.target 2>/dev/null || true)
+              relaunched_asn_pid=$(/usr/bin/lsappinfo info -only pid "$relaunched_asn" 2>/dev/null \
+                | /usr/bin/sed -n 's/.*"pid"=\([0-9][0-9]*\).*/\1/p')
+              if [[ $relaunched_asn_pid == $relaunched_target_pid ]] && /bin/kill -0 "$relaunched_target_pid" 2>/dev/null; then
+                relaunch_live_identity=1
+                break
+              fi
+            fi
+          fi
+          /bin/sleep 0.005
+        done
+        relaunched_target_executable=
+        relaunched_target_sha256=
+        if [[ $relaunch_ready == 1 && $relaunch_live_identity == 1 ]]; then
+          /usr/bin/codesign --verify --deep --strict "$target_app_dir"
+          relaunched_target_executable=$(/bin/ps -p "$relaunched_target_pid" -o comm= 2>/dev/null \
+            | /usr/bin/sed 's/^[[:space:]]*//;s/[[:space:]]*$//' || true)
+          relaunched_target_sha256=$(/usr/bin/shasum -a 256 "$target_binary" 2>/dev/null \
+            | /usr/bin/cut -d ' ' -f 1 || true)
+        fi
+        if [[ $relaunch_ready != 1 || $relaunch_live_identity != 1 \
+          || $relaunched_target_pid == $selected_target_pid \
+          || $relaunched_target_executable != $target_binary \
+          || $relaunched_target_sha256 != $target_sha256 \
+          || $relaunched_target_window != <-> \
+          || $relaunched_target_window == $target_window_id \
+          || -z $relaunched_target_launch_date \
+          || $relaunched_target_launch_date == $target_launch_date ]]; then
+          print -u2 -- "Relaunched signed target did not expose a distinct live process/window identity."
+          exit 1
+        fi
+        target_pid=$relaunched_target_pid
+        stop_file=$relaunch_stop_file
       fi
       if [[ $command_name == post-scroll-probe ]]; then
         if known_scroll_remapper_active; then
@@ -1214,6 +1365,26 @@ case "$command_name" in
       fi
       if rg -q '"kind":"targetInputObserved".*"sourceUserData":71800097622064' "$target_evidence"; then
         print -u2 -- "Marked input reached the target after its same-PID exec transition."
+        exit 1
+      fi
+    fi
+    if [[ $command_name == process-relaunch-refusal ]]; then
+      focus_status=$(/usr/bin/plutil -extract target.focus.status raw -o - "$harness_evidence")
+      cleanup_status=$(/usr/bin/plutil -extract target.focus.posting.cleanupStatus raw -o - "$harness_evidence")
+      monitor_registered=$(/usr/bin/plutil -extract target.focus.posting.processEventMonitorRegistered raw -o - "$harness_evidence")
+      exec_observed=$(/usr/bin/plutil -extract target.focus.posting.samePidExecObserved raw -o - "$harness_evidence")
+      pending_down=$(/usr/bin/plutil -extract target.focus.posting.pendingDownReserved raw -o - "$harness_evidence")
+      down_issued=$(/usr/bin/plutil -extract target.focus.posting.downPostIssued raw -o - "$harness_evidence")
+      release_issued=$(/usr/bin/plutil -extract target.focus.posting.releasePostIssued raw -o - "$harness_evidence")
+      if [[ $focus_status != dispatchRefused || $cleanup_status != targetExitRefused \
+        || $monitor_registered != true || $exec_observed != false \
+        || $pending_down != false || $down_issued != false || $release_issued != false \
+        || $relaunched_target_pid == $selected_target_pid ]]; then
+        print -u2 -- "Original signed process exit was not refused before the replacement launched; status: $focus_status"
+        exit 1
+      fi
+      if rg -q '"kind":"targetInputObserved".*"sourceUserData":71800097622064' "$target_evidence" "$relaunch_evidence"; then
+        print -u2 -- "Marked input reached the original or relaunched target."
         exit 1
       fi
     fi
@@ -1632,7 +1803,13 @@ case "$command_name" in
       fi
     fi
     stop_inventory_target
-    if ! rg -q '"kind":"targetTerminating"' "$target_evidence"; then
+    if [[ $command_name == process-relaunch-refusal ]]; then
+      if ! rg -q '"kind":"targetTerminating"' "$target_evidence" \
+        || ! rg -q '"kind":"targetTerminating"' "$relaunch_evidence"; then
+        print -u2 -- "Original and relaunched targets did not both record orderly termination."
+        exit 1
+      fi
+    elif ! rg -q '"kind":"targetTerminating"' "$target_evidence"; then
       print -u2 -- "Disposable target did not record orderly termination."
       exit 1
     fi
@@ -1643,7 +1820,7 @@ case "$command_name" in
     print -- "Target evidence and wrapper verdict: $inventory_dir"
     ;;
   *)
-    print -u2 -- "Usage: scripts/macos-phase0.sh [build|msrv|cross-check|verify|preflight|emergency-probe|emergency-load-probe|lifecycle-probe|lifecycle-cleanup-probe|lifecycle-emergency-probe|permission-cleanup-probe|termination-cleanup-probe|request-permissions|permission-monitor|signed-update|signed-reinstall|display-monitor|inventory|focus-target|ambiguity-refusal|protected-refusal|global-normal-gate|global-protected-refusal|global-pointer-overlay-refusal|global-ambiguity-refusal|stale-identity|hash-mismatch-refusal|post-key-probe|post-pointer-probe|post-scroll-probe|pointer-overlay-refusal|same-process-focus-refusal|same-pid-exec-refusal|window-recreation-refusal|record-replay-probe|recording-emergency-probe|process-death-before-down|process-death-after-down|target]"
+    print -u2 -- "Usage: scripts/macos-phase0.sh [build|msrv|cross-check|verify|preflight|emergency-probe|emergency-load-probe|lifecycle-probe|lifecycle-cleanup-probe|lifecycle-emergency-probe|permission-cleanup-probe|termination-cleanup-probe|request-permissions|permission-monitor|signed-update|signed-reinstall|display-monitor|inventory|focus-target|ambiguity-refusal|protected-refusal|global-normal-gate|global-protected-refusal|global-pointer-overlay-refusal|global-ambiguity-refusal|stale-identity|hash-mismatch-refusal|post-key-probe|post-pointer-probe|post-scroll-probe|pointer-overlay-refusal|same-process-focus-refusal|same-pid-exec-refusal|process-relaunch-refusal|window-recreation-refusal|record-replay-probe|recording-emergency-probe|process-death-before-down|process-death-after-down|target]"
     exit 2
     ;;
 esac

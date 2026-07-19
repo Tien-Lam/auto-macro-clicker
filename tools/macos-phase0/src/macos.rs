@@ -64,6 +64,7 @@ const EXPECTED_IDENTITY_MATCH_ENV: &str = "AMC_MACOS_PHASE0_EXPECTED_IDENTITY_MA
 const LIFECYCLE_EVENT_ENV: &str = "AMC_MACOS_PHASE0_LIFECYCLE_EVENT";
 const TARGET_FOCUS_SWITCH_FILE_ENV: &str = "AMC_MACOS_PHASE0_TARGET_FOCUS_SWITCH_FILE";
 const TARGET_EXEC_FILE_ENV: &str = "AMC_MACOS_PHASE0_TARGET_EXEC_FILE";
+const TARGET_RELAUNCH_FILE_ENV: &str = "AMC_MACOS_PHASE0_TARGET_RELAUNCH_FILE";
 const TARGET_WINDOW_RECREATE_FILE_ENV: &str = "AMC_MACOS_PHASE0_TARGET_WINDOW_RECREATE_FILE";
 const EXPECTED_OVERLAY_PID_ENV: &str = "AMC_MACOS_PHASE0_EXPECTED_OVERLAY_PID";
 const HARNESS_BUNDLE_ID: &str = "com.automacroclicker.phase0.harness";
@@ -551,6 +552,7 @@ enum ExpectedProbeOutcome {
     LifecycleEmergencyCleanup,
     FocusChangeRefusal,
     SamePidExecRefusal,
+    ProcessRelaunchRefusal,
     WindowRecreationRefusal,
     GlobalDestinationAllowed,
     GlobalProtectedRefusal,
@@ -750,7 +752,7 @@ pub fn run() -> HarnessResult<()> {
     let command = args.next().unwrap_or_else(|| "preflight".to_owned());
     if args.next().is_some() {
         return Err(
-            "usage: amc-macos-phase0 [preflight|request-permissions|emergency-probe|lifecycle-probe|lifecycle-cleanup-probe|lifecycle-emergency-probe|permission-cleanup-probe|termination-cleanup-probe|protected-refusal|global-normal-gate|global-protected-refusal|global-pointer-overlay-refusal|global-ambiguity-refusal|post-key-probe|post-pointer-probe|post-scroll-probe|pointer-overlay-refusal|same-process-focus-refusal|same-pid-exec-refusal|window-recreation-refusal|record-replay-probe|recording-emergency-probe]".into(),
+            "usage: amc-macos-phase0 [preflight|request-permissions|emergency-probe|lifecycle-probe|lifecycle-cleanup-probe|lifecycle-emergency-probe|permission-cleanup-probe|termination-cleanup-probe|protected-refusal|global-normal-gate|global-protected-refusal|global-pointer-overlay-refusal|global-ambiguity-refusal|post-key-probe|post-pointer-probe|post-scroll-probe|pointer-overlay-refusal|same-process-focus-refusal|same-pid-exec-refusal|process-relaunch-refusal|window-recreation-refusal|record-replay-probe|recording-emergency-probe]".into(),
         );
     }
 
@@ -928,6 +930,18 @@ pub fn run() -> HarnessResult<()> {
                 false,
                 false,
                 ExpectedProbeOutcome::SamePidExecRefusal,
+            )
+        }
+        "process-relaunch-refusal" => {
+            require_post_opt_in()?;
+            require_post_target_context()?;
+            (
+                false,
+                PostProbeKind::Key,
+                false,
+                false,
+                false,
+                ExpectedProbeOutcome::ProcessRelaunchRefusal,
             )
         }
         "window-recreation-refusal" => {
@@ -1363,6 +1377,23 @@ fn validate_probe(
             });
         if !expected_refusal {
             return Err("same-PID same-binary exec was not observed and refused before dispatch");
+        }
+    } else if expected_outcome == ExpectedProbeOutcome::ProcessRelaunchRefusal {
+        let expected_refusal = evidence
+            .target
+            .as_ref()
+            .and_then(|target| target.focus.as_ref())
+            .and_then(|focus| focus.posting.as_ref())
+            .is_some_and(|posting| {
+                posting.cleanup_status == "targetExitRefused"
+                    && posting.process_event_monitor_registered
+                    && !posting.same_pid_exec_observed
+                    && !posting.pending_down_reserved
+                    && !posting.down_post_issued
+                    && !posting.release_post_issued
+            });
+        if !expected_refusal {
+            return Err("target exit was not observed and refused before signed relaunch");
         }
     } else if expected_outcome == ExpectedProbeOutcome::WindowRecreationRefusal {
         let expected_refusal = evidence
@@ -2592,6 +2623,25 @@ fn post_key_down_up_probe(
         evidence.cleanup_status = "windowRecreationFixtureFailed";
         evidence.error = Some(error);
         return evidence;
+    }
+    match trigger_process_relaunch_fixture(process_event_monitor) {
+        Ok(Some(ProcessIdentityEvent::Exit)) => {
+            evidence.cleanup_status = "targetExitRefused";
+            evidence.error = Some("target exited before signed relaunch dispatch".to_owned());
+            return evidence;
+        }
+        Ok(Some(ProcessIdentityEvent::Exec)) => {
+            evidence.same_pid_exec_observed = true;
+            evidence.cleanup_status = "unexpectedExecDuringRelaunch";
+            evidence.error = Some("target executed a new image instead of exiting".to_owned());
+            return evidence;
+        }
+        Ok(None) => {}
+        Err(error) => {
+            evidence.cleanup_status = "processRelaunchFixtureFailed";
+            evidence.error = Some(error);
+            return evidence;
+        }
     }
     match trigger_same_pid_exec_fixture(process_event_monitor) {
         Ok(Some(ProcessIdentityEvent::Exec)) => {
@@ -4732,6 +4782,28 @@ fn trigger_same_pid_exec_fixture(
     monitor
         .wait_for_identity_change(Duration::from_secs(2))?
         .ok_or_else(|| "target did not emit NOTE_EXEC within the fixture deadline".to_owned())
+        .map(Some)
+}
+
+fn trigger_process_relaunch_fixture(
+    monitor: &ProcessEventMonitor,
+) -> Result<Option<ProcessIdentityEvent>, String> {
+    let Some(path) = env::var_os(TARGET_RELAUNCH_FILE_ENV) else {
+        return Ok(None);
+    };
+    let path = PathBuf::from(path);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|error| format!("could not create process-relaunch fixture file: {error}"))?;
+    file.write_all(b"relaunch\n")
+        .map_err(|error| format!("could not write process-relaunch fixture file: {error}"))?;
+    file.sync_all()
+        .map_err(|error| format!("could not sync process-relaunch fixture file: {error}"))?;
+    monitor
+        .wait_for_identity_change(Duration::from_secs(5))?
+        .ok_or_else(|| "target did not emit NOTE_EXIT within the relaunch deadline".to_owned())
         .map(Some)
 }
 
