@@ -151,7 +151,12 @@ acceptance and keeps the remaining manual and hardware cases open.
   unchanged designated requirement, and both signed app runs reported Input
   Monitoring, Post Event, and Accessibility available without prompting. This
   closes the development-signature update gate; Developer ID distribution and
-  clean-user update acceptance remain later release gates.
+  clean-user update acceptance remain later release gates. A nonprompting
+  same-user reinstall probe also passed after moving the generated signed bundle
+  aside and recreating the same code at the canonical path: signed CodeDirectory
+  hash, bundle ID, designated requirement, and all three permissions matched.
+  This does not substitute for TCC reset, `/Applications` uninstall, clean-user,
+  or Developer ID evidence.
 - App-owned signal-aware termination probes observed marked F13-down followed by each
   registered catchable signal (`SIGTERM`, `SIGINT`, and `SIGHUP`), unconditional
   F13-up, and combined-session observed-up before process exit, without permission
