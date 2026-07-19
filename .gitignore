@@ -1,6 +1,7 @@
 node_modules/
 dist/
 src-tauri/target/
+tools/macos-phase0/target/
 src-tauri/gen/
 *.log
 *.tmp
