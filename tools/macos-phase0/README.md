@@ -421,11 +421,13 @@ allowed between them. The target's marked receipt proves delivery of the down;
 combined-session state is queried only after the unconditional release.
 
 The pointer companion additionally computes a point inside the selected current
-CG window, repeats identity/focus/topology validation, and requires system-wide
-public AX hit testing to resolve back to the retained selected window before it
-issues a marked left-button down/up pair at that point. It does not move the cursor
-before those gates. Cleanup releases first and restores the original cursor
-position:
+CG window, requires that point to map to exactly one current active display,
+repeats identity/focus/topology validation, and requires system-wide public AX hit
+testing to resolve back to the retained selected window before it issues a marked
+left-button down/up pair at that point. A point outside every active display or
+inside overlapping/mirrored display bounds is ambiguous and fails closed. It does
+not move the cursor before those gates. Cleanup releases first and restores the
+original cursor position:
 
 ```sh
 AMC_MACOS_PHASE0=1 AMC_MACOS_PHASE0_POST=1 \
@@ -449,6 +451,30 @@ must refuse before F13-down even though PID and application identity are unchang
 ```sh
 AMC_MACOS_PHASE0=1 AMC_MACOS_PHASE0_POST=1 \
   scripts/macos-phase0.sh same-process-focus-refusal
+```
+
+The same-PID exec fixture is the harder process-reuse case. The harness registers
+a retained public kqueue `EVFILT_PROC` monitor for `NOTE_EXEC` and `NOTE_EXIT`,
+then the disposable target replaces itself with the exact same signed binary and
+path. PID, executable hash, and process start/launch observations can all remain
+otherwise indistinguishable. The probe passes only when `NOTE_EXEC` is observed
+and dispatch is refused before the pending-down reservation; no marked input may
+reach the target:
+
+```sh
+AMC_MACOS_PHASE0=1 AMC_MACOS_PHASE0_POST=1 \
+  scripts/macos-phase0.sh same-pid-exec-refusal
+```
+
+The window-recreation fixture closes and replaces the selected window inside the
+same process with the same title and frame, then acknowledges that the new native
+window ID is focused. The retained AX element and saved CG window ID must fail the
+final exact-window gate before pending-down reservation; the wrapper independently
+checks the old and new IDs and rejects any marked input:
+
+```sh
+AMC_MACOS_PHASE0=1 AMC_MACOS_PHASE0_POST=1 \
+  scripts/macos-phase0.sh window-recreation-refusal
 ```
 
 The record/replay companion creates a public listen-only session event tap and

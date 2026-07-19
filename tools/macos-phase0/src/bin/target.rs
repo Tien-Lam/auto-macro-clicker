@@ -12,7 +12,9 @@ mod macos {
     use std::env;
     use std::fs::{self, OpenOptions};
     use std::io::Write;
+    use std::os::unix::process::CommandExt;
     use std::path::{Path, PathBuf};
+    use std::process::Command;
     use std::thread;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -40,6 +42,8 @@ mod macos {
     const GLOBAL_AMBIGUITY_FIXTURE_ENV: &str = "AMC_MACOS_PHASE0_TARGET_GLOBAL_AMBIGUITY_FIXTURE";
     const EXIT_ON_MARKED_DOWN_ENV: &str = "AMC_MACOS_PHASE0_TARGET_EXIT_ON_MARKED_DOWN";
     const FOCUS_SWITCH_FILE_ENV: &str = "AMC_MACOS_PHASE0_TARGET_FOCUS_SWITCH_FILE";
+    const EXEC_FILE_ENV: &str = "AMC_MACOS_PHASE0_TARGET_EXEC_FILE";
+    const WINDOW_RECREATE_FILE_ENV: &str = "AMC_MACOS_PHASE0_TARGET_WINDOW_RECREATE_FILE";
 
     #[derive(Debug)]
     struct TargetIvars {
@@ -80,6 +84,24 @@ mod macos {
         kind: &'static str,
         captured_at_unix_ms: u128,
         process_id: u32,
+    }
+
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct WindowRecreatedEvidence {
+        schema_version: u8,
+        kind: &'static str,
+        captured_at_unix_ms: u128,
+        process_id: u32,
+        replaced_window_id: isize,
+        replacement_window_id: isize,
+        replaced_title: String,
+        replacement_title: String,
+        replaced_frame: RectEvidence,
+        replacement_frame: RectEvidence,
+        replacement_is_key_window: bool,
+        application_active: bool,
+        focused_window_id: Option<isize>,
     }
 
     #[derive(Serialize)]
@@ -290,6 +312,13 @@ mod macos {
             let protected_window_id = protected.windowNumber();
             if let Some(path) = env::var_os(FOCUS_SWITCH_FILE_ENV) {
                 watch_for_focus_switch(PathBuf::from(path), windows[2].windowNumber());
+            }
+            if let Some(path) = env::var_os(WINDOW_RECREATE_FILE_ENV) {
+                watch_for_window_recreation(
+                    PathBuf::from(path),
+                    focus_window_id,
+                    self.ivars().evidence_path.clone(),
+                );
             }
             self.ivars()
                 .windows
@@ -585,6 +614,101 @@ mod macos {
         });
     }
 
+    fn watch_for_same_binary_exec(exec_file: PathBuf) {
+        thread::spawn(move || {
+            while !exec_file.exists() {
+                thread::sleep(Duration::from_millis(5));
+            }
+            if let Err(error) = fs::remove_file(&exec_file) {
+                eprintln!("Phase 0 target could not consume exec fixture: {error}");
+                std::process::exit(1);
+            }
+            let executable = match env::current_exe() {
+                Ok(executable) => executable,
+                Err(error) => {
+                    eprintln!("Phase 0 target could not resolve itself for exec: {error}");
+                    std::process::exit(1);
+                }
+            };
+            // `exec` replaces this process image without changing the PID. The
+            // harness must observe NOTE_EXEC from the retained kqueue identity
+            // monitor; path/hash/launch-date comparisons alone cannot prove this
+            // same-binary transition occurred.
+            let error = Command::new(executable).exec();
+            eprintln!("Phase 0 target same-binary exec failed: {error}");
+            std::process::exit(1);
+        });
+    }
+
+    fn watch_for_window_recreation(
+        recreate_file: PathBuf,
+        window_number: isize,
+        evidence_path: PathBuf,
+    ) {
+        thread::spawn(move || {
+            while !recreate_file.exists() {
+                thread::sleep(Duration::from_millis(5));
+            }
+            DispatchQueue::main().exec_async(move || {
+                let mtm = MainThreadMarker::new()
+                    .expect("dispatch main queue must execute on the main thread");
+                let app = NSApplication::sharedApplication(mtm);
+                let Some(previous) = app.windowWithWindowNumber(window_number) else {
+                    eprintln!("Phase 0 target could not find selected window to recreate");
+                    return;
+                };
+                let frame = previous.frame();
+                let replaced_title = previous.title().to_string();
+                previous.close();
+                let spec = WindowSpec {
+                    purpose: "unique",
+                    title: "AMC Phase 0 Unique",
+                    detail: "Replacement with the same title and frame.",
+                    frame,
+                    protected: false,
+                };
+                let (replacement, _) = make_window(mtm, &spec);
+                replacement.setFrame_display(frame, true);
+                replacement.makeKeyAndOrderFront(None);
+                #[allow(deprecated)]
+                app.activateIgnoringOtherApps(true);
+                let replacement_window_id = replacement.windowNumber();
+                let replacement_title = replacement.title().to_string();
+                let replacement_frame = replacement.frame();
+                let replacement_is_key_window = replacement.isKeyWindow();
+                let application_active = app.isActive();
+                let focused_window_id = app.keyWindow().map(|window| window.windowNumber());
+                if let Err(error) = append_json_line(
+                    &evidence_path,
+                    &WindowRecreatedEvidence {
+                        schema_version: 1,
+                        kind: "targetWindowRecreated",
+                        captured_at_unix_ms: unix_time_ms(),
+                        process_id: std::process::id(),
+                        replaced_window_id: window_number,
+                        replacement_window_id,
+                        replaced_title,
+                        replacement_title,
+                        replaced_frame: rect_evidence(frame),
+                        replacement_frame: rect_evidence(replacement_frame),
+                        replacement_is_key_window,
+                        application_active,
+                        focused_window_id,
+                    },
+                ) {
+                    eprintln!("Phase 0 target could not record window recreation: {error}");
+                }
+                if let Err(error) = fs::remove_file(&recreate_file) {
+                    eprintln!("Phase 0 target could not acknowledge window recreation: {error}");
+                }
+                // The disposable target intentionally retains this replacement
+                // for the remainder of the short probe so AppKit cannot destroy
+                // it after this callback returns.
+                std::mem::forget(replacement);
+            });
+        });
+    }
+
     pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         if env::var("AMC_MACOS_PHASE0").as_deref() != Ok("1") {
             return Err("set AMC_MACOS_PHASE0=1 to run the disposable target".into());
@@ -594,6 +718,9 @@ mod macos {
             .ok_or("AMC_MACOS_PHASE0_TARGET_EVIDENCE must name the target JSONL file")?;
         if let Some(stop_file) = env::var_os(STOP_FILE_ENV) {
             watch_for_stop_file(PathBuf::from(stop_file));
+        }
+        if let Some(exec_file) = env::var_os(EXEC_FILE_ENV) {
+            watch_for_same_binary_exec(PathBuf::from(exec_file));
         }
         let mtm = MainThreadMarker::new().ok_or("target must start on the main thread")?;
         let app = NSApplication::sharedApplication(mtm);

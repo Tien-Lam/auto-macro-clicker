@@ -360,13 +360,13 @@ case "$command_name" in
       exit 1
     fi
     ;;
-  inventory|focus-target|ambiguity-refusal|protected-refusal|global-normal-gate|global-protected-refusal|global-pointer-overlay-refusal|global-ambiguity-refusal|stale-identity|hash-mismatch-refusal|post-key-probe|post-pointer-probe|post-scroll-probe|pointer-overlay-refusal|same-process-focus-refusal|record-replay-probe|recording-emergency-probe|lifecycle-cleanup-probe|lifecycle-emergency-probe|permission-cleanup-probe|termination-cleanup-probe|process-death-before-down|process-death-after-down)
+  inventory|focus-target|ambiguity-refusal|protected-refusal|global-normal-gate|global-protected-refusal|global-pointer-overlay-refusal|global-ambiguity-refusal|stale-identity|hash-mismatch-refusal|post-key-probe|post-pointer-probe|post-scroll-probe|pointer-overlay-refusal|same-process-focus-refusal|same-pid-exec-refusal|window-recreation-refusal|record-replay-probe|recording-emergency-probe|lifecycle-cleanup-probe|lifecycle-emergency-probe|permission-cleanup-probe|termination-cleanup-probe|process-death-before-down|process-death-after-down)
     build_harness
     if [[ ${AMC_MACOS_PHASE0:-} != 1 ]]; then
       print -u2 -- "Set AMC_MACOS_PHASE0=1 to opt in to the live target inventory."
       exit 1
     fi
-    if [[ ( $command_name == post-*-probe || $command_name == pointer-overlay-refusal || $command_name == same-process-focus-refusal || $command_name == record-replay-probe || $command_name == recording-emergency-probe || $command_name == lifecycle-*-probe || $command_name == permission-cleanup-probe || $command_name == termination-cleanup-probe || $command_name == process-death-after-down ) && ${AMC_MACOS_PHASE0_POST:-} != 1 ]]; then
+    if [[ ( $command_name == post-*-probe || $command_name == pointer-overlay-refusal || $command_name == same-process-focus-refusal || $command_name == same-pid-exec-refusal || $command_name == window-recreation-refusal || $command_name == record-replay-probe || $command_name == recording-emergency-probe || $command_name == lifecycle-*-probe || $command_name == permission-cleanup-probe || $command_name == termination-cleanup-probe || $command_name == process-death-after-down ) && ${AMC_MACOS_PHASE0_POST:-} != 1 ]]; then
       print -u2 -- "Set AMC_MACOS_PHASE0_POST=1 for a selected-window live posting probe."
       exit 1
     fi
@@ -382,6 +382,8 @@ case "$command_name" in
     overlay_stop_file="$inventory_dir/overlay-stop"
     overlay_pid=0
     focus_switch_file="$inventory_dir/focus-switch"
+    exec_file="$inventory_dir/same-pid-exec"
+    window_recreate_file="$inventory_dir/window-recreate"
     target_sha256=$(/usr/bin/shasum -a 256 "$target_binary" | /usr/bin/cut -d ' ' -f 1)
     if [[ -e $inventory_dir ]]; then
       print -u2 -- "Refusing to reuse target evidence directory: $inventory_dir"
@@ -409,6 +411,12 @@ case "$command_name" in
     fi
     if [[ $command_name == same-process-focus-refusal ]]; then
       export AMC_MACOS_PHASE0_TARGET_FOCUS_SWITCH_FILE="$focus_switch_file"
+    fi
+    if [[ $command_name == same-pid-exec-refusal ]]; then
+      export AMC_MACOS_PHASE0_TARGET_EXEC_FILE="$exec_file"
+    fi
+    if [[ $command_name == window-recreation-refusal ]]; then
+      export AMC_MACOS_PHASE0_TARGET_WINDOW_RECREATE_FILE="$window_recreate_file"
     fi
 
     target_pid=0
@@ -451,7 +459,7 @@ case "$command_name" in
     }
     release_inventory_f13_if_needed() {
       case "$command_name" in
-        post-key-probe|same-process-focus-refusal|lifecycle-cleanup-probe|lifecycle-emergency-probe|permission-cleanup-probe|termination-cleanup-probe|process-death-after-down) ;;
+        post-key-probe|same-process-focus-refusal|same-pid-exec-refusal|window-recreation-refusal|lifecycle-cleanup-probe|lifecycle-emergency-probe|permission-cleanup-probe|termination-cleanup-probe|process-death-after-down) ;;
         *) return ;;
       esac
       release_state=$(/usr/bin/swift -e 'import CoreGraphics; print(CGEventSource.keyState(.combinedSessionState, key: 105) ? "down" : "up")' 2>/dev/null || true)
@@ -733,6 +741,12 @@ case "$command_name" in
     if [[ $command_name == same-process-focus-refusal ]]; then
       target_open_args+=(--env "AMC_MACOS_PHASE0_TARGET_FOCUS_SWITCH_FILE=$focus_switch_file")
     fi
+    if [[ $command_name == same-pid-exec-refusal ]]; then
+      target_open_args+=(--env "AMC_MACOS_PHASE0_TARGET_EXEC_FILE=$exec_file")
+    fi
+    if [[ $command_name == window-recreation-refusal ]]; then
+      target_open_args+=(--env "AMC_MACOS_PHASE0_TARGET_WINDOW_RECREATE_FILE=$window_recreate_file")
+    fi
     /usr/bin/open "${target_open_args[@]}" "$target_app_dir"
 
     ready=0
@@ -752,7 +766,7 @@ case "$command_name" in
     ambiguity_window_id=$(/usr/bin/plutil -extract ambiguityWindowId raw -o - "$target_evidence")
     ambiguity_peer_window_id=$(/usr/bin/plutil -extract ambiguityPeerWindowId raw -o - "$target_evidence")
 
-    if [[ $command_name == focus-target || $command_name == ambiguity-refusal || $command_name == protected-refusal || $command_name == global-*-gate || $command_name == global-protected-refusal || $command_name == global-pointer-overlay-refusal || $command_name == global-ambiguity-refusal || $command_name == post-*-probe || $command_name == pointer-overlay-refusal || $command_name == same-process-focus-refusal || $command_name == record-replay-probe || $command_name == recording-emergency-probe || $command_name == lifecycle-*-probe || $command_name == permission-cleanup-probe || $command_name == termination-cleanup-probe || $command_name == process-death-after-down ]]; then
+    if [[ $command_name == focus-target || $command_name == ambiguity-refusal || $command_name == protected-refusal || $command_name == global-*-gate || $command_name == global-protected-refusal || $command_name == global-pointer-overlay-refusal || $command_name == global-ambiguity-refusal || $command_name == post-*-probe || $command_name == pointer-overlay-refusal || $command_name == same-process-focus-refusal || $command_name == same-pid-exec-refusal || $command_name == window-recreation-refusal || $command_name == record-replay-probe || $command_name == recording-emergency-probe || $command_name == lifecycle-*-probe || $command_name == permission-cleanup-probe || $command_name == termination-cleanup-probe || $command_name == process-death-after-down ]]; then
       /usr/bin/open -b com.automacroclicker.phase0.target
       /bin/sleep 0.75
     fi
@@ -809,7 +823,7 @@ case "$command_name" in
         "AMC_MACOS_PHASE0_AMBIGUITY_WINDOW_ID=$ambiguity_window_id" \
         "AMC_MACOS_PHASE0_AMBIGUITY_PEER_WINDOW_ID=$ambiguity_peer_window_id" \
         "AMC_MACOS_PHASE0_TARGET_WINDOW_ID=$target_window_id"
-    elif [[ $command_name == post-key-probe || $command_name == post-pointer-probe || $command_name == post-scroll-probe || $command_name == pointer-overlay-refusal || $command_name == same-process-focus-refusal || $command_name == record-replay-probe || $command_name == recording-emergency-probe || $command_name == lifecycle-*-probe || $command_name == permission-cleanup-probe || $command_name == termination-cleanup-probe || $command_name == process-death-after-down ]]; then
+    elif [[ $command_name == post-key-probe || $command_name == post-pointer-probe || $command_name == post-scroll-probe || $command_name == pointer-overlay-refusal || $command_name == same-process-focus-refusal || $command_name == same-pid-exec-refusal || $command_name == window-recreation-refusal || $command_name == record-replay-probe || $command_name == recording-emergency-probe || $command_name == lifecycle-*-probe || $command_name == permission-cleanup-probe || $command_name == termination-cleanup-probe || $command_name == process-death-after-down ]]; then
       target_window_id=$(/usr/bin/plutil -extract focusWindowId raw -o - "$target_evidence")
       require_inventory_harness_bundle preflight "$topology_evidence" \
         AMC_MACOS_PHASE0_EXPECTED_IDENTITY_MATCH=true \
@@ -856,6 +870,12 @@ case "$command_name" in
         "AMC_MACOS_PHASE0_AMBIGUITY_PEER_WINDOW_ID=$ambiguity_peer_window_id"
         "AMC_MACOS_PHASE0_TARGET_WINDOW_ID=$target_window_id"
       )
+      if [[ $command_name == same-pid-exec-refusal ]]; then
+        harness_environment+=("AMC_MACOS_PHASE0_TARGET_EXEC_FILE=$exec_file")
+      fi
+      if [[ $command_name == window-recreation-refusal ]]; then
+        harness_environment+=("AMC_MACOS_PHASE0_TARGET_WINDOW_RECREATE_FILE=$window_recreate_file")
+      fi
       if [[ $command_name == termination-cleanup-probe ]]; then
         if harness_instance_running || /usr/bin/pgrep -x amc-macos-phase0 >/dev/null; then
           print -u2 -- "Refusing to launch while another Phase 0 harness process is running."
@@ -1010,6 +1030,53 @@ case "$command_name" in
       identity_matches=$(/usr/bin/plutil -extract target.identityMatchesExpected raw -o - "$harness_evidence")
       if [[ $identity_matches != true ]]; then
         print -u2 -- "Disposable target identity did not match the saved process instance."
+        exit 1
+      fi
+    fi
+    if [[ $command_name == window-recreation-refusal ]]; then
+      focus_status=$(/usr/bin/plutil -extract target.focus.status raw -o - "$harness_evidence")
+      cleanup_status=$(/usr/bin/plutil -extract target.focus.posting.cleanupStatus raw -o - "$harness_evidence")
+      pending_down=$(/usr/bin/plutil -extract target.focus.posting.pendingDownReserved raw -o - "$harness_evidence")
+      down_issued=$(/usr/bin/plutil -extract target.focus.posting.downPostIssued raw -o - "$harness_evidence")
+      release_issued=$(/usr/bin/plutil -extract target.focus.posting.releasePostIssued raw -o - "$harness_evidence")
+      recreation_line=$(rg -m 1 '"kind":"targetWindowRecreated"' "$target_evidence" || true)
+      replaced_window=$(print -r -- "$recreation_line" | /usr/bin/plutil -extract replacedWindowId raw -o - - 2>/dev/null || true)
+      replacement_window=$(print -r -- "$recreation_line" | /usr/bin/plutil -extract replacementWindowId raw -o - - 2>/dev/null || true)
+      replaced_title=$(print -r -- "$recreation_line" | /usr/bin/plutil -extract replacedTitle raw -o - - 2>/dev/null || true)
+      replacement_title=$(print -r -- "$recreation_line" | /usr/bin/plutil -extract replacementTitle raw -o - - 2>/dev/null || true)
+      replaced_x=$(print -r -- "$recreation_line" | /usr/bin/plutil -extract replacedFrame.x raw -o - - 2>/dev/null || true)
+      replaced_y=$(print -r -- "$recreation_line" | /usr/bin/plutil -extract replacedFrame.y raw -o - - 2>/dev/null || true)
+      replaced_width=$(print -r -- "$recreation_line" | /usr/bin/plutil -extract replacedFrame.width raw -o - - 2>/dev/null || true)
+      replaced_height=$(print -r -- "$recreation_line" | /usr/bin/plutil -extract replacedFrame.height raw -o - - 2>/dev/null || true)
+      replacement_x=$(print -r -- "$recreation_line" | /usr/bin/plutil -extract replacementFrame.x raw -o - - 2>/dev/null || true)
+      replacement_y=$(print -r -- "$recreation_line" | /usr/bin/plutil -extract replacementFrame.y raw -o - - 2>/dev/null || true)
+      replacement_width=$(print -r -- "$recreation_line" | /usr/bin/plutil -extract replacementFrame.width raw -o - - 2>/dev/null || true)
+      replacement_height=$(print -r -- "$recreation_line" | /usr/bin/plutil -extract replacementFrame.height raw -o - - 2>/dev/null || true)
+      replacement_is_key=$(print -r -- "$recreation_line" | /usr/bin/plutil -extract replacementIsKeyWindow raw -o - - 2>/dev/null || true)
+      target_active=$(print -r -- "$recreation_line" | /usr/bin/plutil -extract applicationActive raw -o - - 2>/dev/null || true)
+      focused_window=$(print -r -- "$recreation_line" | /usr/bin/plutil -extract focusedWindowId raw -o - - 2>/dev/null || true)
+      if [[ $focus_status != dispatchRefused || $cleanup_status != finalDispatchRefused || $pending_down != false || $down_issued != false || $release_issued != false || $replaced_window != $target_window_id || $replacement_window != <-> || $replacement_window == $replaced_window || $replaced_title != 'AMC Phase 0 Unique' || $replacement_title != $replaced_title || -z $replaced_width || -z $replaced_height || $replacement_x != $replaced_x || $replacement_y != $replaced_y || $replacement_width != $replaced_width || $replacement_height != $replaced_height || $replacement_is_key != true || $target_active != true || $focused_window != $replacement_window ]]; then
+        print -u2 -- "Same-title/same-frame selected-window recreation was not refused before dispatch; status: $focus_status"
+        exit 1
+      fi
+      if rg -q '"kind":"targetInputObserved".*"sourceUserData":71800097622064' "$target_evidence"; then
+        print -u2 -- "Marked input reached the target after selected-window recreation."
+        exit 1
+      fi
+    fi
+    if [[ $command_name == same-pid-exec-refusal ]]; then
+      focus_status=$(/usr/bin/plutil -extract target.focus.status raw -o - "$harness_evidence")
+      cleanup_status=$(/usr/bin/plutil -extract target.focus.posting.cleanupStatus raw -o - "$harness_evidence")
+      monitor_registered=$(/usr/bin/plutil -extract target.focus.posting.processEventMonitorRegistered raw -o - "$harness_evidence")
+      exec_observed=$(/usr/bin/plutil -extract target.focus.posting.samePidExecObserved raw -o - "$harness_evidence")
+      pending_down=$(/usr/bin/plutil -extract target.focus.posting.pendingDownReserved raw -o - "$harness_evidence")
+      down_issued=$(/usr/bin/plutil -extract target.focus.posting.downPostIssued raw -o - "$harness_evidence")
+      if [[ $focus_status != dispatchRefused || $cleanup_status != samePidExecRefused || $monitor_registered != true || $exec_observed != true || $pending_down != false || $down_issued != false ]]; then
+        print -u2 -- "Same-PID same-binary exec was not observed and refused before dispatch; status: $focus_status"
+        exit 1
+      fi
+      if rg -q '"kind":"targetInputObserved".*"sourceUserData":71800097622064' "$target_evidence"; then
+        print -u2 -- "Marked input reached the target after its same-PID exec transition."
         exit 1
       fi
     fi
@@ -1439,7 +1506,7 @@ case "$command_name" in
     print -- "Target evidence and wrapper verdict: $inventory_dir"
     ;;
   *)
-    print -u2 -- "Usage: scripts/macos-phase0.sh [build|msrv|cross-check|verify|preflight|emergency-probe|emergency-load-probe|lifecycle-probe|lifecycle-cleanup-probe|lifecycle-emergency-probe|permission-cleanup-probe|termination-cleanup-probe|request-permissions|permission-monitor|signed-update|display-monitor|inventory|focus-target|ambiguity-refusal|protected-refusal|global-normal-gate|global-protected-refusal|global-pointer-overlay-refusal|global-ambiguity-refusal|stale-identity|hash-mismatch-refusal|post-key-probe|post-pointer-probe|post-scroll-probe|pointer-overlay-refusal|same-process-focus-refusal|record-replay-probe|recording-emergency-probe|process-death-before-down|process-death-after-down|target]"
+    print -u2 -- "Usage: scripts/macos-phase0.sh [build|msrv|cross-check|verify|preflight|emergency-probe|emergency-load-probe|lifecycle-probe|lifecycle-cleanup-probe|lifecycle-emergency-probe|permission-cleanup-probe|termination-cleanup-probe|request-permissions|permission-monitor|signed-update|display-monitor|inventory|focus-target|ambiguity-refusal|protected-refusal|global-normal-gate|global-protected-refusal|global-pointer-overlay-refusal|global-ambiguity-refusal|stale-identity|hash-mismatch-refusal|post-key-probe|post-pointer-probe|post-scroll-probe|pointer-overlay-refusal|same-process-focus-refusal|same-pid-exec-refusal|window-recreation-refusal|record-replay-probe|recording-emergency-probe|process-death-before-down|process-death-after-down|target]"
     exit 2
     ;;
 esac
