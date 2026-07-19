@@ -3,6 +3,7 @@ use std::error::Error;
 use std::ffi::c_void;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::ptr::NonNull;
@@ -62,6 +63,8 @@ const EXPECTED_FOCUS_STATUS_ENV: &str = "AMC_MACOS_PHASE0_EXPECTED_FOCUS_STATUS"
 const EXPECTED_IDENTITY_MATCH_ENV: &str = "AMC_MACOS_PHASE0_EXPECTED_IDENTITY_MATCH";
 const LIFECYCLE_EVENT_ENV: &str = "AMC_MACOS_PHASE0_LIFECYCLE_EVENT";
 const TARGET_FOCUS_SWITCH_FILE_ENV: &str = "AMC_MACOS_PHASE0_TARGET_FOCUS_SWITCH_FILE";
+const TARGET_EXEC_FILE_ENV: &str = "AMC_MACOS_PHASE0_TARGET_EXEC_FILE";
+const TARGET_WINDOW_RECREATE_FILE_ENV: &str = "AMC_MACOS_PHASE0_TARGET_WINDOW_RECREATE_FILE";
 const EXPECTED_OVERLAY_PID_ENV: &str = "AMC_MACOS_PHASE0_EXPECTED_OVERLAY_PID";
 const HARNESS_BUNDLE_ID: &str = "com.automacroclicker.phase0.harness";
 const TARGET_BUNDLE_ID: &str = "com.automacroclicker.phase0.target";
@@ -379,6 +382,8 @@ struct PostingEvidence {
     session_gate_passed: bool,
     permission_gate_passed: bool,
     destination_gate_passed: bool,
+    process_event_monitor_registered: bool,
+    same_pid_exec_observed: bool,
     pending_down_reserved: bool,
     down_post_issued: bool,
     release_post_issued: bool,
@@ -545,6 +550,8 @@ enum ExpectedProbeOutcome {
     PointerOwnershipRefusal,
     LifecycleEmergencyCleanup,
     FocusChangeRefusal,
+    SamePidExecRefusal,
+    WindowRecreationRefusal,
     GlobalDestinationAllowed,
     GlobalProtectedRefusal,
     GlobalPointerOwnershipRefusal,
@@ -561,6 +568,15 @@ struct TargetFocusOptions {
     emergency_input_epoch: Option<u32>,
 }
 
+#[derive(Clone, Copy)]
+struct SelectedDispatchContext<'a> {
+    target_pid: i32,
+    requested_window_id: i64,
+    selected: &'a AXUIElement,
+    application: &'a NSRunningApplication,
+    process_event_monitor: &'a ProcessEventMonitor,
+}
+
 struct EmergencyHotkeyRegistration {
     manager: GlobalHotKeyManager,
     hotkey: HotKey,
@@ -570,6 +586,110 @@ struct EmergencyHotkeyRegistration {
 struct ImmediateReleaseSignalGuard {
     termination_requested: Arc<AtomicBool>,
     signal_ids: Vec<SigId>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProcessIdentityEvent {
+    Exec,
+    Exit,
+}
+
+struct ProcessEventMonitor {
+    queue: OwnedFd,
+}
+
+impl ProcessEventMonitor {
+    fn register(pid: i32) -> Result<Self, String> {
+        // SAFETY: kqueue returns a new owned descriptor or -1.
+        let raw_queue = unsafe { libc::kqueue() };
+        if raw_queue < 0 {
+            return Err(format!(
+                "could not create target process event monitor: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        // SAFETY: raw_queue is a fresh successful kqueue descriptor and is
+        // transferred exactly once into OwnedFd.
+        let queue = unsafe { OwnedFd::from_raw_fd(raw_queue) };
+        let change = libc::kevent {
+            ident: pid as libc::uintptr_t,
+            filter: libc::EVFILT_PROC,
+            flags: libc::EV_ADD | libc::EV_ENABLE | libc::EV_CLEAR,
+            fflags: libc::NOTE_EXEC | libc::NOTE_EXIT,
+            data: 0,
+            udata: std::ptr::null_mut(),
+        };
+        // SAFETY: queue is live, change points to one initialized registration,
+        // and the null event list/timeout are valid for a registration call.
+        let result = unsafe {
+            libc::kevent(
+                queue.as_raw_fd(),
+                &change,
+                1,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null(),
+            )
+        };
+        if result < 0 {
+            return Err(format!(
+                "could not register target NOTE_EXEC/NOTE_EXIT monitor: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(Self { queue })
+    }
+
+    fn wait_for_identity_change(
+        &self,
+        timeout: Duration,
+    ) -> Result<Option<ProcessIdentityEvent>, String> {
+        let timeout = libc::timespec {
+            tv_sec: timeout.as_secs() as libc::time_t,
+            tv_nsec: timeout.subsec_nanos() as libc::c_long,
+        };
+        // SAFETY: libc::kevent is plain data and all-zero is a valid output
+        // buffer before the kernel initializes it.
+        let mut event: libc::kevent = unsafe { std::mem::zeroed() };
+        // SAFETY: queue is live, event is writable for one entry, and timeout
+        // points to a valid bounded timespec.
+        let result = unsafe {
+            libc::kevent(
+                self.queue.as_raw_fd(),
+                std::ptr::null(),
+                0,
+                &mut event,
+                1,
+                &timeout,
+            )
+        };
+        if result < 0 {
+            return Err(format!(
+                "target process event monitor failed: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        if result == 0 {
+            return Ok(None);
+        }
+        let flags = event.flags;
+        let fflags = event.fflags;
+        let data = event.data;
+        if flags & libc::EV_ERROR != 0 {
+            return Err(format!(
+                "target process event monitor reported errno {data}"
+            ));
+        }
+        if fflags & libc::NOTE_EXEC != 0 {
+            Ok(Some(ProcessIdentityEvent::Exec))
+        } else if fflags & libc::NOTE_EXIT != 0 {
+            Ok(Some(ProcessIdentityEvent::Exit))
+        } else {
+            Err(format!(
+                "target process event monitor returned unknown flags 0x{fflags:08x}"
+            ))
+        }
+    }
 }
 
 impl ImmediateReleaseSignalGuard {
@@ -630,7 +750,7 @@ pub fn run() -> HarnessResult<()> {
     let command = args.next().unwrap_or_else(|| "preflight".to_owned());
     if args.next().is_some() {
         return Err(
-            "usage: amc-macos-phase0 [preflight|request-permissions|emergency-probe|lifecycle-probe|lifecycle-cleanup-probe|lifecycle-emergency-probe|permission-cleanup-probe|termination-cleanup-probe|protected-refusal|global-normal-gate|global-protected-refusal|global-pointer-overlay-refusal|global-ambiguity-refusal|post-key-probe|post-pointer-probe|post-scroll-probe|pointer-overlay-refusal|same-process-focus-refusal|record-replay-probe|recording-emergency-probe]".into(),
+            "usage: amc-macos-phase0 [preflight|request-permissions|emergency-probe|lifecycle-probe|lifecycle-cleanup-probe|lifecycle-emergency-probe|permission-cleanup-probe|termination-cleanup-probe|protected-refusal|global-normal-gate|global-protected-refusal|global-pointer-overlay-refusal|global-ambiguity-refusal|post-key-probe|post-pointer-probe|post-scroll-probe|pointer-overlay-refusal|same-process-focus-refusal|same-pid-exec-refusal|window-recreation-refusal|record-replay-probe|recording-emergency-probe]".into(),
         );
     }
 
@@ -796,6 +916,30 @@ pub fn run() -> HarnessResult<()> {
                 false,
                 false,
                 ExpectedProbeOutcome::FocusChangeRefusal,
+            )
+        }
+        "same-pid-exec-refusal" => {
+            require_post_opt_in()?;
+            require_post_target_context()?;
+            (
+                false,
+                PostProbeKind::Key,
+                false,
+                false,
+                false,
+                ExpectedProbeOutcome::SamePidExecRefusal,
+            )
+        }
+        "window-recreation-refusal" => {
+            require_post_opt_in()?;
+            require_post_target_context()?;
+            (
+                false,
+                PostProbeKind::Key,
+                false,
+                false,
+                false,
+                ExpectedProbeOutcome::WindowRecreationRefusal,
             )
         }
         "post-pointer-probe" => {
@@ -1203,6 +1347,38 @@ fn validate_probe(
         if !expected_refusal {
             return Err("same-process focused-window change was not refused before dispatch");
         }
+    } else if expected_outcome == ExpectedProbeOutcome::SamePidExecRefusal {
+        let expected_refusal = evidence
+            .target
+            .as_ref()
+            .and_then(|target| target.focus.as_ref())
+            .and_then(|focus| focus.posting.as_ref())
+            .is_some_and(|posting| {
+                posting.cleanup_status == "samePidExecRefused"
+                    && posting.process_event_monitor_registered
+                    && posting.same_pid_exec_observed
+                    && !posting.pending_down_reserved
+                    && !posting.down_post_issued
+                    && !posting.release_post_issued
+            });
+        if !expected_refusal {
+            return Err("same-PID same-binary exec was not observed and refused before dispatch");
+        }
+    } else if expected_outcome == ExpectedProbeOutcome::WindowRecreationRefusal {
+        let expected_refusal = evidence
+            .target
+            .as_ref()
+            .and_then(|target| target.focus.as_ref())
+            .and_then(|focus| focus.posting.as_ref())
+            .is_some_and(|posting| {
+                posting.cleanup_status == "finalDispatchRefused"
+                    && !posting.pending_down_reserved
+                    && !posting.down_post_issued
+                    && !posting.release_post_issued
+            });
+        if !expected_refusal {
+            return Err("same-title/same-frame window recreation was not refused before dispatch");
+        }
     } else if post_probe != PostProbeKind::None && !posting_probe_succeeded(evidence, post_probe) {
         return Err("live posting probe did not complete with observable down/up state");
     }
@@ -1402,6 +1578,17 @@ fn collect_evidence(
     lifecycle_probe: bool,
     global_gate_probe: bool,
 ) -> HarnessResult<EvidenceEnvelope> {
+    // Own this monitor at the evidence-envelope level so registration precedes
+    // window enumeration, which itself performs live target identity checks.
+    let process_event_monitor = if post_probe == PostProbeKind::None {
+        None
+    } else {
+        let requested_pid = env::var(TARGET_PID_ENV)?.parse::<i32>()?;
+        if requested_pid <= 0 {
+            return Err("target PID must be positive".into());
+        }
+        Some(ProcessEventMonitor::register(requested_pid)?)
+    };
     let prompt_return_values = prompt_requested.then(request_permissions);
     let executable = env::current_exe()?;
     let (signed, signature_check) = codesign_verify(&executable);
@@ -1437,6 +1624,7 @@ fn collect_evidence(
         protected_probe,
         emergency_input_epoch,
         global_gate_probe,
+        process_event_monitor.as_ref(),
     );
     finish_emergency_hotkey(
         emergency_registration,
@@ -1795,6 +1983,7 @@ fn target_process_evidence(
     protected_probe: bool,
     emergency_input_epoch: Option<u32>,
     global_gate_probe: bool,
+    process_event_monitor: Option<&ProcessEventMonitor>,
 ) -> HarnessResult<Option<TargetProcessEvidence>> {
     let Some(raw_pid) = env::var_os(TARGET_PID_ENV) else {
         return Ok(None);
@@ -1806,7 +1995,6 @@ fn target_process_evidence(
     if requested_pid <= 0 {
         return Err("target PID must be positive".into());
     }
-
     let expected_executable_path = env::var_os(TARGET_BINARY_ENV)
         .map(PathBuf::from)
         .map(fs::canonicalize)
@@ -1890,6 +2078,7 @@ fn target_process_evidence(
                 protected_probe,
                 emergency_input_epoch,
             },
+            process_event_monitor,
         )?
     };
 
@@ -1943,6 +2132,7 @@ fn target_focus_evidence(
     identity_matches_expected: bool,
     _cg_windows: &[WindowEvidence],
     options: TargetFocusOptions,
+    process_event_monitor: Option<&ProcessEventMonitor>,
 ) -> HarnessResult<Option<TargetFocusEvidence>> {
     let TargetFocusOptions {
         post_probe,
@@ -2065,9 +2255,13 @@ fn target_focus_evidence(
     }
 
     let selected = &elements[evidence.candidate_ax_indexes[0]];
-    if let Err(error) =
-        revalidate_focus_target(target_pid, requested_window_id, selected, application)
-    {
+    if let Err(error) = revalidate_focus_target(
+        target_pid,
+        requested_window_id,
+        selected,
+        application,
+        process_event_monitor,
+    ) {
         evidence.status = "revalidationRefused";
         evidence.error = Some(error);
         return Ok(Some(evidence));
@@ -2092,9 +2286,13 @@ fn target_focus_evidence(
             evidence.error = Some("emergency stop arrived during focus verification".to_owned());
             return Ok(Some(evidence));
         }
-        if let Err(error) =
-            revalidate_focus_target(target_pid, requested_window_id, selected, application)
-        {
+        if let Err(error) = revalidate_focus_target(
+            target_pid,
+            requested_window_id,
+            selected,
+            application,
+            process_event_monitor,
+        ) {
             evidence.status = "revalidationRefused";
             evidence.error = Some(error);
             return Ok(Some(evidence));
@@ -2111,9 +2309,13 @@ fn target_focus_evidence(
         evidence.application_frontmost = Some(frontmost);
         evidence.focused_window_matches = Some(focused_matches);
         if frontmost && focused_matches {
-            if let Err(error) =
-                revalidate_focus_target(target_pid, requested_window_id, selected, application)
-            {
+            if let Err(error) = revalidate_focus_target(
+                target_pid,
+                requested_window_id,
+                selected,
+                application,
+                process_event_monitor,
+            ) {
                 evidence.status = "revalidationRefused";
                 evidence.error = Some(error);
                 return Ok(Some(evidence));
@@ -2144,14 +2346,19 @@ fn target_focus_evidence(
                     );
                     return Ok(Some(evidence));
                 }
+                let dispatch_context = SelectedDispatchContext {
+                    target_pid,
+                    requested_window_id,
+                    selected,
+                    application,
+                    process_event_monitor: process_event_monitor
+                        .expect("posting monitor registered before identity observation"),
+                };
                 let cleanup_verified = match post_probe {
                     PostProbeKind::None => unreachable!(),
                     PostProbeKind::Key => {
                         let posting = post_key_down_up_probe(
-                            target_pid,
-                            requested_window_id,
-                            selected,
-                            application,
+                            dispatch_context,
                             105,
                             emergency_input_epoch.expect("emergency registration checked above"),
                             HeldKeyMode::Immediate,
@@ -2164,10 +2371,7 @@ fn target_focus_evidence(
                     }
                     PostProbeKind::Pointer => {
                         let posting = post_pointer_down_up_probe(
-                            target_pid,
-                            requested_window_id,
-                            selected,
-                            application,
+                            dispatch_context,
                             emergency_input_epoch.expect("emergency registration checked above"),
                         );
                         let verified = posting.hit_window_matches
@@ -2179,10 +2383,7 @@ fn target_focus_evidence(
                     }
                     PostProbeKind::Scroll => {
                         let posting = post_vertical_scroll_probe(
-                            target_pid,
-                            requested_window_id,
-                            selected,
-                            application,
+                            dispatch_context,
                             emergency_input_epoch.expect("emergency registration checked above"),
                         );
                         let verified = posting.hit_window_matches
@@ -2209,10 +2410,7 @@ fn target_focus_evidence(
                         // is still detected.
                         let recorded_dispatch_epoch = combined_session_key_down_epoch();
                         let posting = post_key_down_up_probe(
-                            target_pid,
-                            requested_window_id,
-                            selected,
-                            application,
+                            dispatch_context,
                             key_code,
                             recorded_dispatch_epoch,
                             HeldKeyMode::Immediate,
@@ -2225,10 +2423,7 @@ fn target_focus_evidence(
                     }
                     PostProbeKind::LifecycleHeldKey => {
                         let posting = post_key_down_up_probe(
-                            target_pid,
-                            requested_window_id,
-                            selected,
-                            application,
+                            dispatch_context,
                             105,
                             emergency_input_epoch.expect("emergency registration checked above"),
                             HeldKeyMode::Lifecycle,
@@ -2241,10 +2436,7 @@ fn target_focus_evidence(
                     }
                     PostProbeKind::PermissionHeldKey => {
                         let posting = post_key_down_up_probe(
-                            target_pid,
-                            requested_window_id,
-                            selected,
-                            application,
+                            dispatch_context,
                             105,
                             emergency_input_epoch.expect("emergency registration checked above"),
                             HeldKeyMode::PermissionLoss,
@@ -2257,10 +2449,7 @@ fn target_focus_evidence(
                     }
                     PostProbeKind::TerminationHeldKey => {
                         let posting = post_key_down_up_probe(
-                            target_pid,
-                            requested_window_id,
-                            selected,
-                            application,
+                            dispatch_context,
                             105,
                             emergency_input_epoch.expect("emergency registration checked above"),
                             HeldKeyMode::PermissionLoss,
@@ -2299,15 +2488,19 @@ fn target_focus_evidence(
 }
 
 fn post_key_down_up_probe(
-    target_pid: i32,
-    requested_window_id: i64,
-    selected: &AXUIElement,
-    application: &NSRunningApplication,
+    context: SelectedDispatchContext<'_>,
     probe_key_code: u16,
     emergency_input_epoch: u32,
     held_key_mode: HeldKeyMode,
 ) -> PostingEvidence {
     const PROBE_MARKER: i64 = 0x414D_4350_4830;
+    let SelectedDispatchContext {
+        target_pid,
+        requested_window_id,
+        selected,
+        application,
+        process_event_monitor,
+    } = context;
     let mut evidence = PostingEvidence {
         key_code: probe_key_code,
         source_state: "privateEventSource; combinedSessionReleaseObservation",
@@ -2318,6 +2511,8 @@ fn post_key_down_up_probe(
         session_gate_passed: false,
         permission_gate_passed: false,
         destination_gate_passed: false,
+        process_event_monitor_registered: false,
+        same_pid_exec_observed: false,
         pending_down_reserved: false,
         down_post_issued: false,
         release_post_issued: false,
@@ -2332,9 +2527,14 @@ fn post_key_down_up_probe(
         evidence.cleanup_status = "postingPermissionNotGranted";
         return evidence;
     }
-    if let Err(error) =
-        revalidate_focus_target(target_pid, requested_window_id, selected, application)
-    {
+    evidence.process_event_monitor_registered = true;
+    if let Err(error) = revalidate_focus_target(
+        target_pid,
+        requested_window_id,
+        selected,
+        application,
+        Some(process_event_monitor),
+    ) {
         evidence.cleanup_status = "preDispatchRefused";
         evidence.error = Some(error);
         return evidence;
@@ -2369,10 +2569,15 @@ fn post_key_down_up_probe(
         return evidence;
     }
     evidence.session_gate_passed = true;
-    if let Err(error) =
-        revalidate_focus_target(target_pid, requested_window_id, selected, application)
-            .and_then(|()| revalidate_display_topology())
-            .and_then(|()| revalidate_keyboard_destination(target_pid))
+    if let Err(error) = revalidate_focus_target(
+        target_pid,
+        requested_window_id,
+        selected,
+        application,
+        Some(process_event_monitor),
+    )
+    .and_then(|()| revalidate_display_topology())
+    .and_then(|()| revalidate_keyboard_destination(target_pid))
     {
         evidence.cleanup_status = "destinationRefused";
         evidence.error = Some(error);
@@ -2383,13 +2588,42 @@ fn post_key_down_up_probe(
         evidence.error = Some(error);
         return evidence;
     }
+    if let Err(error) = trigger_window_recreation_fixture() {
+        evidence.cleanup_status = "windowRecreationFixtureFailed";
+        evidence.error = Some(error);
+        return evidence;
+    }
+    match trigger_same_pid_exec_fixture(process_event_monitor) {
+        Ok(Some(ProcessIdentityEvent::Exec)) => {
+            evidence.same_pid_exec_observed = true;
+            evidence.cleanup_status = "samePidExecRefused";
+            return evidence;
+        }
+        Ok(Some(ProcessIdentityEvent::Exit)) => {
+            evidence.cleanup_status = "targetExitRefused";
+            evidence.error = Some("target exited before final dispatch".to_owned());
+            return evidence;
+        }
+        Ok(None) => {}
+        Err(error) => {
+            evidence.cleanup_status = "processEventMonitorFailed";
+            evidence.error = Some(error);
+            return evidence;
+        }
+    }
     if take_emergency_stop_request() {
         evidence.cleanup_status = "emergencyCancelledBeforeDown";
         return evidence;
     }
     if let Err(error) = revalidate_selected_dispatch_session()
         .and_then(|()| {
-            revalidate_focus_target(target_pid, requested_window_id, selected, application)
+            revalidate_focus_target(
+                target_pid,
+                requested_window_id,
+                selected,
+                application,
+                Some(process_event_monitor),
+            )
         })
         .and_then(|()| revalidate_display_topology())
         .and_then(|()| revalidate_keyboard_destination(target_pid))
@@ -2403,7 +2637,13 @@ fn post_key_down_up_probe(
     evidence.permission_gate_passed = true;
 
     if held_key_mode == HeldKeyMode::Lifecycle {
-        return post_key_held_until_lifecycle(evidence, &down, &release, emergency_input_epoch);
+        return post_key_held_until_lifecycle(
+            evidence,
+            &down,
+            &release,
+            emergency_input_epoch,
+            process_event_monitor,
+        );
     }
     if held_key_mode == HeldKeyMode::PermissionLoss {
         return post_key_held_until_permission_loss(
@@ -2411,6 +2651,7 @@ fn post_key_down_up_probe(
             &down,
             &release,
             emergency_input_epoch,
+            process_event_monitor,
         );
     }
 
@@ -2425,6 +2666,23 @@ fn post_key_down_up_probe(
         }
     };
     evidence.signal_handlers_registered = true;
+    match process_event_monitor.wait_for_identity_change(Duration::ZERO) {
+        Ok(Some(ProcessIdentityEvent::Exec)) => {
+            evidence.same_pid_exec_observed = true;
+            evidence.cleanup_status = "samePidExecRefusedAtDispatchBoundary";
+            return evidence;
+        }
+        Ok(Some(ProcessIdentityEvent::Exit)) => {
+            evidence.cleanup_status = "targetExitRefusedAtDispatchBoundary";
+            return evidence;
+        }
+        Ok(None) => {}
+        Err(error) => {
+            evidence.cleanup_status = "processEventMonitorFailedAtDispatchBoundary";
+            evidence.error = Some(error);
+            return evidence;
+        }
+    }
     // Nothing fallible or event-pumping may run between this final channel-only
     // boundary and reserving/posting the down.
     if combined_session_key_down_epoch() != emergency_input_epoch
@@ -2439,7 +2697,6 @@ fn post_key_down_up_probe(
         evidence.cleanup_status = "terminationCancelledAtDispatchBoundary";
         return evidence;
     }
-
     evidence.pending_down_reserved = true;
     CGEvent::post(CGEventTapLocation::SessionEventTap, Some(&down));
     evidence.down_post_issued = true;
@@ -2507,6 +2764,7 @@ fn post_key_held_until_lifecycle(
     down: &CFRetained<CGEvent>,
     release: &CFRetained<CGEvent>,
     emergency_input_epoch: u32,
+    process_event_monitor: &ProcessEventMonitor,
 ) -> PostingEvidence {
     let expected = env::var(LIFECYCLE_EVENT_ENV).unwrap_or_else(|_| "screens-sleep".to_owned());
     let notification = match lifecycle_notification(&expected) {
@@ -2550,6 +2808,18 @@ fn post_key_held_until_lifecycle(
         }
     };
     evidence.signal_handlers_registered = true;
+
+    if let Err(error) = revalidate_process_event_monitor(process_event_monitor) {
+        evidence.cleanup_status = "processIdentityRefusedAtLifecycleDispatchBoundary";
+        evidence.error = Some(error);
+        let observer_object = unsafe {
+            NonNull::from(&*observer)
+                .cast::<objc2::runtime::AnyObject>()
+                .as_ref()
+        };
+        unsafe { center.removeObserver(observer_object) };
+        return evidence;
+    }
 
     // Lifecycle setup is intentionally complete before this last boundary.
     // Refuse and remove the live observer if any key-down or queued emergency
@@ -2863,6 +3133,7 @@ fn post_key_held_until_permission_loss(
     down: &CFRetained<CGEvent>,
     release: &CFRetained<CGEvent>,
     emergency_input_epoch: u32,
+    process_event_monitor: &ProcessEventMonitor,
 ) -> PostingEvidence {
     let termination_requested = Arc::new(AtomicBool::new(false));
     let mut signal_ids = Vec::new();
@@ -2897,6 +3168,31 @@ fn post_key_held_until_permission_loss(
         }
     }
     evidence.signal_handlers_registered = true;
+
+    if let Err(error) = revalidate_process_event_monitor(process_event_monitor) {
+        evidence.cleanup_status = "processIdentityRefusedAtPermissionDispatchBoundary";
+        evidence.error = Some(error.clone());
+        evidence.permission_cleanup = Some(PermissionCleanupEvidence {
+            signal_handlers_registered: true,
+            down_state_observed_held: false,
+            down_observed_at_unix_ms: None,
+            permission_loss_observed: false,
+            permission_lost_at_unix_ms: None,
+            release_posted_at_unix_ms: None,
+            release_retry_posted_at_unix_ms: None,
+            release_state_observed_up_at_unix_ms: None,
+            permission_restored_for_retry: false,
+            timeout_cleanup: false,
+            emergency_cancelled: false,
+            termination_cancelled: false,
+            termination_requested_at_unix_ms: None,
+            error: Some(error),
+        });
+        for id in signal_ids {
+            signal_low_level::unregister(id);
+        }
+        return evidence;
+    }
 
     if combined_session_key_down_epoch() != emergency_input_epoch
         || take_queued_emergency_stop_request()
@@ -3283,13 +3579,17 @@ unsafe extern "C-unwind" fn recording_event_tap_callback(
 }
 
 fn post_pointer_down_up_probe(
-    target_pid: i32,
-    requested_window_id: i64,
-    selected: &AXUIElement,
-    application: &NSRunningApplication,
+    context: SelectedDispatchContext<'_>,
     emergency_input_epoch: u32,
 ) -> PointerPostingEvidence {
     const PROBE_MARKER: i64 = 0x414D_4350_4830;
+    let SelectedDispatchContext {
+        target_pid,
+        requested_window_id,
+        selected,
+        application,
+        process_event_monitor,
+    } = context;
     let mut evidence = PointerPostingEvidence {
         button: "left",
         source_state: "privateEventSource; combinedSessionReleaseObservation",
@@ -3328,9 +3628,15 @@ fn post_pointer_down_up_probe(
         evidence.cleanup_status = "postingPermissionNotGranted";
         return evidence;
     }
-    if let Err(error) =
-        revalidate_focus_target(target_pid, requested_window_id, selected, application)
-            .and_then(|()| revalidate_display_topology())
+    if let Err(error) = revalidate_focus_target(
+        target_pid,
+        requested_window_id,
+        selected,
+        application,
+        Some(process_event_monitor),
+    )
+    .and_then(|()| revalidate_display_topology())
+    .and_then(|()| revalidate_action_point(point))
     {
         evidence.cleanup_status = "preDispatchRefused";
         evidence.error = Some(error);
@@ -3386,9 +3692,15 @@ fn post_pointer_down_up_probe(
         return evidence;
     }
     evidence.session_gate_passed = true;
-    if let Err(error) =
-        revalidate_focus_target(target_pid, requested_window_id, selected, application)
-            .and_then(|()| revalidate_display_topology())
+    if let Err(error) = revalidate_focus_target(
+        target_pid,
+        requested_window_id,
+        selected,
+        application,
+        Some(process_event_monitor),
+    )
+    .and_then(|()| revalidate_display_topology())
+    .and_then(|()| revalidate_action_point(point))
     {
         evidence.cleanup_status = "preButtonRefused";
         evidence.error = Some(error);
@@ -3415,9 +3727,16 @@ fn post_pointer_down_up_probe(
     }
     if let Err(error) = revalidate_selected_dispatch_session()
         .and_then(|()| {
-            revalidate_focus_target(target_pid, requested_window_id, selected, application)
+            revalidate_focus_target(
+                target_pid,
+                requested_window_id,
+                selected,
+                application,
+                Some(process_event_monitor),
+            )
         })
         .and_then(|()| revalidate_display_topology())
+        .and_then(|()| revalidate_action_point(point))
     {
         evidence.cleanup_status = "finalDispatchRefused";
         evidence.error = Some(error);
@@ -3458,6 +3777,23 @@ fn post_pointer_down_up_probe(
     };
     evidence.signal_handlers_registered = true;
 
+    match process_event_monitor.wait_for_identity_change(Duration::ZERO) {
+        Ok(Some(ProcessIdentityEvent::Exec)) => {
+            evidence.cleanup_status = "samePidExecRefusedAtPointerBoundary";
+            return evidence;
+        }
+        Ok(Some(ProcessIdentityEvent::Exit)) => {
+            evidence.cleanup_status = "targetExitRefusedAtPointerBoundary";
+            return evidence;
+        }
+        Ok(None) => {}
+        Err(error) => {
+            evidence.cleanup_status = "processEventMonitorFailedAtPointerBoundary";
+            evidence.error = Some(error);
+            return evidence;
+        }
+    }
+
     // As with keyboard dispatch, this channel-only drain is the last action
     // before reserving/posting the down and cannot itself move focus or cursor.
     if combined_session_key_down_epoch() != emergency_input_epoch
@@ -3472,7 +3808,6 @@ fn post_pointer_down_up_probe(
         evidence.cleanup_status = "terminationCancelledAtDispatchBoundary";
         return evidence;
     }
-
     evidence.pending_down_reserved = true;
     CGEvent::post(CGEventTapLocation::SessionEventTap, Some(&down));
     evidence.down_post_issued = true;
@@ -3542,14 +3877,18 @@ fn post_pointer_down_up_probe(
 }
 
 fn post_vertical_scroll_probe(
-    target_pid: i32,
-    requested_window_id: i64,
-    selected: &AXUIElement,
-    application: &NSRunningApplication,
+    context: SelectedDispatchContext<'_>,
     emergency_input_epoch: u32,
 ) -> ScrollPostingEvidence {
     const PROBE_MARKER: i64 = 0x414D_4350_4830;
     const SCROLL_DELTA: i32 = -3;
+    let SelectedDispatchContext {
+        target_pid,
+        requested_window_id,
+        selected,
+        application,
+        process_event_monitor,
+    } = context;
     let mut evidence = ScrollPostingEvidence {
         axis: "vertical",
         units: "line",
@@ -3594,9 +3933,15 @@ fn post_vertical_scroll_probe(
         evidence.cleanup_status = "postingPermissionNotGranted";
         return evidence;
     }
-    if let Err(error) =
-        revalidate_focus_target(target_pid, requested_window_id, selected, application)
-            .and_then(|()| revalidate_display_topology())
+    if let Err(error) = revalidate_focus_target(
+        target_pid,
+        requested_window_id,
+        selected,
+        application,
+        Some(process_event_monitor),
+    )
+    .and_then(|()| revalidate_display_topology())
+    .and_then(|()| revalidate_action_point(point))
     {
         evidence.cleanup_status = "preDispatchRefused";
         evidence.error = Some(error);
@@ -3668,9 +4013,15 @@ fn post_vertical_scroll_probe(
         return evidence;
     }
     evidence.session_gate_passed = true;
-    if let Err(error) =
-        revalidate_focus_target(target_pid, requested_window_id, selected, application)
-            .and_then(|()| revalidate_display_topology())
+    if let Err(error) = revalidate_focus_target(
+        target_pid,
+        requested_window_id,
+        selected,
+        application,
+        Some(process_event_monitor),
+    )
+    .and_then(|()| revalidate_display_topology())
+    .and_then(|()| revalidate_action_point(point))
     {
         evidence.cleanup_status = "preScrollRefused";
         evidence.error = Some(error);
@@ -3697,9 +4048,16 @@ fn post_vertical_scroll_probe(
     }
     if let Err(error) = revalidate_selected_dispatch_session()
         .and_then(|()| {
-            revalidate_focus_target(target_pid, requested_window_id, selected, application)
+            revalidate_focus_target(
+                target_pid,
+                requested_window_id,
+                selected,
+                application,
+                Some(process_event_monitor),
+            )
         })
         .and_then(|()| revalidate_display_topology())
+        .and_then(|()| revalidate_action_point(point))
     {
         evidence.cleanup_status = "finalDispatchRefused";
         evidence.error = Some(error);
@@ -3765,9 +4123,16 @@ fn post_vertical_scroll_probe(
     }
     if let Err(error) = revalidate_selected_dispatch_session()
         .and_then(|()| {
-            revalidate_focus_target(target_pid, requested_window_id, selected, application)
+            revalidate_focus_target(
+                target_pid,
+                requested_window_id,
+                selected,
+                application,
+                Some(process_event_monitor),
+            )
         })
         .and_then(|()| revalidate_display_topology())
+        .and_then(|()| revalidate_action_point(point))
     {
         evidence.cleanup_status = "postMoveDispatchRefused";
         evidence.error = Some(error);
@@ -3821,6 +4186,26 @@ fn post_vertical_scroll_probe(
         evidence.cursor_move_observed = false;
         evidence.cleanup_status = "cursorDisplacedBeforeScroll";
         return evidence;
+    }
+
+    match process_event_monitor.wait_for_identity_change(Duration::ZERO) {
+        Ok(Some(ProcessIdentityEvent::Exec)) => {
+            evidence.cleanup_status = "samePidExecRefusedAtScrollBoundary";
+            restore_scroll_cursor(&mut evidence, &restore, point, original_point);
+            return evidence;
+        }
+        Ok(Some(ProcessIdentityEvent::Exit)) => {
+            evidence.cleanup_status = "targetExitRefusedAtScrollBoundary";
+            restore_scroll_cursor(&mut evidence, &restore, point, original_point);
+            return evidence;
+        }
+        Ok(None) => {}
+        Err(error) => {
+            evidence.cleanup_status = "processEventMonitorFailedAtScrollBoundary";
+            evidence.error = Some(error);
+            restore_scroll_cursor(&mut evidence, &restore, point, original_point);
+            return evidence;
+        }
     }
 
     // This channel-only drain is the final operation before the scroll. All
@@ -4298,6 +4683,18 @@ fn revalidate_dispatch_permissions() -> Result<(), String> {
     Ok(())
 }
 
+fn revalidate_process_event_monitor(monitor: &ProcessEventMonitor) -> Result<(), String> {
+    match monitor.wait_for_identity_change(Duration::ZERO)? {
+        Some(ProcessIdentityEvent::Exec) => {
+            Err("saved target process executed a new image before dispatch".to_owned())
+        }
+        Some(ProcessIdentityEvent::Exit) => {
+            Err("saved target process exited before dispatch".to_owned())
+        }
+        None => Ok(()),
+    }
+}
+
 fn trigger_focus_switch_fixture() -> Result<(), String> {
     let Some(path) = env::var_os(TARGET_FOCUS_SWITCH_FILE_ENV) else {
         return Ok(());
@@ -4314,6 +4711,51 @@ fn trigger_focus_switch_fixture() -> Result<(), String> {
         .map_err(|error| format!("could not sync focus-switch fixture file: {error}"))?;
     thread::sleep(Duration::from_millis(250));
     Ok(())
+}
+
+fn trigger_same_pid_exec_fixture(
+    monitor: &ProcessEventMonitor,
+) -> Result<Option<ProcessIdentityEvent>, String> {
+    let Some(path) = env::var_os(TARGET_EXEC_FILE_ENV) else {
+        return monitor.wait_for_identity_change(Duration::ZERO);
+    };
+    let path = PathBuf::from(path);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|error| format!("could not create same-PID exec fixture file: {error}"))?;
+    file.write_all(b"exec\n")
+        .map_err(|error| format!("could not write same-PID exec fixture file: {error}"))?;
+    file.sync_all()
+        .map_err(|error| format!("could not sync same-PID exec fixture file: {error}"))?;
+    monitor
+        .wait_for_identity_change(Duration::from_secs(2))?
+        .ok_or_else(|| "target did not emit NOTE_EXEC within the fixture deadline".to_owned())
+        .map(Some)
+}
+
+fn trigger_window_recreation_fixture() -> Result<(), String> {
+    let Some(path) = env::var_os(TARGET_WINDOW_RECREATE_FILE_ENV) else {
+        return Ok(());
+    };
+    let path = PathBuf::from(path);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|error| format!("could not create window-recreation fixture file: {error}"))?;
+    file.write_all(b"recreate\n")
+        .map_err(|error| format!("could not write window-recreation fixture file: {error}"))?;
+    file.sync_all()
+        .map_err(|error| format!("could not sync window-recreation fixture file: {error}"))?;
+    for _ in 0..400 {
+        if !path.exists() {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    Err("target did not acknowledge window recreation within the fixture deadline".to_owned())
 }
 
 fn revalidate_keyboard_destination(target_pid: i32) -> Result<(), String> {
@@ -4341,7 +4783,20 @@ fn revalidate_focus_target(
     requested_window_id: i64,
     selected: &AXUIElement,
     application: &NSRunningApplication,
+    process_event_monitor: Option<&ProcessEventMonitor>,
 ) -> Result<(), String> {
+    if let Some(event) = process_event_monitor
+        .map(|monitor| monitor.wait_for_identity_change(Duration::ZERO))
+        .transpose()?
+        .flatten()
+    {
+        return Err(match event {
+            ProcessIdentityEvent::Exec => {
+                "saved target process executed a new image during focus".to_owned()
+            }
+            ProcessIdentityEvent::Exit => "saved target process exited during focus".to_owned(),
+        });
+    }
     if validated_target_pid_for_window_capture() != Some(i64::from(target_pid)) {
         return Err("saved target process identity changed during focus".to_owned());
     }
@@ -4754,6 +5209,39 @@ fn display_topology_matches(display_count: usize, expected: &str, observed: &str
     display_count > 0 && expected == observed
 }
 
+fn display_count_containing_point(displays: &[DisplayEvidence], point: CGPoint) -> usize {
+    if !point.x.is_finite() || !point.y.is_finite() {
+        return 0;
+    }
+    displays
+        .iter()
+        .filter(|display| {
+            let bounds = &display.bounds;
+            bounds.x.is_finite()
+                && bounds.y.is_finite()
+                && bounds.width.is_finite()
+                && bounds.height.is_finite()
+                && bounds.width > 0.0
+                && bounds.height > 0.0
+                && point.x >= bounds.x
+                && point.x < bounds.x + bounds.width
+                && point.y >= bounds.y
+                && point.y < bounds.y + bounds.height
+        })
+        .count()
+}
+
+fn revalidate_action_point(point: CGPoint) -> Result<(), String> {
+    let displays = display_evidence().map_err(|error| error.to_string())?;
+    match display_count_containing_point(&displays, point) {
+        1 => Ok(()),
+        0 => Err("pointer action point is outside every active display".to_owned()),
+        count => Err(format!(
+            "pointer action point maps ambiguously to {count} active displays"
+        )),
+    }
+}
+
 fn window_evidence() -> Vec<WindowEvidence> {
     let Some(target_pid) = validated_target_pid_for_window_capture() else {
         return Vec::new();
@@ -5108,5 +5596,83 @@ mod tests {
         assert!(!display_topology_matches(0, "[]", "[]"));
         assert!(display_topology_matches(1, "saved", "saved"));
         assert!(!display_topology_matches(1, "saved", "changed"));
+    }
+
+    #[test]
+    fn pointer_points_require_exactly_one_active_display() {
+        let display = |id, x, y, width, height| DisplayEvidence {
+            id,
+            main: id == 1,
+            bounds: RectEvidence {
+                x,
+                y,
+                width,
+                height,
+            },
+            pixels_wide: width.max(0.0) as usize,
+            pixels_high: height.max(0.0) as usize,
+            points_to_pixels_x: Some(1.0),
+            points_to_pixels_y: Some(1.0),
+        };
+        let displays = vec![
+            display(1, 0.0, 0.0, 1920.0, 1080.0),
+            display(2, -1280.0, -200.0, 1280.0, 1024.0),
+        ];
+
+        assert_eq!(
+            display_count_containing_point(&displays, CGPoint::new(100.0, 100.0)),
+            1
+        );
+        assert_eq!(
+            display_count_containing_point(&displays, CGPoint::new(-640.0, -100.0)),
+            1
+        );
+        assert_eq!(
+            display_count_containing_point(&displays, CGPoint::new(2500.0, 100.0)),
+            0
+        );
+
+        let mirrored = vec![
+            display(1, 0.0, 0.0, 1920.0, 1080.0),
+            display(2, 0.0, 0.0, 1920.0, 1080.0),
+        ];
+        assert_eq!(
+            display_count_containing_point(&mirrored, CGPoint::new(100.0, 100.0)),
+            2
+        );
+    }
+
+    #[test]
+    fn retained_process_monitor_observes_same_pid_same_binary_exec() {
+        let trigger = env::temp_dir().join(format!(
+            "amc-phase0-note-exec-{}-{}",
+            std::process::id(),
+            unix_time_ms_now()
+        ));
+        let mut child = Command::new("/bin/sh")
+            .args([
+                "-c",
+                "while [ ! -e \"$1\" ]; do sleep 0.01; done; exec /bin/sh -c 'exit 0'",
+                "amc-phase0-note-exec",
+            ])
+            .arg(&trigger)
+            .spawn()
+            .expect("same-binary exec fixture should start");
+        let monitor = ProcessEventMonitor::register(child.id() as i32)
+            .expect("retained process monitor should register");
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&trigger)
+            .expect("exec fixture trigger should be unique");
+
+        let observed = monitor
+            .wait_for_identity_change(Duration::from_secs(2))
+            .expect("process monitor should remain readable");
+        let status = child.wait().expect("same-binary exec fixture should exit");
+        let _ = fs::remove_file(&trigger);
+
+        assert_eq!(observed, Some(ProcessIdentityEvent::Exec));
+        assert!(status.success());
     }
 }

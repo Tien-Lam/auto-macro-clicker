@@ -132,8 +132,16 @@ acceptance and keeps the remaining manual and hardware cases open.
 - App-owned ambiguous correlation, stale launch identity, changed executable hash,
   target death before down, protected secure input, a same-process wrong-window
   focus change, and a topmost foreign-process pointer overlay were refused before
-  down dispatch. Target death immediately after marked F13-down did not prevent
-  the harness from posting and observing F13-up. The emergency-under-load,
+  down dispatch. The harness now also retains a public kqueue `NOTE_EXEC`/
+  `NOTE_EXIT` monitor from initial correlation through the final dispatch gate.
+  Its headless same-PID/same-binary exec test passes, closing the code-local gap
+  left by path/hash/launch-date comparisons; the signed GUI fixture rerun remains
+  open because the continuation host exposed no active display. A deterministic
+  target fixture also recreates the selected window with the same process, title,
+  and frame but a new native window ID; its signed GUI refusal rerun remains open
+  for the same inactive-display reason. Target death immediately after marked
+  F13-down did not prevent the harness from posting and observing F13-up. The
+  emergency-under-load,
   recording cancellation, and lifecycle-emergency observations from the earlier
   parent-attributed run remain provisional until their LaunchServices reruns.
 - The LaunchServices signed-update probe now proves app-owned TCC retention on
@@ -158,7 +166,9 @@ acceptance and keeps the remaining manual and hardware cases open.
   launching a posting command; the end-to-end refusal produced no marked target
   input and left F13 and the left button observed up. Empty topology is also a
   unit-tested hard refusal even when the saved and current identities are both
-  `[]`.
+  `[]`. Pointer and scroll action points now additionally require membership in
+  exactly one active display; unit coverage rejects points outside every display
+  and points that map to overlapping/mirrored display bounds.
 - App-owned non-posting Global classification recognizes the signed normal fixture and
   refuses Secure Input/`AXSecureTextField`, identical-bounds ambiguity, and a
   topmost foreign-process pointer overlay. The final Global gate nevertheless
