@@ -236,6 +236,10 @@ AMC_MACOS_PHASE0=1 scripts/macos-phase0.sh display-monitor
 Set `AMC_MACOS_PHASE0_DISPLAY_MONITOR_SECONDS` to an integer from 1 through 300
 to change the window. Each sample includes a deterministic topology identity
 covering display IDs, Quartz bounds, pixel dimensions, scale, and arrangement.
+The identity sorts by public display ID internally rather than trusting API
+enumeration order, and rejects duplicate IDs. Synthetic unit coverage proves
+enumeration-order stability and sensitivity to origin, scale, and main-display
+changes.
 Future posting probes must supply and revalidate that identity immediately before
 any pointer event.
 

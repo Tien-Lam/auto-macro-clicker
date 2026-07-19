@@ -168,12 +168,16 @@ acceptance and keeps the remaining manual and hardware cases open.
   unit-tested hard refusal even when the saved and current identities are both
   `[]`. Pointer and scroll action points now additionally require membership in
   exactly one active display; unit coverage rejects points outside every display
-  and points that map to overlapping/mirrored display bounds.
+  and points that map to overlapping/mirrored display bounds. The topology
+  identity is canonicalized by display ID and unit-tested to remain stable across
+  enumeration order while changing for origin, scale, and main-display changes.
 - App-owned non-posting Global classification recognizes the signed normal fixture and
   refuses Secure Input/`AXSecureTextField`, identical-bounds ambiguity, and a
   topmost foreign-process pointer overlay. The final Global gate nevertheless
   refuses even the normal fixture:
   the tested public session dictionary does not prove that the screen is unlocked.
+  Unit coverage requires every explicit safe session fact and rejects unknown or
+  false console/login/unlocked facts plus active Secure Input.
   Pointer movement, buttons, and vertical scroll currently share one point-owner
   classification rather than category-specific routing evidence. Authorization
   UI, Fast User Switching, live permission loss, and real dispatch-boundary
