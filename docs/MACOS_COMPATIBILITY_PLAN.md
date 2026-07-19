@@ -135,8 +135,10 @@ acceptance and keeps the remaining manual and hardware cases open.
   down dispatch. The harness now also retains a public kqueue `NOTE_EXEC`/
   `NOTE_EXIT` monitor from initial correlation through the final dispatch gate.
   Its headless same-PID/same-binary exec test passes, closing the code-local gap
-  left by path/hash/launch-date comparisons; the signed GUI fixture rerun remains
-  open because the continuation host exposed no active display. A deterministic
+  left by path/hash/launch-date comparisons. A companion headless exit/relaunch
+  test requires `NOTE_EXIT` refusal and explicit observed-PID mismatch rejection;
+  the signed GUI fixture rerun remains open because the continuation host exposed
+  no active display. A deterministic
   target fixture also recreates the selected window with the same process, title,
   and frame but a new native window ID; its signed GUI refusal rerun remains open
   for the same inactive-display reason. Target death immediately after marked
