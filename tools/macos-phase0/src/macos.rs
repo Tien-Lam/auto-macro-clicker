@@ -5518,11 +5518,12 @@ mod tests {
     fn process_identity_requires_the_saved_launch_instance() {
         let path = "/Applications/AMC Phase 0 Target.app/Contents/MacOS/target";
         let candidate =
-            |launch_date_unix_seconds,
+            |observed_pid,
+             launch_date_unix_seconds,
              expected_launch_date_unix_seconds,
              observed_executable_sha256| ProcessIdentityCandidate {
                 requested_pid: 42,
-                observed_pid: Some(42),
+                observed_pid,
                 bundle_id: Some(TARGET_BUNDLE_ID),
                 executable_path: Some(path),
                 launch_date_unix_seconds,
@@ -5533,24 +5534,34 @@ mod tests {
             };
 
         assert!(process_identity_matches(&candidate(
+            Some(42),
             Some(1000.25),
             Some(1000.25),
             Some("abc123"),
         )));
         assert!(!process_identity_matches(&candidate(
+            Some(42),
             Some(1001.25),
             Some(1000.25),
             Some("abc123"),
         )));
         assert!(!process_identity_matches(&candidate(
+            Some(42),
             Some(1000.25),
             None,
             Some("abc123"),
         )));
         assert!(!process_identity_matches(&candidate(
+            Some(42),
             Some(1000.25),
             Some(1000.25),
             Some("changed"),
+        )));
+        assert!(!process_identity_matches(&candidate(
+            Some(43),
+            Some(1000.25),
+            Some(1000.25),
+            Some("abc123"),
         )));
     }
 
@@ -5751,20 +5762,37 @@ mod tests {
 
     #[test]
     fn retained_process_monitor_observes_same_pid_same_binary_exec() {
-        let trigger = env::temp_dir().join(format!(
+        let fixture = format!(
             "amc-phase0-note-exec-{}-{}",
             std::process::id(),
             unix_time_ms_now()
-        ));
+        );
+        let ready = env::temp_dir().join(format!("{fixture}-ready"));
+        let trigger = env::temp_dir().join(format!("{fixture}-trigger"));
         let mut child = Command::new("/bin/sh")
             .args([
                 "-c",
-                "while [ ! -e \"$1\" ]; do sleep 0.01; done; exec /bin/sh -c 'exit 0'",
+                ": > \"$1\"; i=0; while [ ! -e \"$2\" ] && [ \"$i\" -lt 400 ]; do sleep 0.01; i=$((i + 1)); done; [ -e \"$2\" ] || exit 2; exec /bin/sh -c 'exit 0'",
                 "amc-phase0-note-exec",
             ])
+            .arg(&ready)
             .arg(&trigger)
             .spawn()
             .expect("same-binary exec fixture should start");
+        // The child creates this marker from inside its shell image. Register
+        // only afterwards so startup exec cannot masquerade as the deliberate
+        // same-binary transition below.
+        for _ in 0..400 {
+            if ready.exists() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        if !ready.exists() {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("same-binary exec fixture did not become ready");
+        }
         let monitor = ProcessEventMonitor::register(child.id() as i32)
             .expect("retained process monitor should register");
         OpenOptions::new()
@@ -5777,9 +5805,77 @@ mod tests {
             .wait_for_identity_change(Duration::from_secs(2))
             .expect("process monitor should remain readable");
         let status = child.wait().expect("same-binary exec fixture should exit");
+        let _ = fs::remove_file(&ready);
         let _ = fs::remove_file(&trigger);
 
         assert_eq!(observed, Some(ProcessIdentityEvent::Exec));
         assert!(status.success());
+    }
+
+    #[test]
+    fn retained_process_monitor_refuses_exit_before_relaunch() {
+        let fixture = format!(
+            "amc-phase0-note-exit-{}-{}",
+            std::process::id(),
+            unix_time_ms_now()
+        );
+        let ready = env::temp_dir().join(format!("{fixture}-ready"));
+        let trigger = env::temp_dir().join(format!("{fixture}-trigger"));
+        let mut original = Command::new("/bin/sh")
+            .args([
+                "-c",
+                ": > \"$1\"; i=0; while [ ! -e \"$2\" ] && [ \"$i\" -lt 400 ]; do sleep 0.01; i=$((i + 1)); done; [ -e \"$2\" ] || exit 2; exit 0",
+                "amc-phase0-note-exit",
+            ])
+            .arg(&ready)
+            .arg(&trigger)
+            .spawn()
+            .expect("original process fixture should start");
+        // As above, exclude the spawn-time exec from the retained monitor's
+        // event history before testing the deliberate process exit.
+        for _ in 0..400 {
+            if ready.exists() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        if !ready.exists() {
+            let _ = original.kill();
+            let _ = original.wait();
+            panic!("original process fixture did not become ready");
+        }
+        let original_pid = original.id() as i32;
+        let monitor = ProcessEventMonitor::register(original_pid)
+            .expect("retained process monitor should register");
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&trigger)
+            .expect("exit fixture trigger should be unique");
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let refusal = loop {
+            match revalidate_process_event_monitor(&monitor) {
+                Ok(()) if Instant::now() < deadline => thread::sleep(Duration::from_millis(5)),
+                Ok(()) => panic!("process exit was not observed before the deadline"),
+                Err(error) => break error,
+            }
+        };
+        // Launch while the original remains unreaped so the kernel cannot
+        // recycle its PID for this replacement fixture.
+        let mut replacement = Command::new("/bin/sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .expect("replacement process fixture should start");
+        let replacement_pid = replacement.id() as i32;
+        let original_status = original.wait().expect("original fixture should exit");
+        let replacement_status = replacement.wait().expect("replacement fixture should exit");
+        let _ = fs::remove_file(&ready);
+        let _ = fs::remove_file(&trigger);
+
+        assert_eq!(refusal, "saved target process exited before dispatch");
+        assert!(original_status.success());
+        assert!(replacement_status.success());
+        assert_ne!(replacement_pid, original_pid);
     }
 }

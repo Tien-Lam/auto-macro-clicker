@@ -463,7 +463,9 @@ then the disposable target replaces itself with the exact same signed binary and
 path. PID, executable hash, and process start/launch observations can all remain
 otherwise indistinguishable. The probe passes only when `NOTE_EXEC` is observed
 and dispatch is refused before the pending-down reservation; no marked input may
-reach the target:
+reach the target. Headless unit coverage also requires `NOTE_EXIT` refusal before
+a replacement instance is launched and rejects an observed PID different from
+the saved selection:
 
 ```sh
 AMC_MACOS_PHASE0=1 AMC_MACOS_PHASE0_POST=1 \
