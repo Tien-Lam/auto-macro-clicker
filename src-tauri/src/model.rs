@@ -6,7 +6,7 @@ pub const CURRENT_MACRO_SCHEMA_VERSION: u32 = 1;
 pub const UNVERSIONED_LEGACY_SCHEMA_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MacroProfile {
     #[serde(default = "default_schema_version")]
     pub schema_version: u32,
@@ -62,7 +62,8 @@ fn default_schema_version() -> u32 {
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
-    rename_all_fields = "camelCase"
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
 )]
 pub enum TargetSpec {
     Global,
@@ -81,7 +82,7 @@ pub enum TargetSpec {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum TriggerSpec {
     Manual,
     Hotkey {
@@ -94,7 +95,7 @@ pub enum TriggerSpec {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PlaybackConfig {
     pub repeat_count: Option<u32>,
     pub duration_ms: Option<u64>,
@@ -128,7 +129,8 @@ pub enum TimingMode {
 #[serde(
     tag = "type",
     rename_all = "camelCase",
-    rename_all_fields = "camelCase"
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
 )]
 pub enum InputStep {
     KeyDown {

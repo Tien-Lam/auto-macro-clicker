@@ -62,6 +62,27 @@ If the local `macros.json` file already contains a macro with an unsupported exp
 
 Malformed current-version entries are also preserved raw without preventing other valid macros from loading. This includes keyboard scan codes above the Windows `u16` range: the app keeps the original JSON but does not load or replay that macro, avoiding silent key substitution or data loss when another valid macro is saved.
 
+Stored profiles are classified against the host before they enter the editable or
+triggerable list. Schema version 1 is Windows-native, so a macOS build preserves
+v1 profiles raw and inactive and refuses to save a v1 profile. It never fills a
+missing platform from the macOS host. Version 2 remains inactive on every host
+until migration and backup work explicitly makes it current.
+
+Known stored objects are strict at every profile, target, trigger, playback, and
+step boundary. An unknown nested field or discriminator makes the whole stored
+profile unsupported; the app does not deserialize the known subset and later
+drop the unknown data. Saving, partially editing, or deleting a supported sibling
+retains the unsupported profile's original JSON values, including nested values.
+Opening the store alone never rewrites or normalizes the file. Import validation
+remains a separate strict boundary and must reject unsupported behavior without
+mutating the store.
+
+The **Export all** action is the recovery path for inactive entries. It asks the
+backend to serialize the complete ordered store rather than rebuilding an export
+from the editable list. Unsupported entries are emitted from retained raw JSON
+fragments, preserving numeric lexemes even when they are outside the integer or
+floating-point domains understood by the current application.
+
 ## Version 2 Platform Contracts
 
 Every version 2 macro must carry a top-level `platform` discriminator. Version 1

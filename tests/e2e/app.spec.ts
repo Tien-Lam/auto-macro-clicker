@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+
 import { expect, test, type Page } from "@playwright/test";
 
 async function openAddStep(page: Page, location: string) {
@@ -975,6 +977,24 @@ test("reports invalid imported macro JSON", async ({ page }) => {
   await expect(
     page.getByText("Import failed: the selected file is not valid JSON."),
   ).toBeVisible();
+});
+
+test("exports every stored macro without changing unsupported numeric values", async ({
+  page,
+}) => {
+  await page.goto("/?mockUnsupportedStoredMacro=1");
+
+  const downloadPromise = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Export all" }).click();
+  const download = await downloadPromise;
+  const path = await download.path();
+
+  expect(download.suggestedFilename()).toBe("auto-macro-clicker.macros.json");
+  expect(path).not.toBeNull();
+  const raw = await readFile(path!, "utf8");
+  expect(raw).toContain('"id":"future-raw"');
+  expect(raw).toContain("18446744073709551616");
+  await expect(page.locator(".status-bar")).toContainText("All stored macros exported");
 });
 
 test("rejects a non-string imported gamepad device selector", async ({ page }) => {

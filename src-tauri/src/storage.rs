@@ -7,19 +7,35 @@ use std::{
 use anyhow::{bail, Context, Result};
 use chrono::Utc;
 use parking_lot::RwLock;
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 
 use crate::model::{MacroProfile, CURRENT_MACRO_SCHEMA_VERSION, UNVERSIONED_LEGACY_SCHEMA_VERSION};
+use crate::schema_v2::MacroPlatform;
+
+#[derive(Clone, Serialize)]
+#[serde(untagged)]
+enum StoredMacroEntry {
+    Supported(Box<MacroProfile>),
+    Unsupported(Box<RawValue>),
+}
 
 #[derive(Clone)]
 pub struct MacroStore {
     path: Arc<PathBuf>,
-    macros: Arc<RwLock<Vec<MacroProfile>>>,
-    unsupported_macros: Arc<RwLock<Vec<Value>>>,
+    host_platform: Option<MacroPlatform>,
+    entries: Arc<RwLock<Vec<StoredMacroEntry>>>,
 }
 
 impl MacroStore {
     pub fn open(path: impl Into<PathBuf>) -> Result<Self> {
+        Self::open_for_platform(path, current_host_platform())
+    }
+
+    fn open_for_platform(
+        path: impl Into<PathBuf>,
+        host_platform: Option<MacroPlatform>,
+    ) -> Result<Self> {
         let path = path.into();
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).with_context(|| {
@@ -27,52 +43,63 @@ impl MacroStore {
             })?;
         }
 
-        let (macros, unsupported_macros) = if path.exists() {
+        let entries = if path.exists() {
             let raw = fs::read_to_string(&path)
                 .with_context(|| format!("failed to read {}", path.display()))?;
             if raw.trim().is_empty() {
-                (Vec::new(), Vec::new())
+                Vec::new()
             } else {
-                parse_macro_file(&raw)
+                parse_macro_file(&raw, host_platform)
                     .with_context(|| format!("failed to parse {}", path.display()))?
             }
         } else {
-            (Vec::new(), Vec::new())
+            Vec::new()
         };
 
         Ok(Self {
             path: Arc::new(path),
-            macros: Arc::new(RwLock::new(macros)),
-            unsupported_macros: Arc::new(RwLock::new(unsupported_macros)),
+            host_platform,
+            entries: Arc::new(RwLock::new(entries)),
         })
     }
 
     pub fn list(&self) -> Vec<MacroProfile> {
-        let mut macros = self.macros.read().clone();
+        let mut macros = self
+            .entries
+            .read()
+            .iter()
+            .filter_map(|entry| match entry {
+                StoredMacroEntry::Supported(profile) => Some(profile.as_ref().clone()),
+                StoredMacroEntry::Unsupported(_) => None,
+            })
+            .collect::<Vec<_>>();
         macros.sort_by_key(|item| std::cmp::Reverse(item.updated_at));
         macros
     }
 
     pub fn get(&self, id: &str) -> Option<MacroProfile> {
-        self.macros
-            .read()
-            .iter()
-            .find(|item| item.id == id)
-            .cloned()
+        self.entries.read().iter().find_map(|entry| match entry {
+            StoredMacroEntry::Supported(profile) if profile.id == id => {
+                Some(profile.as_ref().clone())
+            }
+            StoredMacroEntry::Supported(_) | StoredMacroEntry::Unsupported(_) => None,
+        })
     }
 
     pub fn save(&self, mut macro_profile: MacroProfile) -> Result<MacroProfile> {
-        validate_schema_versions(std::slice::from_ref(&macro_profile))?;
+        validate_profile_for_host(&macro_profile, self.host_platform)?;
         macro_profile.normalize_timing();
 
-        let mut macros = self.macros.write();
-        let mut next_macros = macros.clone();
+        let mut entries = self.entries.write();
+        let mut next_entries = entries.clone();
         let now = Utc::now();
 
-        if let Some(existing) = next_macros
-            .iter_mut()
-            .find(|item| item.id == macro_profile.id)
-        {
+        if let Some(existing) = next_entries.iter_mut().find_map(|entry| match entry {
+            StoredMacroEntry::Supported(profile) if profile.id == macro_profile.id => {
+                Some(profile.as_mut())
+            }
+            StoredMacroEntry::Supported(_) | StoredMacroEntry::Unsupported(_) => None,
+        }) {
             macro_profile.created_at = existing.created_at;
             macro_profile.updated_at = now;
             *existing = macro_profile.clone();
@@ -81,61 +108,84 @@ impl MacroStore {
                 macro_profile.created_at = now;
             }
             macro_profile.updated_at = now;
-            next_macros.push(macro_profile.clone());
+            next_entries.push(StoredMacroEntry::Supported(Box::new(macro_profile.clone())));
         }
 
-        self.persist_locked(&next_macros)?;
-        *macros = next_macros;
+        self.persist_locked(&next_entries)?;
+        *entries = next_entries;
         Ok(macro_profile)
     }
 
     pub fn delete(&self, id: &str) -> Result<bool> {
-        let mut macros = self.macros.write();
-        let mut next_macros = macros.clone();
-        let len_before = next_macros.len();
-        next_macros.retain(|item| item.id != id);
-        let removed = next_macros.len() != len_before;
+        let mut entries = self.entries.write();
+        let mut next_entries = entries.clone();
+        let len_before = next_entries.len();
+        next_entries.retain(
+            |entry| !matches!(entry, StoredMacroEntry::Supported(profile) if profile.id == id),
+        );
+        let removed = next_entries.len() != len_before;
         if removed {
-            self.persist_locked(&next_macros)?;
-            *macros = next_macros;
+            self.persist_locked(&next_entries)?;
+            *entries = next_entries;
         }
         Ok(removed)
     }
 
-    fn persist_locked(&self, macros: &[MacroProfile]) -> Result<()> {
-        persist_values(&self.path, macros, &self.unsupported_macros.read())
+    pub fn export_json(&self) -> Result<String> {
+        serialize_entries(&self.entries.read())
+    }
+
+    fn persist_locked(&self, entries: &[StoredMacroEntry]) -> Result<()> {
+        persist_entries(&self.path, entries)
     }
 }
 
-fn parse_macro_file(raw: &str) -> Result<(Vec<MacroProfile>, Vec<Value>)> {
-    let values: Vec<Value> = serde_json::from_str(raw)?;
-    let mut macros = Vec::new();
-    let mut unsupported = Vec::new();
+fn current_host_platform() -> Option<MacroPlatform> {
+    #[cfg(target_os = "windows")]
+    {
+        Some(MacroPlatform::Windows)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Some(MacroPlatform::Macos)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        None
+    }
+}
 
-    for value in values {
-        match classify_stored_schema(&value) {
-            StoredSchema::Load => match serde_json::from_value::<MacroProfile>(value.clone()) {
+fn parse_macro_file(
+    raw: &str,
+    host_platform: Option<MacroPlatform>,
+) -> Result<Vec<StoredMacroEntry>> {
+    let raw_entries: Vec<Box<RawValue>> = serde_json::from_str(raw)?;
+    let mut entries = Vec::with_capacity(raw_entries.len());
+
+    for raw_entry in raw_entries {
+        match classify_stored_schema(raw_entry.get(), host_platform) {
+            StoredSchema::Load => match serde_json::from_str::<MacroProfile>(raw_entry.get()) {
                 Ok(mut profile) => {
                     profile.normalize_timing();
-                    macros.push(profile);
+                    entries.push(StoredMacroEntry::Supported(Box::new(profile)));
                 }
-                Err(_) => unsupported.push(value),
+                Err(_) => entries.push(StoredMacroEntry::Unsupported(raw_entry)),
             },
-            StoredSchema::PreserveUnsupported => unsupported.push(value),
+            StoredSchema::PreserveUnsupported => {
+                entries.push(StoredMacroEntry::Unsupported(raw_entry));
+            }
         }
     }
 
-    Ok((macros, unsupported))
+    Ok(entries)
 }
 
-fn persist_values(path: &Path, macros: &[MacroProfile], unsupported: &[Value]) -> Result<()> {
-    let mut values = macros
-        .iter()
-        .map(serde_json::to_value)
-        .collect::<std::result::Result<Vec<_>, _>>()
-        .context("failed to serialize macros")?;
-    values.extend(unsupported.iter().cloned());
-    let raw = serde_json::to_string_pretty(&values).context("failed to serialize macros")?;
+fn serialize_entries(entries: &[StoredMacroEntry]) -> Result<String> {
+    serde_json::to_string_pretty(entries).context("failed to serialize macros")
+}
+
+fn persist_entries(path: &Path, entries: &[StoredMacroEntry]) -> Result<()> {
+    let raw = serialize_entries(entries)?;
     atomic_write(path, raw.as_bytes())
 }
 
@@ -145,37 +195,53 @@ enum StoredSchema {
     PreserveUnsupported,
 }
 
-fn classify_stored_schema(value: &Value) -> StoredSchema {
-    let Some(schema_version) = value
-        .as_object()
-        .and_then(|object| object.get("schemaVersion"))
-    else {
-        return StoredSchema::Load;
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredSchemaProbe {
+    #[serde(default)]
+    schema_version: Option<Box<RawValue>>,
+}
+
+fn classify_stored_schema(raw: &str, host_platform: Option<MacroPlatform>) -> StoredSchema {
+    let Ok(probe) = serde_json::from_str::<StoredSchemaProbe>(raw) else {
+        return StoredSchema::PreserveUnsupported;
     };
 
-    let Some(version) = schema_version.as_u64() else {
-        return StoredSchema::PreserveUnsupported;
+    let version = match probe.schema_version {
+        None => u64::from(UNVERSIONED_LEGACY_SCHEMA_VERSION),
+        Some(value) => match serde_json::from_str::<u64>(value.get()) {
+            Ok(version) => version,
+            Err(_) => return StoredSchema::PreserveUnsupported,
+        },
     };
 
     let current = u64::from(CURRENT_MACRO_SCHEMA_VERSION);
     let legacy = u64::from(UNVERSIONED_LEGACY_SCHEMA_VERSION);
 
-    if version == current || version == legacy {
+    if (version == current || version == legacy) && host_platform == Some(MacroPlatform::Windows) {
         StoredSchema::Load
     } else {
         StoredSchema::PreserveUnsupported
     }
 }
 
-fn validate_schema_versions(macros: &[MacroProfile]) -> Result<()> {
-    for macro_profile in macros {
-        if !macro_profile.has_supported_schema_version() {
-            bail!(
-                "macro '{}' uses unsupported schema version {}",
-                macro_profile.name,
-                macro_profile.schema_version
-            );
-        }
+fn validate_profile_for_host(
+    macro_profile: &MacroProfile,
+    host_platform: Option<MacroPlatform>,
+) -> Result<()> {
+    if !macro_profile.has_supported_schema_version() {
+        bail!(
+            "macro '{}' uses unsupported schema version {}",
+            macro_profile.name,
+            macro_profile.schema_version
+        );
+    }
+
+    if host_platform != Some(MacroPlatform::Windows) {
+        bail!(
+            "macro '{}' uses Windows-native schema version 1 and cannot be saved on this platform",
+            macro_profile.name
+        );
     }
 
     Ok(())
@@ -197,8 +263,17 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use crate::model::{new_step_id, InputStep};
+    use serde_json::Value;
 
     use super::*;
+
+    fn open_windows_store(path: &Path) -> MacroStore {
+        MacroStore::open_for_platform(path, Some(MacroPlatform::Windows)).unwrap()
+    }
+
+    fn open_macos_store(path: &Path) -> MacroStore {
+        MacroStore::open_for_platform(path, Some(MacroPlatform::Macos)).unwrap()
+    }
 
     #[test]
     fn save_and_delete_round_trip() {
@@ -206,7 +281,7 @@ mod tests {
             "auto_macro_clicker_test_{}.json",
             uuid::Uuid::new_v4()
         ));
-        let store = MacroStore::open(&path).unwrap();
+        let store = open_windows_store(&path);
         let saved = store.save(MacroProfile::empty("Smoke")).unwrap();
 
         assert_eq!(store.list().len(), 1);
@@ -223,7 +298,7 @@ mod tests {
             "auto_macro_clicker_test_{}.json",
             uuid::Uuid::new_v4()
         ));
-        let store = MacroStore::open(&path).unwrap();
+        let store = open_windows_store(&path);
         let mut macro_profile = MacroProfile::empty("Timing");
         macro_profile.playback.repeat_count = None;
         macro_profile.playback.duration_ms = Some(0);
@@ -256,7 +331,7 @@ mod tests {
             "auto_macro_clicker_test_{}.json",
             uuid::Uuid::new_v4()
         ));
-        let store = MacroStore::open(&path).unwrap();
+        let store = open_windows_store(&path);
         let mut macro_profile = MacroProfile::empty("Future");
         macro_profile.schema_version += 1;
 
@@ -275,7 +350,7 @@ mod tests {
             uuid::Uuid::new_v4()
         ));
         let tmp_path = path.with_extension("json.tmp");
-        let store = MacroStore::open(&path).unwrap();
+        let store = open_windows_store(&path);
         let original = store.save(MacroProfile::empty("Original")).unwrap();
         fs::create_dir(&tmp_path).unwrap();
 
@@ -287,7 +362,7 @@ mod tests {
         assert!(store.delete(&original.id).is_err());
         assert_eq!(store.get(&original.id).unwrap().name, "Original");
 
-        let reopened = MacroStore::open(&path).unwrap();
+        let reopened = open_windows_store(&path);
         assert_eq!(reopened.get(&original.id).unwrap().name, "Original");
 
         let _ = fs::remove_dir(tmp_path);
@@ -312,7 +387,7 @@ mod tests {
         )
         .unwrap();
 
-        let store = MacroStore::open(&path).unwrap();
+        let store = open_windows_store(&path);
         assert_eq!(store.list().len(), 1);
         store.save(MacroProfile::empty("New supported")).unwrap();
 
@@ -337,7 +412,7 @@ mod tests {
         });
         fs::write(&path, serde_json::to_string_pretty(&vec![invalid]).unwrap()).unwrap();
 
-        let store = MacroStore::open(&path).unwrap();
+        let store = open_windows_store(&path);
         assert!(store.list().is_empty());
         assert!(store.get("invalid-1").is_none());
         store.save(MacroProfile::empty("New supported")).unwrap();
@@ -361,7 +436,7 @@ mod tests {
         )
         .unwrap();
 
-        let store = MacroStore::open(&path).unwrap();
+        let store = open_windows_store(&path);
         assert_eq!(store.list().len(), 1);
         assert_eq!(store.list()[0].name, "Valid");
         assert!(store.get("parent-u32-scan-code").is_none());
@@ -397,11 +472,217 @@ mod tests {
         )
         .unwrap();
 
-        let store = MacroStore::open(&path).unwrap();
+        let store = open_windows_store(&path);
         assert_eq!(store.list().len(), 1);
         assert_eq!(store.list()[0].name, "Valid");
         store.save(MacroProfile::empty("Another valid")).unwrap();
         assert!(fs::read_to_string(&path).unwrap().contains("Malformed"));
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn macos_preserves_windows_v1_profiles_without_loading_or_rewriting_them() {
+        let path = std::env::temp_dir().join(format!(
+            "auto_macro_clicker_test_{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let mut windows_v1 = MacroProfile::empty("Windows-only macro");
+        windows_v1.id = "windows-v1".into();
+        let raw = serde_json::to_string_pretty(&vec![serde_json::to_value(&windows_v1).unwrap()])
+            .unwrap();
+        fs::write(&path, &raw).unwrap();
+
+        let store = open_macos_store(&path);
+
+        assert!(store.list().is_empty());
+        assert!(store.get("windows-v1").is_none());
+        assert_eq!(fs::read_to_string(&path).unwrap(), raw);
+
+        let error = store
+            .save(MacroProfile::empty("Not writable on macOS"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Windows-native schema version 1"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), raw);
+
+        let windows_store = open_windows_store(&path);
+        assert_eq!(
+            windows_store.get("windows-v1").unwrap().name,
+            windows_v1.name
+        );
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn preserves_foreign_v2_profile_across_supported_sibling_save_and_delete() {
+        let path = std::env::temp_dir().join(format!(
+            "auto_macro_clicker_test_{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let mut first = MacroProfile::empty("First supported");
+        first.id = "supported-first".into();
+        let mut second = MacroProfile::empty("Second supported");
+        second.id = "supported-second".into();
+        let foreign = serde_json::json!({
+            "schemaVersion": 2,
+            "platform": "macos",
+            "id": "foreign-macos-v2",
+            "name": "Foreign macOS macro",
+            "target": {
+                "kind": "window",
+                "platform": "macos",
+                "windowId": 77,
+                "processId": 88,
+                "bundleId": "com.example.Foreign",
+                "executablePath": "/Applications/Foreign.app/Contents/MacOS/Foreign",
+                "processStartedAt": "2026-08-17T00:00:00Z",
+                "userSessionId": "session-a",
+                "title": "Foreign"
+            },
+            "steps": [{
+                "type": "keyDown",
+                "platform": "macos",
+                "keyCode": 0,
+                "label": "A",
+                "futureMetadata": { "mustRemain": true }
+            }]
+        });
+        fs::write(
+            &path,
+            serde_json::to_string_pretty(&vec![
+                serde_json::to_value(&first).unwrap(),
+                foreign.clone(),
+                serde_json::to_value(&second).unwrap(),
+            ])
+            .unwrap(),
+        )
+        .unwrap();
+
+        let store = open_windows_store(&path);
+        assert_eq!(store.list().len(), 2);
+        assert!(store.get("foreign-macos-v2").is_none());
+
+        first.name = "Edited supported sibling".into();
+        store.save(first).unwrap();
+        assert!(store.delete("supported-second").unwrap());
+
+        let persisted: Vec<Value> =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            persisted
+                .iter()
+                .find(|value| value["id"] == "foreign-macos-v2"),
+            Some(&foreign)
+        );
+        assert_eq!(
+            persisted
+                .iter()
+                .find(|value| value["id"] == "supported-first")
+                .unwrap()["name"],
+            "Edited supported sibling"
+        );
+        assert!(persisted
+            .iter()
+            .all(|value| value["id"] != "supported-second"));
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn unknown_nested_fields_preserve_the_containing_profile_raw_and_inactive() {
+        let path = std::env::temp_dir().join(format!(
+            "auto_macro_clicker_test_{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let mut unknown_nested =
+            serde_json::to_value(MacroProfile::empty("Future nested")).unwrap();
+        unknown_nested["id"] = Value::String("future-nested".into());
+        unknown_nested["playback"]["futureTimingPolicy"] = serde_json::json!({
+            "mode": "adaptive",
+            "mustRemain": true
+        });
+        fs::write(
+            &path,
+            serde_json::to_string_pretty(&vec![unknown_nested.clone()]).unwrap(),
+        )
+        .unwrap();
+
+        let store = open_windows_store(&path);
+        assert!(store.list().is_empty());
+        assert!(store.get("future-nested").is_none());
+
+        store
+            .save(MacroProfile::empty("Supported sibling"))
+            .unwrap();
+        let persisted: Vec<Value> =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            persisted
+                .iter()
+                .find(|value| value["id"] == "future-nested"),
+            Some(&unknown_nested)
+        );
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn opening_a_store_never_rewrites_legacy_values() {
+        let path = std::env::temp_dir().join(format!(
+            "auto_macro_clicker_test_{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let mut legacy = MacroProfile::empty("Legacy timing");
+        legacy.playback.repeat_count = None;
+        legacy.playback.duration_ms = Some(0);
+        let raw = serde_json::to_string(&vec![serde_json::to_value(legacy).unwrap()]).unwrap();
+        fs::write(&path, &raw).unwrap();
+
+        let store = open_windows_store(&path);
+
+        assert_eq!(store.list()[0].playback.repeat_count, Some(1));
+        assert_eq!(store.list()[0].playback.duration_ms, None);
+        assert_eq!(fs::read_to_string(&path).unwrap(), raw);
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn export_and_persistence_retain_future_numbers_as_exact_raw_lexemes() {
+        let path = std::env::temp_dir().join(format!(
+            "auto_macro_clicker_test_{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let supported = serde_json::to_string(&MacroProfile::empty("Supported")).unwrap();
+        let future = r#"{"schemaVersion":99,"id":"future-numbers","huge":18446744073709551616,"exponent":1e400,"fraction":0.123456789012345678901234567890}"#;
+        let raw = format!("[{supported},{future}]");
+        fs::write(&path, raw).unwrap();
+
+        let store = open_windows_store(&path);
+        assert_eq!(store.list().len(), 1);
+
+        store
+            .save(MacroProfile::empty("Another supported"))
+            .unwrap();
+        let persisted = fs::read_to_string(&path).unwrap();
+        let exported = store.export_json().unwrap();
+
+        for output in [&persisted, &exported] {
+            assert!(output.contains("18446744073709551616"));
+            assert!(output.contains("1e400"));
+            assert!(output.contains("0.123456789012345678901234567890"));
+            let entries: Vec<Box<RawValue>> = serde_json::from_str(output).unwrap();
+            assert_eq!(
+                entries
+                    .iter()
+                    .find(|entry| entry.get().contains("\"id\":\"future-numbers\""))
+                    .unwrap()
+                    .get(),
+                future
+            );
+        }
 
         let _ = fs::remove_file(path);
     }

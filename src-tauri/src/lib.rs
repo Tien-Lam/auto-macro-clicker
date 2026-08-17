@@ -178,6 +178,11 @@ fn list_macros(state: State<'_, AppState>) -> Result<Vec<MacroProfile>, String> 
 }
 
 #[tauri::command]
+fn export_stored_macros(state: State<'_, AppState>) -> Result<String, String> {
+    state.store.export_json().map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 fn save_macro(
     state: State<'_, AppState>,
     macro_profile: MacroProfile,
@@ -718,6 +723,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             list_macros,
+            export_stored_macros,
             save_macro,
             delete_macro,
             start_recording,
