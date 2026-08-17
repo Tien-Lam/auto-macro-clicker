@@ -1,6 +1,6 @@
 # macOS Compatibility Plan
 
-Status: proposed implementation plan, researched 2026-07-17.
+Status: staged implementation approved 2026-07-20; macOS is not yet supported.
 
 This document plans a safety-preserving macOS port of Auto Macro Clicker. It is
 not a claim that macOS is supported today. Windows remains the only supported
@@ -35,7 +35,7 @@ The macOS release is intended to reach parity for:
 
 - keyboard and mouse recording;
 - keyboard, pointer, button, and vertical scroll playback;
-- Global and selected-window target modes;
+- selected-window target mode;
 - manual, global-hotkey, and supported gamepad triggers;
 - the reserved `Ctrl+Alt+Esc` emergency stop, displayed to Mac users as
   `Control+Option+Escape` without changing its canonical stored identity;
@@ -60,9 +60,9 @@ The first release does not promise:
 
 ## Phase 0 Support Envelope Decisions
 
-These decisions constrain the feasibility work and the first beta. They do not
-constitute a macOS support claim; the Phase 0 hardware gates and later release
-gates still have to pass.
+These decisions constrain the implementation and the first beta. They do not
+constitute a macOS support claim; the deferred hardware matrices and later
+release gates still have to pass.
 
 - The minimum target is macOS 14.0. Native validation must cover the latest
   macOS 14 update and the current macOS major release. The first signed evidence
@@ -90,15 +90,17 @@ gates still have to pass.
   sandboxed feasibility track; the direct-download configuration must not enable
   App Sandbox, and no App Store support is claimed.
 
-The supported input categories and selected-window versus Global-only scope are
-not decided by this envelope. They remain fail-closed outcomes of the signed
-destination, permission, emergency-stop, and held-release measurements below.
+The selected-window implementation may proceed behind later capability and
+release gates. Global playback is excluded from the initial macOS scope because
+the tested public session facts cannot prove an unlocked safe destination.
 
 ### Phase 0 signed-spike result
 
-The current Apple Silicon spike is a **no-go for a macOS parity implementation**
-until the remaining hardware and transition gates are demonstrated. This is a
-safety result, not a failure of the selected-window approach:
+The current Apple Silicon spike is a **go for staged experimental macOS
+development**, not a support or parity claim. Automated signed evidence is the
+development gate. Interactive permission, physical shortcut, lifecycle, Spaces,
+display-hardware, minimum-version, and Developer ID matrices remain mandatory
+before the affected native feature can be enabled for supported users.
 
 An attribution audit found that the initial wrapper invoked the executable inside
 the signed bundle directly. macOS granted those processes the terminal/Codex
@@ -195,8 +197,8 @@ acceptance and keeps the remaining manual and hardware cases open.
   Pointer movement, buttons, and vertical scroll currently share one point-owner
   classification rather than category-specific routing evidence. Authorization
   UI, Fast User Switching, live permission loss, and real dispatch-boundary
-  destination changes remain unproven, so Global playback is a Phase 0 no-go and
-  macOS support remains disabled.
+  destination changes remain unproven, so Global playback is excluded and macOS
+  support remains disabled.
 
 ## Current Architecture Audit
 
@@ -279,8 +281,9 @@ must be rechecked when implementation starts:
 
 Apple does not document a stable public API that maps an arbitrary
 `CGWindowID` directly to an Accessibility `AXUIElement`. Exact selected-window
-targeting therefore remains a feasibility question until the Phase 0 spike proves
-a public correlation strategy. Private Accessibility symbols are not acceptable.
+targeting therefore requires the public correlation strategy proven by the Phase
+0 spike and production revalidation at every dispatch boundary. Private
+Accessibility symbols are not acceptable.
 
 ## Architecture
 
@@ -568,10 +571,12 @@ process relaunch, app update/re-exec, Mission Control/Space unavailability, a
 covering window, a modal sheet that changes the actual destination, or focus refusal
 must stop targeted playback until the intended target can be verified.
 
-### Global pre-dispatch policy
+### Deferred Global pre-dispatch policy
 
-Global mode does not focus a selected target, but it still needs a destination
-safety gate before every input step. Inside the existing dispatch gate:
+Global playback is excluded from the initial macOS implementation. This policy is
+retained for any future reconsideration: Global mode does not focus a selected
+target, but it still needs a destination safety gate before every input step.
+Inside the existing dispatch gate:
 
 1. Require an active, unlocked GUI login session and `secureInput: clear`.
 2. For keyboard input, require Accessibility trust, query the current systemwide
@@ -590,9 +595,10 @@ safety gate before every input step. Inside the existing dispatch gate:
 5. Stop playback on session resignation, screen lock, Fast User Switching, Secure
    Input activation, inspection failure, or permission loss. Never auto-resume.
 
-The Phase 0 spike must prove which protected surfaces public AX and Core Graphics
-metadata can reliably distinguish. If an input category cannot fail closed, omit
-that category from Global macOS playback rather than relying on a denylist that can
+The Phase 0 spike could not prove an authoritative unlocked-session fact, so no
+Global category is enabled. Any future proposal must prove which protected
+surfaces public AX and Core Graphics identify reliably for each category. If a
+category cannot fail closed, omit it rather than relying on a denylist that can
 become stale.
 
 ## Recorder Backend
@@ -666,7 +672,6 @@ The backend must:
   v2 unit semantics;
 - verify the actual pointer location after moving it;
 - perform the exact-window algorithm immediately before a targeted event;
-- perform the Global destination gate immediately before a Global event;
 - check cancellation inside any multi-event or duration-producing operation;
 - implement `release_step` without target, focus, or ordinary permission preflight
   that could prevent cleanup;
@@ -757,15 +762,16 @@ Synchronize Rust models, `src/types.ts`, IPC wrappers, `src/ipc.mock.ts`, contra
 tests, browser E2E, and accessibility tests in the same change whenever payloads or
 capability state change.
 
-## Go/No-Go Gates
+## Development and Release Gates
 
-Do not fund the full parity implementation after Phase 0 unless a signed prototype
-demonstrates all of the following with public APIs:
+Staged development may proceed from the automated signed Phase 0 evidence. The
+following evidence remains required before the affected native capability is
+enabled in a supported release:
 
 - one-to-one selected-window CG/AX correlation, activation, focused-window proof,
   and point hit testing, with ambiguity rejected;
-- a Global destination gate that rejects protected, secure, inactive-session, and
-  uninspectable destinations for every supported input category;
+- fail-closed protected, secure, inactive-session, and uninspectable destination
+  handling for every supported selected-window input category;
 - process and window reuse/relaunch refusal;
 - independent emergency-hotkey registration and cancellation under event load;
 - coherent Input Monitoring, Post Event, Accessibility, and Secure Input state;
@@ -773,13 +779,11 @@ demonstrates all of the following with public APIs:
   permission revocation, session resignation, sleep, and application termination;
 - stable TCC recognition across a normally signed update.
 
-If exact selected-window proof fails, remove selected-window mode from the macOS
-scope. The only acceptable reduced edition is explicitly Global-only, with no
-automatic target focus; an app-level or best-effort window target is not an
-acceptable substitute. If held-input cleanup cannot be made reliable in every
-supported transition, do not ship native playback. Do not use background
-`postToPid`, private AX APIs, root privileges, or weakened identity checks to turn a
-no-go result into apparent parity.
+If exact selected-window proof fails during implementation, do not substitute an
+app-level, frontmost-app, or best-effort target. Global playback is not a fallback.
+If held-input cleanup cannot be made reliable in every supported transition, do
+not ship native playback. Do not use background `postToPid`, private AX APIs, root
+privileges, or weakened identity checks to turn a failed gate into apparent parity.
 
 ## Implementation Phases and Exit Criteria
 
@@ -788,26 +792,27 @@ no-go result into apparent parity.
 Deliver:
 
 - choose minimum macOS version and supported architecture policy;
-- verify the exact TCC permissions needed by the selected event-tap, posting,
-  accessibility-window, and activation APIs on the minimum and current macOS;
+- identify the TCC preflight APIs and demonstrate app-owned signed-update/reinstall
+  recognition without prompting on the development host;
 - build a throwaway native spike that records and replays into a disposable target;
 - prove exact-window discovery, raise, focus verification, pointer ownership, and
   process-relaunch rejection;
 - prove public, one-to-one CGWindow-to-AX-window correlation at selection and retain
   it in the session-bound registry described above;
-- measure coordinate behavior on Retina, mixed-scale, negative-origin, and reordered
-  displays;
-- validate global emergency hotkey availability and callback latency during event
-  flood;
-- prove the Global protected-surface/session gate for each supported input category;
-- measure posting/release observability, permission revocation between preflight and
-  post, and process death immediately before/after a down event;
+- define canonical display-topology identity and fail-closed mapping/refusal rules;
+- validate independent emergency registration health and cancellation ordering;
+- prove the public Global session facts are insufficient and exclude Global playback;
+- measure posting/release observability for ordinary, emergency, timeout,
+  target-death, and catchable-termination paths;
 - record App Store as rejected, deferred, or separately feasible based on a sandboxed
   prototype, without blocking direct distribution.
 
-Exit only when a signed development build proves foreground-only record/replay and
-exact-window refusal on real Apple Silicon. Intel can remain a later release gate,
-but the support claim must then say Apple Silicon only.
+Exit when a signed development build proves foreground-only selected-window
+mechanics and fail-closed identity/refusal on Apple Silicon, and the interactive
+permission, physical-shortcut, lifecycle, Spaces/display, minimum-version, and
+Developer ID matrices are explicitly deferred without being counted as passed.
+Those matrices remain release gates for the affected capability. Intel remains a
+later release gate; any earlier support claim must say Apple Silicon only.
 
 ### Phase 1: schema v2 and storage safety
 
@@ -857,10 +862,10 @@ Implement native key, pointer, button, and supported scroll dispatch through the
 shared scheduler. Add macOS held-input identity and unconditional release.
 
 Exit when cancellation and shutdown release held inputs; exact-window checks occur
-inside the final dispatch gate; pointer displacement/covering-window tests refuse
-input; the Global destination gate rejects secure/protected/session transitions;
-and permission loss cannot report idle before cleanup finishes or becomes explicitly
-`cleanup unverified`.
+inside the final dispatch gate; pointer displacement/covering-window tests and
+secure/protected/session transitions refuse selected-window input; and permission
+loss cannot report idle before cleanup finishes or becomes explicitly `cleanup
+unverified`.
 
 ### Phase 6: renderer parity and platform QA
 
@@ -930,8 +935,8 @@ It must cover:
   input;
 - stop, permission revoke, sleep/wake, last-window close, Dock Quit, `Cmd+Q`, and
   programmatic exit while input is held;
-- Global playback during secure-field focus, focus changes, authorization UI,
-  lock/unlock, and Fast User Switching;
+- selected-window refusal during secure-field focus, focus changes, authorization
+  UI, lock/unlock, and Fast User Switching;
 - permission revocation after preflight but before post, tagged event observation,
   release-state evidence, and process death around down-event issue/tracking;
 - TCC reset, reinstall, development-to-Developer-ID transition, and signed update
@@ -1033,24 +1038,18 @@ work, or corrupt unsupported data blocks release. Broad native-input, persistenc
 security, and release-candidate changes must also follow the repository's
 [adversarial review runbook](reviews/adversarial-review.md).
 
-## Open Decisions
+## Deferred Decisions
 
-Resolve these in Phase 0 and record them in the implementing Linear issue or an
-architecture decision, not in a duplicate roadmap:
+Record these in the implementing Linear issue or an architecture decision when
+their implementation or release gate starts, not in a duplicate roadmap:
 
-- minimum supported macOS version;
-- Apple Silicon-only first beta versus universal first release;
-- exact Rust framework binding set and whether any Swift helper is unavoidable;
-- final schema v2 key and coordinate representation after hardware measurements;
-- public exact-window CG/AX correlation evidence and whether selected targets must
-  remain process-session-bound;
+- final schema v2 pointer, topology, and scroll representation;
 - whether unsupported foreign profiles are visible read-only or only exportable;
 - exact TCC split for the chosen focus, window inspection, recording, and posting
   implementation;
 - whether the global-shortcut plugin meets emergency latency and refresh guarantees;
 - whether auxiliary mouse buttons and line/pixel scroll meet parity on the minimum OS;
-- whether App Store investigation should be closed or maintained as a separate
-  experimental distribution track.
+- whether Intel delivery is added after real-hardware acceptance.
 
 ## Definition of Done
 

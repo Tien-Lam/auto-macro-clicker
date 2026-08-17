@@ -10,6 +10,101 @@ export type TargetSpec =
       title: string;
     };
 
+// Schema v2 contracts are deliberately not wired into persistence yet. The
+// pre-v2 backup/migration and foreign-profile storage work must land first.
+export const MACRO_SCHEMA_VERSION_V2 = 2 as const;
+export type MacroPlatform = "windows" | "macos";
+export const SCHEMA_V2_U16_MAX = 65_535;
+export const SCHEMA_V2_U32_MAX = 4_294_967_295;
+export const SCHEMA_V2_JSON_SAFE_U64_MAX = Number.MAX_SAFE_INTEGER;
+
+declare const schemaV2IntegerBrand: unique symbol;
+export type SchemaV2U16 = number & { readonly [schemaV2IntegerBrand]: "u16" };
+export type SchemaV2U32 = number & { readonly [schemaV2IntegerBrand]: "u32" };
+export type SchemaV2JsonSafeU64 = number & {
+  readonly [schemaV2IntegerBrand]: "jsonSafeU64";
+};
+
+function schemaV2UnsignedInteger<T extends number>(
+  value: number,
+  max: number,
+  field: string,
+): T {
+  if (!Number.isSafeInteger(value) || value < 0 || value > max) {
+    throw new Error(`${field} must be a whole number from 0 to ${max}.`);
+  }
+  return value as T;
+}
+
+export function schemaV2U16(value: number, field = "native key code"): SchemaV2U16 {
+  return schemaV2UnsignedInteger<SchemaV2U16>(value, SCHEMA_V2_U16_MAX, field);
+}
+
+export function schemaV2U32(value: number, field = "native identifier"): SchemaV2U32 {
+  return schemaV2UnsignedInteger<SchemaV2U32>(value, SCHEMA_V2_U32_MAX, field);
+}
+
+export function schemaV2JsonSafeU64(
+  value: number,
+  field = "native identifier",
+): SchemaV2JsonSafeU64 {
+  return schemaV2UnsignedInteger<SchemaV2JsonSafeU64>(
+    value,
+    SCHEMA_V2_JSON_SAFE_U64_MAX,
+    field,
+  );
+}
+
+export type SchemaV2MacroOrigin =
+  | { schemaVersion: typeof MACRO_SCHEMA_VERSION_V2; platform: "windows" }
+  | { schemaVersion: typeof MACRO_SCHEMA_VERSION_V2; platform: "macos" };
+
+export type SchemaV2WindowTarget =
+  | {
+      kind: "window";
+      platform: "windows";
+      hwnd: SchemaV2JsonSafeU64;
+      processId: SchemaV2U32;
+      exeName: string;
+      exePath: string;
+      processStartedAt: string;
+      title: string;
+    }
+  | {
+      kind: "window";
+      platform: "macos";
+      windowId: SchemaV2U32;
+      processId: SchemaV2U32;
+      bundleId: string;
+      executablePath: string;
+      processStartedAt: string;
+      userSessionId: string;
+      title: string;
+    };
+
+export type SchemaV2TargetSpec =
+  | { kind: "global"; platform: MacroPlatform }
+  | SchemaV2WindowTarget;
+
+export type SchemaV2TargetSpecFor<TPlatform extends MacroPlatform> =
+  | { kind: "global"; platform: TPlatform }
+  | Extract<SchemaV2WindowTarget, { platform: TPlatform }>;
+
+export type SchemaV2NativeKey =
+  | {
+      platform: "windows";
+      vk: SchemaV2U16;
+      scanCode: SchemaV2U16;
+      extended: boolean;
+      label: string;
+    }
+  | { platform: "macos"; keyCode: SchemaV2U16; label: string };
+
+export type SchemaV2NativeKeyFor<TPlatform extends MacroPlatform> = Extract<
+  SchemaV2NativeKey,
+  { platform: TPlatform }
+>;
+
 export type TriggerSpec =
   | { kind: "manual" }
   | { kind: "hotkey"; combo: string }
