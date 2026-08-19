@@ -215,7 +215,10 @@ fn import_schema_v2(
 ) -> Result<SchemaV2ImportSummary, String> {
     let _record_play = state.record_play_gate.lock();
     let _transaction = state.macro_transaction_gate.lock();
-    ensure_recording_allows_action(state.recorder.is_active(), "importing a macro")?;
+    ensure_recording_allows_action(
+        platform::recorder_is_active(&state.recorder),
+        "importing a macro",
+    )?;
     if state.playback.status().state != PlaybackState::Idle {
         return Err("stop playback before importing a macro".into());
     }
@@ -239,7 +242,10 @@ fn schema_v2_upgrade_status(state: State<'_, AppState>) -> Result<SchemaV2Upgrad
 fn restore_pre_v2_backup(state: State<'_, AppState>) -> Result<SchemaV2RestoreResult, String> {
     let _record_play = state.record_play_gate.lock();
     let _transaction = state.macro_transaction_gate.lock();
-    ensure_recording_allows_action(state.recorder.is_active(), "restoring macro storage")?;
+    ensure_recording_allows_action(
+        platform::recorder_is_active(&state.recorder),
+        "restoring macro storage",
+    )?;
     if state.playback.status().state != PlaybackState::Idle {
         return Err("stop playback before restoring the pre-v2 backup".into());
     }
@@ -269,7 +275,7 @@ fn save_macro(
 #[tauri::command]
 fn delete_macro(state: State<'_, AppState>, id: String) -> Result<bool, String> {
     let _transaction = state.macro_transaction_gate.lock();
-    if state.recorder.is_active() {
+    if platform::recorder_is_active(&state.recorder) {
         return Err("stop or discard the active recording before changing macros".into());
     }
     let removed = state.store.delete(&id).map_err(|error| error.to_string())?;
@@ -296,7 +302,7 @@ fn start_recording(
         return Err("stop playback before recording".into());
     }
     ensure_recording_inactive(
-        state.recorder.is_active(),
+        platform::recorder_is_active(&state.recorder),
         state.recording_profile.lock().is_some(),
     )?;
     if state.store.get(&macro_profile.id).is_none() {
@@ -317,22 +323,23 @@ fn start_recording(
         ));
     }
 
-    let recording_session_id = match state.recorder.start(app, macro_profile.id.clone()) {
-        Ok(session_id) => session_id,
-        Err(error) => {
-            return Err(restore_trigger_snapshot_after_recording_error(
-                &state,
-                &previous_macros,
-                &trigger_baseline,
-                error,
-            ))
-        }
-    };
+    let recording_session_id =
+        match platform::start_recorder(&state.recorder, app, macro_profile.id.clone()) {
+            Ok(session_id) => session_id,
+            Err(error) => {
+                return Err(restore_trigger_snapshot_after_recording_error(
+                    &state,
+                    &previous_macros,
+                    &trigger_baseline,
+                    error,
+                ))
+            }
+        };
     *state.recording_profile.lock() = Some(macro_profile.clone());
     *state.recording_edit.lock() = Some(recording_edit.clone());
     *state.recording_trigger_baseline.lock() = Some(trigger_baseline.clone());
     if let Err(error) = ensure_emergency_command_current(expected_emergency_generation, &state) {
-        let _ = state.recorder.discard_active();
+        let _ = platform::discard_recording(&state.recorder);
         *state.recording_profile.lock() = None;
         *state.recording_edit.lock() = None;
         *state.recording_trigger_baseline.lock() = None;
@@ -368,7 +375,7 @@ fn finish_recording(
         .lock()
         .clone()
         .ok_or_else(|| "recording profile is unavailable; discard the recording".to_string())?;
-    let captured_steps = state.recorder.capture_for_finalization(&macro_profile.id)?;
+    let captured_steps = platform::capture_recording(&state.recorder, &macro_profile.id)?;
     let recording_edit = state.recording_edit.lock().clone().ok_or_else(|| {
         "recording edit context is unavailable; discard the recording".to_string()
     })?;
@@ -389,7 +396,7 @@ fn finish_recording(
 
     match (save_result, activation_result) {
         (Ok(saved), Ok(())) => {
-            state.recorder.complete_finalization();
+            platform::complete_recording(&state.recorder);
             *state.recording_profile.lock() = None;
             *state.recording_edit.lock() = None;
             *state.recording_trigger_baseline.lock() = None;
@@ -411,7 +418,7 @@ fn discard_recording(state: State<'_, AppState>) -> Result<RecordingStatus, Stri
         .lock()
         .clone()
         .ok_or_else(|| "recording trigger baseline is unavailable".to_string())?;
-    state.recorder.discard()?;
+    platform::discard_recording(&state.recorder)?;
     *state.recording_profile.lock() = None;
     *state.recording_edit.lock() = None;
     *state.recording_trigger_baseline.lock() = None;
@@ -451,7 +458,7 @@ fn play_macro(
         state.triggers.ensure_trigger_event_current(revision)?;
     }
     state.triggers.ensure_emergency_stop_available()?;
-    ensure_recording_allows_action(state.recorder.is_active(), "playback")?;
+    ensure_recording_allows_action(platform::recorder_is_active(&state.recorder), "playback")?;
 
     let profile = state
         .store
@@ -525,11 +532,11 @@ fn recording_status(state: State<'_, AppState>) -> Result<RecordingStatus, Strin
     let _gate = state.record_play_gate.lock();
     let macro_profile = state.recording_profile.lock().clone();
     let recording_edit = state.recording_edit.lock().clone();
-    let active = state.recorder.is_active();
+    let active = platform::recorder_is_active(&state.recorder);
     let steps = if active {
         macro_profile
             .as_ref()
-            .map(|profile| state.recorder.preview_steps_for(&profile.id))
+            .map(|profile| platform::preview_recording(&state.recorder, &profile.id))
             .transpose()?
             .unwrap_or_default()
     } else {
@@ -539,7 +546,7 @@ fn recording_status(state: State<'_, AppState>) -> Result<RecordingStatus, Strin
         active,
         macro_id: macro_profile.as_ref().map(|profile| profile.id.clone()),
         macro_profile,
-        session_id: state.recorder.active_session_id(),
+        session_id: platform::recorder_session_id(&state.recorder),
         steps,
         edit: recording_edit,
     })
@@ -562,7 +569,10 @@ fn save_macro_and_refresh_triggers_locked(
     state: &State<'_, AppState>,
     macro_profile: MacroProfile,
 ) -> Result<MacroProfile, String> {
-    ensure_recording_allows_action(state.recorder.is_active(), "changing macros")?;
+    ensure_recording_allows_action(
+        platform::recorder_is_active(&state.recorder),
+        "changing macros",
+    )?;
     validate_macro_profile(state, &macro_profile)?;
     let saved = state
         .store
@@ -652,7 +662,7 @@ fn spawn_emergency_stop_thread(
             let _gate = record_play_gate.lock();
             let _transaction = recording.transaction_gate.lock();
             let playback_status = playback.stop(&app);
-            let recording_stopped = match recording.recorder.discard_active() {
+            let recording_stopped = match platform::discard_recording(&recording.recorder) {
                 Ok(recording_stopped) => recording_stopped,
                 Err(error) => {
                     let _ = app.emit("error", error);

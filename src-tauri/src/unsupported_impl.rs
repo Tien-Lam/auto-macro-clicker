@@ -140,30 +140,6 @@ impl<S> UnsupportedRecorder<S> {
     pub fn new() -> Self {
         Self::default()
     }
-    pub fn start(&self, app: AppHandle, macro_id: String) -> Result<String, String> {
-        RecorderBackend::start(self, app, macro_id)
-    }
-    pub fn capture_for_finalization(&self, id: &str) -> Result<Vec<S>, String> {
-        RecorderBackend::capture_for_finalization(self, id)
-    }
-    pub fn complete_finalization(&self) {
-        RecorderBackend::complete_finalization(self);
-    }
-    pub fn discard(&self) -> Result<(), String> {
-        self.discard_active().map(|_| ())
-    }
-    pub fn discard_active(&self) -> Result<bool, String> {
-        RecorderBackend::discard_active(self)
-    }
-    pub fn is_active(&self) -> bool {
-        RecorderBackend::is_active(self)
-    }
-    pub fn active_session_id(&self) -> Option<String> {
-        RecorderBackend::active_session_id(self)
-    }
-    pub fn preview_steps_for(&self, id: &str) -> Result<Vec<S>, String> {
-        RecorderBackend::preview_steps_for(self, id)
-    }
 }
 
 impl<S> RecorderBackend for UnsupportedRecorder<S> {

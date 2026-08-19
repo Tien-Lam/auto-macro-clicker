@@ -173,6 +173,44 @@ pub(crate) fn shutdown_recorder<R: RecorderBackend>(recorder: &R) -> Result<(), 
     recorder.shutdown()
 }
 
+pub(crate) fn start_recorder<R: RecorderBackend>(
+    recorder: &R,
+    app: AppHandle,
+    macro_id: String,
+) -> Result<String, String> {
+    recorder.start(app, macro_id)
+}
+
+pub(crate) fn capture_recording<R: RecorderBackend>(
+    recorder: &R,
+    expected_macro_id: &str,
+) -> Result<Vec<R::Step>, String> {
+    recorder.capture_for_finalization(expected_macro_id)
+}
+
+pub(crate) fn complete_recording<R: RecorderBackend>(recorder: &R) {
+    recorder.complete_finalization();
+}
+
+pub(crate) fn discard_recording<R: RecorderBackend>(recorder: &R) -> Result<bool, String> {
+    recorder.discard_active()
+}
+
+pub(crate) fn recorder_is_active<R: RecorderBackend>(recorder: &R) -> bool {
+    recorder.is_active()
+}
+
+pub(crate) fn recorder_session_id<R: RecorderBackend>(recorder: &R) -> Option<String> {
+    recorder.active_session_id()
+}
+
+pub(crate) fn preview_recording<R: RecorderBackend>(
+    recorder: &R,
+    expected_macro_id: &str,
+) -> Result<Vec<R::Step>, String> {
+    recorder.preview_steps_for(expected_macro_id)
+}
+
 pub(crate) fn refresh_hotkeys<H: HotkeyBackend>(
     hotkeys: &H,
     bindings: Vec<H::Binding>,
