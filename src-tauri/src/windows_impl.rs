@@ -12,7 +12,6 @@ use std::{
 };
 
 use parking_lot::Mutex;
-use tauri::{AppHandle, Emitter};
 use uuid::Uuid;
 use windows_sys::Win32::{
     Foundation::{CloseHandle, BOOL, FILETIME, HWND, LPARAM, LRESULT, POINT, TRUE, WPARAM},
@@ -24,9 +23,11 @@ use windows_sys::Win32::{
 };
 
 use crate::{
-    model::{new_step_id, InputStep, MouseButton, RecordingEvent, TargetSpec, TargetWindow},
+    lifecycle::{CallbackEnqueueError, CallbackIngress},
+    model::{new_step_id, InputStep, MouseButton, TargetSpec, TargetWindow},
     platform::{
-        InputBackend, PermissionBackend, PlatformPayloadBackend, RecorderBackend, TargetBackend,
+        DispatchError, InputBackend, PermissionBackend, PlatformPayloadBackend, RecorderBackend,
+        TargetBackend,
     },
     schema_v2::{validate_backend_platform_payload, MacroPlatform, SchemaV2PlatformPayload},
 };
@@ -68,6 +69,7 @@ impl PlatformPayloadBackend for Backend {
 
 const XBUTTON1_VALUE: u32 = 0x0001;
 const XBUTTON2_VALUE: u32 = 0x0002;
+const MAX_RECORDED_STEPS: usize = 10_000;
 
 static RECORDING_CONTEXT: OnceLock<Mutex<Option<RecordingContext>>> = OnceLock::new();
 
@@ -113,6 +115,7 @@ struct RecordingCapture {
     macro_id: String,
     session_id: String,
     steps: Vec<InputStep>,
+    error: Option<String>,
 }
 
 struct HookThread {
@@ -127,9 +130,10 @@ enum HookThreadStart {
 }
 
 struct RecordingContext {
-    app: AppHandle,
     macro_id: String,
     session_id: String,
+    preview: CallbackIngress<InputStep>,
+    error: Option<String>,
     input_filter: RecordingInputFilter,
     last_event: Instant,
     last_mouse: Option<(i32, i32)>,
@@ -156,7 +160,11 @@ impl Recorder {
         Self::default()
     }
 
-    pub fn start(&self, app: AppHandle, macro_id: String) -> Result<String, String> {
+    pub fn start(
+        &self,
+        macro_id: String,
+        preview: CallbackIngress<InputStep>,
+    ) -> Result<String, String> {
         let mut active = self.handle.lock();
         if active.is_some() || self.pending_steps.is_pending() {
             return Err("recording is already active".into());
@@ -164,9 +172,10 @@ impl Recorder {
 
         let session_id = Uuid::new_v4().to_string();
         *recording_context().lock() = Some(RecordingContext {
-            app,
             macro_id,
             session_id: session_id.clone(),
+            preview,
+            error: None,
             input_filter: RecordingInputFilter::default(),
             last_event: Instant::now(),
             last_mouse: None,
@@ -245,6 +254,7 @@ impl Recorder {
                 macro_id: context.macro_id,
                 session_id: context.session_id,
                 steps: context.steps,
+                error: context.error,
             })
             .ok_or_else(|| "recording context was unavailable during stop".to_string())?;
 
@@ -305,6 +315,9 @@ impl Recorder {
                 context.macro_id, expected_macro_id
             ));
         }
+        if let Some(error) = &context.error {
+            return Err(error.clone());
+        }
         Ok(context.steps.clone())
     }
 }
@@ -354,8 +367,12 @@ fn stop_hook_thread_with(
 impl RecorderBackend for Recorder {
     type Step = InputStep;
 
-    fn start(&self, app: AppHandle, macro_id: String) -> Result<String, String> {
-        Recorder::start(self, app, macro_id)
+    fn start(
+        &self,
+        macro_id: String,
+        preview: CallbackIngress<InputStep>,
+    ) -> Result<String, String> {
+        Recorder::start(self, macro_id, preview)
     }
 
     fn capture_for_finalization(&self, expected_macro_id: &str) -> Result<Vec<InputStep>, String> {
@@ -389,14 +406,16 @@ impl RecorderBackend for Recorder {
 
 impl RecordingCapture {
     fn steps_for(&self, expected_macro_id: &str) -> Result<Vec<InputStep>, String> {
-        if self.macro_id == expected_macro_id {
-            Ok(self.steps.clone())
-        } else {
-            Err(format!(
+        if self.macro_id != expected_macro_id {
+            return Err(format!(
                 "recording belongs to macro '{}', not '{}'; select the original macro or discard the recording",
                 self.macro_id, expected_macro_id
-            ))
+            ));
         }
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+        Ok(self.steps.clone())
     }
 }
 
@@ -826,11 +845,20 @@ fn high_word_signed(value: u32) -> i32 {
 }
 
 fn push_recorded_step(step: InputStep) {
-    let maybe_event = {
+    let maybe_preview = {
         let mut context = recording_context().lock();
         let Some(context) = context.as_mut() else {
             return;
         };
+        if context.error.is_some() {
+            return;
+        }
+        if context.steps.len() >= MAX_RECORDED_STEPS {
+            context.error = Some(format!(
+                "recording stopped accepting input after {MAX_RECORDED_STEPS} steps; discard it and record a shorter sequence"
+            ));
+            return;
+        }
 
         let now = Instant::now();
         let delay_ms = now
@@ -841,17 +869,25 @@ fn push_recorded_step(step: InputStep) {
 
         let step = step.with_delay(delay_ms);
         context.steps.push(step.clone());
-        Some((
-            context.app.clone(),
-            RecordingEvent {
-                session_id: context.session_id.clone(),
-                step,
-            },
-        ))
+        Some((context.session_id.clone(), context.preview.clone(), step))
     };
 
-    if let Some((app, event)) = maybe_event {
-        let _ = app.emit("recording:event", event);
+    if let Some((session_id, preview, step)) = maybe_preview {
+        if let Err(error) = preview.try_enqueue(step) {
+            let mut context = recording_context().lock();
+            if let Some(context) = context.as_mut() {
+                if context.session_id == session_id && context.error.is_none() {
+                    context.error = Some(match error {
+                        CallbackEnqueueError::Full =>
+                            "recording preview queue overflowed; discard the recording and retry"
+                                .into(),
+                        CallbackEnqueueError::Closed =>
+                            "recording preview delivery stopped unexpectedly; discard the recording and retry"
+                                .into(),
+                    });
+                }
+            }
+        }
     }
 }
 
@@ -894,8 +930,10 @@ impl InputBackend for Backend {
         target: &TargetSpec,
         step: &InputStep,
         is_cancelled: &dyn Fn() -> bool,
-    ) -> Result<bool, String> {
-        play_step(target, step, is_cancelled)
+    ) -> Result<bool, DispatchError> {
+        // Each step submits at most one INPUT. A SendInput failure therefore
+        // proves that no down event was inserted and needs no matching release.
+        play_step(target, step, is_cancelled).map_err(DispatchError::definitely_not_dispatched)
     }
 
     fn release_held(&self, step: &InputStep) -> Result<(), String> {
@@ -2002,6 +2040,7 @@ mod tests {
             macro_id: "macro-1".into(),
             session_id: "session-1".into(),
             steps: steps.clone(),
+            error: None,
         });
         assert!(draft.is_pending());
         let pending = draft.get().unwrap();
@@ -2014,6 +2053,7 @@ mod tests {
             macro_id: "macro-1".into(),
             session_id: "session-2".into(),
             steps: Vec::new(),
+            error: None,
         });
         draft.clear();
         assert!(!draft.is_pending());
@@ -2025,6 +2065,7 @@ mod tests {
             macro_id: "macro-1".into(),
             session_id: "session-1".into(),
             steps: Vec::new(),
+            error: None,
         };
 
         assert!(capture.steps_for("macro-1").is_ok());
@@ -2033,6 +2074,24 @@ mod tests {
             .expect_err("recording destination must remain immutable");
         assert!(error.contains("macro-1"));
         assert!(error.contains("macro-2"));
+    }
+
+    #[test]
+    fn captured_recording_preserves_callback_overflow_as_a_fail_closed_error() {
+        let capture = RecordingCapture {
+            macro_id: "macro-1".into(),
+            session_id: "session-1".into(),
+            steps: vec![InputStep::Wait {
+                id: "captured-before-overflow".into(),
+                enabled: true,
+                delay_ms: 0,
+                duration_ms: 1,
+            }],
+            error: Some("recording preview queue overflowed".into()),
+        };
+
+        let error = capture.steps_for("macro-1").unwrap_err();
+        assert!(error.contains("queue overflowed"));
     }
 
     #[test]
@@ -2047,6 +2106,7 @@ mod tests {
                 delay_ms: 5,
                 duration_ms: 10,
             }],
+            error: None,
         });
 
         let steps = recorder.preview_steps_for("macro-a").unwrap();

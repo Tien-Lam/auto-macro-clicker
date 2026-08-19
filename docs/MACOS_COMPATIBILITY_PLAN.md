@@ -333,6 +333,25 @@ Event-tap callbacks must do bounded work: copy the needed fields, update capture
 state, and enqueue renderer preview events. They must never perform storage,
 window enumeration, sleeps, or focus changes.
 
+Shared Rust exposes two narrow bridges for these boundaries. AppKit-bound work
+uses a timeout-bounded main-thread request that carries a cancellation probe and
+an explicit commit gate, so cancellation cannot race a completed native state
+change and then report that change as rejected. If the deadline expires after a
+commit begins, the bridge returns an owned pending-result handle for shared Rust
+to reconcile instead of blocking or claiming the native change failed. Event-tap
+callbacks receive only a
+non-blocking sender for a capacity-bounded queue; overflow or worker shutdown is
+reported explicitly instead of blocking the callback or growing memory without
+bound. Storage, target discovery, focus policy, timing, and renderer emission
+remain on their owning shared/runtime paths.
+
+Native dispatch results must distinguish a step that was definitely not posted
+from one that may have been posted before an error. Shared held-input tracking
+only synthesizes a matching release for successful or uncertain down events. A
+failed release remains owned by playback in the `Stopping` state, blocks another
+run, and is retried by Stop or shutdown; shutdown reports the unresolved cleanup
+error instead of advertising Idle early.
+
 ## Schema Version 2
 
 Schema design is the first implementation phase and a merge blocker for the

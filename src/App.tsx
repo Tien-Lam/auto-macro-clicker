@@ -1333,7 +1333,7 @@ export default function App() {
               <button
                 className="icon-button danger"
                 onClick={stopPlayback}
-                disabled={!["running", "paused"].includes(playback.state)}
+                disabled={playback.state === "idle"}
                 title="Stop playback"
                 aria-label="Stop playback"
               >
@@ -1424,7 +1424,7 @@ export default function App() {
               <button
                 className="icon-button danger"
                 onClick={stopPlayback}
-                disabled={!["running", "paused"].includes(playback.state)}
+                disabled={playback.state === "idle"}
                 title="Stop playback"
               >
                 <Square size={16} />

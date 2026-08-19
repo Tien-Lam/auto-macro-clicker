@@ -15,12 +15,13 @@ use crate::{
         new_step_id, InputStep, MacroProfile, MouseButton, PlaybackConfig, PlaybackState,
         PlaybackStatus, TimingMode,
     },
-    platform,
+    platform::{self, DispatchError},
 };
 
 #[derive(Clone)]
 pub struct PlaybackRuntime {
     inner: Arc<Mutex<PlaybackInner>>,
+    cleanup_gate: Arc<Mutex<()>>,
 }
 
 struct PlaybackInner {
@@ -28,6 +29,7 @@ struct PlaybackInner {
     cancel: Option<PlaybackCancel>,
     paused: Option<Arc<AtomicBool>>,
     completion: Option<Arc<PlaybackCompletion>>,
+    pending_releases: Vec<InputStep>,
 }
 
 #[derive(Default)]
@@ -120,7 +122,9 @@ impl Default for PlaybackRuntime {
                 cancel: None,
                 paused: None,
                 completion: None,
+                pending_releases: Vec::new(),
             })),
+            cleanup_gate: Arc::new(Mutex::new(())),
         }
     }
 }
@@ -154,7 +158,8 @@ impl PlaybackRuntime {
                 if matches!(
                     inner.status.state,
                     PlaybackState::Running | PlaybackState::Paused | PlaybackState::Stopping
-                ) {
+                ) || !inner.pending_releases.is_empty()
+                {
                     return Err("another macro is already running".into());
                 }
 
@@ -162,6 +167,7 @@ impl PlaybackRuntime {
                 inner.cancel = Some(cancel.clone());
                 inner.paused = Some(paused.clone());
                 inner.completion = Some(completion.clone());
+                inner.pending_releases.clear();
                 Ok(status.clone())
             },
             |status| {
@@ -171,12 +177,12 @@ impl PlaybackRuntime {
 
         let runtime = self.clone();
         thread::spawn(move || {
-            let result = run_profile(profile, cancel, paused);
-            completion.mark_complete();
-            if let Err(error) = result {
+            let execution = run_profile(profile, cancel, paused);
+            if let Err(error) = &execution.result {
                 let _ = app.emit("error", error);
             }
-            runtime.finish(app);
+            runtime.finish_execution(&app, execution.pending_releases);
+            completion.mark_complete();
         });
 
         Ok(status)
@@ -215,7 +221,13 @@ impl PlaybackRuntime {
     pub fn stop(&self, app: &AppHandle) -> PlaybackStatus {
         self.stop_with_emitter(|status| {
             let _ = app.emit("playback:state", status);
-        })
+        });
+        if let Err(error) = self.retry_pending_releases_with_emitter(|status| {
+            let _ = app.emit("playback:state", status);
+        }) {
+            let _ = app.emit("error", error);
+        }
+        self.status()
     }
 
     #[cfg_attr(not(windows), allow(dead_code))]
@@ -226,7 +238,7 @@ impl PlaybackRuntime {
         }
     }
 
-    pub fn cancel_and_wait(&self) {
+    pub fn cancel_and_wait(&self) -> Result<(), String> {
         let (cancel, completion) = {
             let inner = self.inner.lock();
             (inner.cancel.clone(), inner.completion.clone())
@@ -237,6 +249,7 @@ impl PlaybackRuntime {
         if let Some(completion) = completion {
             completion.wait();
         }
+        self.retry_pending_releases_with_emitter(|_| {})
     }
 
     fn stop_with_emitter(&self, emit: impl FnMut(PlaybackStatus)) -> PlaybackStatus {
@@ -257,18 +270,41 @@ impl PlaybackRuntime {
         )
     }
 
-    fn finish(&self, app: AppHandle) {
-        self.finish_with_emitter(|status| {
-            let _ = app.emit("playback:state", status);
-        });
+    fn finish_execution(
+        &self,
+        app: &AppHandle,
+        pending_releases: Vec<InputStep>,
+    ) -> PlaybackStatus {
+        self.transition_with_emitter(
+            move |inner| {
+                inner.cancel = None;
+                inner.paused = None;
+                inner.completion = None;
+                inner.pending_releases = pending_releases;
+                if inner.pending_releases.is_empty() {
+                    inner.status = PlaybackStatus {
+                        state: PlaybackState::Idle,
+                        macro_id: None,
+                    };
+                } else {
+                    inner.status.state = PlaybackState::Stopping;
+                }
+                inner.status.clone()
+            },
+            |status| {
+                let _ = app.emit("playback:state", status);
+            },
+        )
     }
 
+    #[cfg(test)]
     fn finish_with_emitter(&self, emit: impl FnMut(PlaybackStatus)) -> PlaybackStatus {
         self.transition_with_emitter(
             |inner| {
                 inner.cancel = None;
                 inner.paused = None;
                 inner.completion = None;
+                inner.pending_releases.clear();
                 inner.status = PlaybackStatus {
                     state: PlaybackState::Idle,
                     macro_id: None,
@@ -277,6 +313,40 @@ impl PlaybackRuntime {
             },
             emit,
         )
+    }
+
+    fn retry_pending_releases_with_emitter(
+        &self,
+        emit: impl FnMut(PlaybackStatus),
+    ) -> Result<(), String> {
+        self.retry_pending_releases_with_mechanics(&PlatformPlaybackMechanics, emit)
+    }
+
+    fn retry_pending_releases_with_mechanics<M: PlaybackMechanics>(
+        &self,
+        mechanics: &M,
+        mut emit: impl FnMut(PlaybackStatus),
+    ) -> Result<(), String> {
+        let _cleanup = self.cleanup_gate.lock();
+        let mut pending = self.inner.lock().pending_releases.clone();
+        if pending.is_empty() {
+            return Ok(());
+        }
+
+        let release_result = release_pending_steps(mechanics, &mut pending);
+        let mut inner = self.inner.lock();
+        inner.pending_releases = pending;
+        if inner.pending_releases.is_empty() {
+            inner.status = PlaybackStatus {
+                state: PlaybackState::Idle,
+                macro_id: None,
+            };
+            let status = inner.status.clone();
+            emit(status);
+        } else {
+            inner.status.state = PlaybackState::Stopping;
+        }
+        release_result
     }
 
     fn try_transition_with_emitter(
@@ -310,11 +380,15 @@ fn run_profile(
     profile: MacroProfile,
     cancel: PlaybackCancel,
     paused: Arc<AtomicBool>,
-) -> Result<(), String> {
+) -> PlaybackExecution {
     let target = profile.target.clone();
-    run_profile_with_cancelable_input_guard(profile, cancel, paused, move |step| {
-        platform::before_play_step(&target, step)
-    })
+    run_profile_with_mechanics_detailed(
+        profile,
+        cancel,
+        paused,
+        &PlatformPlaybackMechanics,
+        move |step| platform::before_play_step(&target, step),
+    )
 }
 
 #[cfg(feature = "native-test-harness")]
@@ -332,32 +406,109 @@ fn run_profile_with_input_guard(
     )
 }
 
+#[cfg_attr(not(feature = "native-test-harness"), allow(dead_code))]
 fn run_profile_with_cancelable_input_guard(
     profile: MacroProfile,
     cancel: PlaybackCancel,
     paused: Arc<AtomicBool>,
-    mut before_input: impl FnMut(&InputStep) -> Result<(), String>,
+    before_input: impl FnMut(&InputStep) -> Result<(), String>,
 ) -> Result<(), String> {
-    let mut held_inputs = Vec::new();
-    let result = run_profile_inner(profile, cancel, paused, &mut held_inputs, &mut before_input);
-    let release_result = release_held_inputs(&mut held_inputs);
+    run_profile_with_mechanics(
+        profile,
+        cancel,
+        paused,
+        &PlatformPlaybackMechanics,
+        before_input,
+    )
+}
 
-    match (result, release_result) {
+struct PlaybackExecution {
+    result: Result<(), String>,
+    pending_releases: Vec<InputStep>,
+}
+
+trait PlaybackMechanics {
+    fn focus(&self, target: &crate::model::TargetSpec) -> Result<(), String>;
+    fn dispatch(
+        &self,
+        target: &crate::model::TargetSpec,
+        step: &InputStep,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> Result<bool, DispatchError>;
+    fn release(&self, step: &InputStep) -> Result<(), String>;
+}
+
+struct PlatformPlaybackMechanics;
+
+impl PlaybackMechanics for PlatformPlaybackMechanics {
+    fn focus(&self, target: &crate::model::TargetSpec) -> Result<(), String> {
+        platform::focus_target(target)
+    }
+
+    fn dispatch(
+        &self,
+        target: &crate::model::TargetSpec,
+        step: &InputStep,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> Result<bool, DispatchError> {
+        platform::play_step(target, step, is_cancelled)
+    }
+
+    fn release(&self, step: &InputStep) -> Result<(), String> {
+        platform::release_step(step)
+    }
+}
+
+fn run_profile_with_mechanics<M: PlaybackMechanics>(
+    profile: MacroProfile,
+    cancel: PlaybackCancel,
+    paused: Arc<AtomicBool>,
+    mechanics: &M,
+    before_input: impl FnMut(&InputStep) -> Result<(), String>,
+) -> Result<(), String> {
+    run_profile_with_mechanics_detailed(profile, cancel, paused, mechanics, before_input).result
+}
+
+fn run_profile_with_mechanics_detailed<M: PlaybackMechanics>(
+    profile: MacroProfile,
+    cancel: PlaybackCancel,
+    paused: Arc<AtomicBool>,
+    mechanics: &M,
+    mut before_input: impl FnMut(&InputStep) -> Result<(), String>,
+) -> PlaybackExecution {
+    let mut held_inputs = Vec::new();
+    let result = run_profile_inner(
+        profile,
+        cancel,
+        paused,
+        mechanics,
+        &mut held_inputs,
+        &mut before_input,
+    );
+    let release_result = release_held_inputs(mechanics, &mut held_inputs);
+
+    let result = match (result, release_result) {
         (Ok(()), Ok(())) => Ok(()),
         (Err(error), Ok(())) => Err(error),
         (Ok(()), Err(release_error)) => Err(release_error),
         (Err(error), Err(release_error)) => Err(format!("{error}; {release_error}")),
+    };
+    let pending_releases = held_inputs.iter().map(HeldInput::release_step).collect();
+    PlaybackExecution {
+        result,
+        pending_releases,
     }
 }
 
-fn run_profile_inner(
+fn run_profile_inner<M: PlaybackMechanics>(
     profile: MacroProfile,
     cancel: PlaybackCancel,
     paused: Arc<AtomicBool>,
+    mechanics: &M,
     held_inputs: &mut Vec<HeldInput>,
     before_input: &mut impl FnMut(&InputStep) -> Result<(), String>,
 ) -> Result<(), String> {
-    if !cancel.run_if_not_cancelled(|| platform::focus_target(&profile.target))? {
+    if !cancel.run_if_not_cancelled(|| mechanics.focus(&profile.target))? {
         return Ok(());
     }
 
@@ -415,6 +566,7 @@ fn run_profile_inner(
                     &cancel,
                     &profile.target,
                     step,
+                    mechanics,
                     held_inputs,
                     before_input,
                 )?;
@@ -485,23 +637,33 @@ impl HeldInput {
     }
 }
 
-fn play_step_with_tracking(
+fn play_step_with_tracking<M: PlaybackMechanics>(
     target: &crate::model::TargetSpec,
     step: &InputStep,
+    mechanics: &M,
     held_inputs: &mut Vec<HeldInput>,
     cancel: &PlaybackCancel,
 ) -> Result<bool, String> {
-    if !platform::play_step(target, step, || cancel.is_cancelled())? {
-        return Ok(false);
+    match mechanics.dispatch(target, step, &|| cancel.is_cancelled()) {
+        Ok(true) => {
+            remember_or_forget_held_input(held_inputs, step);
+            Ok(true)
+        }
+        Ok(false) => Ok(false),
+        Err(error) => {
+            if error.may_require_release() {
+                reserve_potential_held_input(held_inputs, step);
+            }
+            Err(error.into_message())
+        }
     }
-    remember_or_forget_held_input(held_inputs, step);
-    Ok(true)
 }
 
-fn dispatch_input_step_if_not_cancelled(
+fn dispatch_input_step_if_not_cancelled<M: PlaybackMechanics>(
     cancel: &PlaybackCancel,
     target: &crate::model::TargetSpec,
     step: &InputStep,
+    mechanics: &M,
     held_inputs: &mut Vec<HeldInput>,
     before_input: &mut impl FnMut(&InputStep) -> Result<(), String>,
 ) -> Result<bool, String> {
@@ -512,7 +674,8 @@ fn dispatch_input_step_if_not_cancelled(
 
     if step_releases_held_input(held_inputs, step) {
         if let Err(error) = before_input(step) {
-            return release_held_step_after_guard_failure(step, held_inputs, error).map(|_| false);
+            return release_held_step_after_guard_failure(mechanics, step, held_inputs, error)
+                .map(|_| false);
         }
     } else {
         before_input(step)?;
@@ -522,15 +685,16 @@ fn dispatch_input_step_if_not_cancelled(
         return Ok(false);
     }
 
-    play_step_with_tracking(target, step, held_inputs, cancel)
+    play_step_with_tracking(target, step, mechanics, held_inputs, cancel)
 }
 
-fn release_held_step_after_guard_failure(
+fn release_held_step_after_guard_failure<M: PlaybackMechanics>(
+    mechanics: &M,
     step: &InputStep,
     held_inputs: &mut Vec<HeldInput>,
     guard_error: String,
 ) -> Result<(), String> {
-    match release_step_with_tracking(step, held_inputs) {
+    match release_step_with_tracking(mechanics, step, held_inputs) {
         Ok(()) => Err(guard_error),
         Err(release_error) => Err(format!(
             "{guard_error}; also failed to release held input after guard failure: {release_error}"
@@ -538,13 +702,25 @@ fn release_held_step_after_guard_failure(
     }
 }
 
-fn release_step_with_tracking(
+fn release_step_with_tracking<M: PlaybackMechanics>(
+    mechanics: &M,
     step: &InputStep,
     held_inputs: &mut Vec<HeldInput>,
 ) -> Result<(), String> {
-    platform::release_step(step)?;
+    mechanics.release(step)?;
     remember_or_forget_held_input(held_inputs, step);
     Ok(())
+}
+
+fn reserve_potential_held_input(held_inputs: &mut Vec<HeldInput>, step: &InputStep) -> bool {
+    let before = held_inputs.len();
+    if matches!(
+        step,
+        InputStep::KeyDown { .. } | InputStep::MouseDown { .. }
+    ) {
+        remember_or_forget_held_input(held_inputs, step);
+    }
+    held_inputs.len() != before
 }
 
 fn remember_or_forget_held_input(held_inputs: &mut Vec<HeldInput>, step: &InputStep) {
@@ -661,17 +837,49 @@ where
     }
 }
 
-fn release_held_inputs(held_inputs: &mut Vec<HeldInput>) -> Result<(), String> {
+fn release_held_inputs<M: PlaybackMechanics>(
+    mechanics: &M,
+    held_inputs: &mut Vec<HeldInput>,
+) -> Result<(), String> {
     let mut errors = Vec::new();
+    let mut failed = Vec::new();
 
     while let Some(input) = held_inputs.pop() {
         let release_step = input.release_step();
         // Releasing held input is a safety cleanup, not a normal replay action.
         // It must run even if target focus changed after the corresponding down event.
-        if let Err(error) = platform::release_step(&release_step) {
+        if let Err(error) = mechanics.release(&release_step) {
             errors.push(error);
+            failed.push(input);
         }
     }
+    failed.reverse();
+    *held_inputs = failed;
+
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "failed to release held input after playback cancellation: {}",
+            errors.join("; ")
+        ))
+    }
+}
+
+fn release_pending_steps<M: PlaybackMechanics>(
+    mechanics: &M,
+    pending: &mut Vec<InputStep>,
+) -> Result<(), String> {
+    let mut errors = Vec::new();
+    let mut failed = Vec::new();
+    while let Some(step) = pending.pop() {
+        if let Err(error) = mechanics.release(&step) {
+            errors.push(error);
+            failed.push(step);
+        }
+    }
+    failed.reverse();
+    *pending = failed;
 
     if errors.is_empty() {
         Ok(())
@@ -689,7 +897,7 @@ pub(crate) fn run_profile_for_native_test(
     cancel: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
 ) -> Result<(), String> {
-    run_profile(profile, PlaybackCancel::from_flag(cancel), paused)
+    run_profile(profile, PlaybackCancel::from_flag(cancel), paused).result
 }
 
 #[cfg(feature = "native-test-harness")]
@@ -839,11 +1047,298 @@ pub(crate) fn repeat_limit(config: &PlaybackConfig) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{mpsc, Barrier};
+    use std::sync::{atomic::AtomicUsize, mpsc, Barrier};
 
     use crate::model::{new_step_id, InputStep, MouseButton};
 
     use super::*;
+
+    struct InjectedPlaybackMechanics {
+        calls: Arc<Mutex<Vec<String>>>,
+        dispatch_count: AtomicUsize,
+        fail_dispatch_at: Option<usize>,
+        failed_dispatch_may_have_run: bool,
+        fail_release_label: Option<String>,
+        release_started: Option<Arc<Barrier>>,
+        release_continue: Option<Arc<Barrier>>,
+        release_blocked: AtomicBool,
+    }
+
+    impl InjectedPlaybackMechanics {
+        fn failing_on(dispatch: usize) -> Self {
+            Self {
+                calls: Arc::new(Mutex::new(Vec::new())),
+                dispatch_count: AtomicUsize::new(0),
+                fail_dispatch_at: Some(dispatch),
+                failed_dispatch_may_have_run: true,
+                fail_release_label: None,
+                release_started: None,
+                release_continue: None,
+                release_blocked: AtomicBool::new(false),
+            }
+        }
+    }
+
+    impl PlaybackMechanics for InjectedPlaybackMechanics {
+        fn focus(&self, _target: &crate::model::TargetSpec) -> Result<(), String> {
+            self.calls.lock().push("focus".into());
+            Ok(())
+        }
+
+        fn dispatch(
+            &self,
+            _target: &crate::model::TargetSpec,
+            step: &InputStep,
+            _is_cancelled: &dyn Fn() -> bool,
+        ) -> Result<bool, DispatchError> {
+            let count = self.dispatch_count.fetch_add(1, Ordering::SeqCst) + 1;
+            self.calls
+                .lock()
+                .push(format!("dispatch:{}", input_label(step)));
+            if self.fail_dispatch_at == Some(count) {
+                if self.failed_dispatch_may_have_run {
+                    Err(DispatchError::may_have_dispatched(
+                        "injected dispatch failure",
+                    ))
+                } else {
+                    Err(DispatchError::definitely_not_dispatched(
+                        "injected dispatch failure",
+                    ))
+                }
+            } else {
+                Ok(true)
+            }
+        }
+
+        fn release(&self, step: &InputStep) -> Result<(), String> {
+            let label = input_label(step);
+            self.calls.lock().push(format!("release:{label}"));
+            if !self.release_blocked.swap(true, Ordering::SeqCst) {
+                if let Some(started) = &self.release_started {
+                    started.wait();
+                }
+                if let Some(continue_release) = &self.release_continue {
+                    continue_release.wait();
+                }
+            }
+            if self.fail_release_label.as_deref() == Some(label) {
+                Err(format!("injected release failure for {label}"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    fn input_label(step: &InputStep) -> &str {
+        match step {
+            InputStep::KeyDown { label, .. } | InputStep::KeyUp { label, .. } => label,
+            _ => "mouse",
+        }
+    }
+
+    fn key_down(label: &str, vk: u16) -> InputStep {
+        InputStep::KeyDown {
+            id: new_step_id(),
+            enabled: true,
+            delay_ms: 0,
+            vk,
+            scan_code: vk,
+            extended: false,
+            label: label.into(),
+        }
+    }
+
+    #[test]
+    fn backend_dispatch_failure_still_releases_every_possible_hold_in_reverse_order() {
+        let mechanics = InjectedPlaybackMechanics {
+            fail_release_label: Some("B".into()),
+            ..InjectedPlaybackMechanics::failing_on(2)
+        };
+        let calls = mechanics.calls.clone();
+        let mut profile = MacroProfile::empty("Injected backend failure");
+        profile.steps = vec![key_down("A", 65), key_down("B", 66)];
+
+        let execution = run_profile_with_mechanics_detailed(
+            profile,
+            PlaybackCancel::new(),
+            Arc::new(AtomicBool::new(false)),
+            &mechanics,
+            |_| Ok(()),
+        );
+        let error = execution.result.unwrap_err();
+
+        assert!(error.contains("injected dispatch failure"));
+        assert!(error.contains("injected release failure for B"));
+        assert_eq!(
+            *calls.lock(),
+            vec![
+                "focus",
+                "dispatch:A",
+                "dispatch:B",
+                "release:B",
+                "release:A"
+            ]
+        );
+        assert!(matches!(
+            execution.pending_releases.as_slice(),
+            [InputStep::KeyUp { label, .. }] if label == "B"
+        ));
+    }
+
+    #[test]
+    fn definite_dispatch_failure_does_not_emit_an_unmatched_release() {
+        let mechanics = InjectedPlaybackMechanics {
+            failed_dispatch_may_have_run: false,
+            ..InjectedPlaybackMechanics::failing_on(2)
+        };
+        let calls = mechanics.calls.clone();
+        let mut profile = MacroProfile::empty("Definite backend failure");
+        profile.steps = vec![key_down("A", 65), key_down("B", 66)];
+
+        let error = run_profile_with_mechanics(
+            profile,
+            PlaybackCancel::new(),
+            Arc::new(AtomicBool::new(false)),
+            &mechanics,
+            |_| Ok(()),
+        )
+        .unwrap_err();
+
+        assert!(error.contains("injected dispatch failure"));
+        assert_eq!(
+            *calls.lock(),
+            vec!["focus", "dispatch:A", "dispatch:B", "release:A"]
+        );
+    }
+
+    #[test]
+    fn failed_release_stays_stopping_and_is_retryable_before_idle() {
+        let runtime = PlaybackRuntime::new();
+        let pending = key_down("A", 65);
+        let InputStep::KeyDown {
+            vk,
+            scan_code,
+            extended,
+            label,
+            ..
+        } = pending
+        else {
+            unreachable!()
+        };
+        {
+            let mut inner = runtime.inner.lock();
+            inner.status = PlaybackStatus {
+                state: PlaybackState::Stopping,
+                macro_id: Some("macro-1".into()),
+            };
+            inner.pending_releases = vec![InputStep::KeyUp {
+                id: new_step_id(),
+                enabled: true,
+                delay_ms: 0,
+                vk,
+                scan_code,
+                extended,
+                label,
+            }];
+        }
+
+        let failing = InjectedPlaybackMechanics {
+            fail_release_label: Some("A".into()),
+            ..InjectedPlaybackMechanics::failing_on(usize::MAX)
+        };
+        let error = runtime
+            .retry_pending_releases_with_mechanics(&failing, |_| {})
+            .unwrap_err();
+        assert!(error.contains("injected release failure for A"));
+        assert_eq!(runtime.status().state, PlaybackState::Stopping);
+        assert_eq!(runtime.inner.lock().pending_releases.len(), 1);
+
+        let succeeding = InjectedPlaybackMechanics::failing_on(usize::MAX);
+        let states = Arc::new(Mutex::new(Vec::new()));
+        let observed = states.clone();
+        runtime
+            .retry_pending_releases_with_mechanics(&succeeding, move |status| {
+                observed.lock().push(status.state);
+            })
+            .unwrap();
+        assert_eq!(runtime.status().state, PlaybackState::Idle);
+        assert!(runtime.inner.lock().pending_releases.is_empty());
+        assert_eq!(*states.lock(), vec![PlaybackState::Idle]);
+    }
+
+    #[test]
+    fn playback_result_waits_for_unconditional_release_after_backend_error() {
+        let release_started = Arc::new(Barrier::new(2));
+        let release_continue = Arc::new(Barrier::new(2));
+        let mechanics = InjectedPlaybackMechanics {
+            release_started: Some(release_started.clone()),
+            release_continue: Some(release_continue.clone()),
+            ..InjectedPlaybackMechanics::failing_on(2)
+        };
+        let mut profile = MacroProfile::empty("Blocking cleanup");
+        profile.steps = vec![key_down("A", 65), key_down("B", 66)];
+        let (result_tx, result_rx) = mpsc::channel();
+
+        let worker = thread::spawn(move || {
+            let result = run_profile_with_mechanics(
+                profile,
+                PlaybackCancel::new(),
+                Arc::new(AtomicBool::new(false)),
+                &mechanics,
+                |_| Ok(()),
+            );
+            result_tx.send(result).expect("result receiver");
+        });
+
+        release_started.wait();
+        assert!(result_rx.try_recv().is_err());
+        release_continue.wait();
+        assert!(result_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("playback result after cleanup")
+            .is_err());
+        worker.join().expect("playback worker");
+    }
+
+    #[test]
+    fn emergency_epoch_blocks_dispatch_to_a_replacement_backend_after_guard_work() {
+        let emergency_epoch = Arc::new(AtomicU64::new(4));
+        let cancel = PlaybackCancel::with_emergency_epoch(emergency_epoch.clone(), 4);
+        let mechanics = InjectedPlaybackMechanics {
+            calls: Arc::new(Mutex::new(Vec::new())),
+            dispatch_count: AtomicUsize::new(0),
+            fail_dispatch_at: None,
+            failed_dispatch_may_have_run: false,
+            fail_release_label: None,
+            release_started: None,
+            release_continue: None,
+            release_blocked: AtomicBool::new(false),
+        };
+        let backend_generation = Arc::new(AtomicU64::new(1));
+        let replacement_generation = backend_generation.clone();
+        let emergency = emergency_epoch.clone();
+        let mut held_inputs = Vec::new();
+        let mut before_input = move |_step: &InputStep| {
+            replacement_generation.store(2, Ordering::SeqCst);
+            emergency.store(5, Ordering::SeqCst);
+            Ok(())
+        };
+
+        let dispatched = dispatch_input_step_if_not_cancelled(
+            &cancel,
+            &crate::model::TargetSpec::Global,
+            &key_down("A", 65),
+            &mechanics,
+            &mut held_inputs,
+            &mut before_input,
+        )
+        .unwrap();
+
+        assert!(!dispatched);
+        assert_eq!(backend_generation.load(Ordering::SeqCst), 2);
+        assert_eq!(mechanics.dispatch_count.load(Ordering::SeqCst), 0);
+        assert!(held_inputs.is_empty());
+    }
 
     #[test]
     fn wait_steps_have_one_explicit_duration_in_every_timing_mode() {
@@ -1105,7 +1600,7 @@ mod tests {
             completion.mark_complete();
         });
 
-        runtime.cancel_and_wait();
+        runtime.cancel_and_wait().unwrap();
         worker.join().expect("cleanup worker should finish");
     }
 

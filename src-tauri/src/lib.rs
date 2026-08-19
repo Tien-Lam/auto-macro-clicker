@@ -1,3 +1,4 @@
+mod lifecycle;
 pub mod model;
 mod platform;
 mod playback;
@@ -58,6 +59,7 @@ pub mod native_test {
     }
 }
 
+use lifecycle::RecordingPreviewRuntime;
 use model::{
     CapabilityRequestAttempts, CapabilityRequestKind, CapabilityStatus, EmergencyStopHotkeyStatus,
     EmergencyStopStatus, GamepadStatus, HotkeyCapabilityState, HotkeyRegistrationStatus,
@@ -78,6 +80,7 @@ use triggers::{TriggerRecoveryBaseline, TriggerRuntime, DEFAULT_EMERGENCY_STOP_H
 pub struct AppState {
     store: MacroStore,
     recorder: Recorder,
+    recording_previews: RecordingPreviewRuntime,
     playback: PlaybackRuntime,
     triggers: TriggerRuntime,
     recording_profile: Arc<Mutex<Option<MacroProfile>>>,
@@ -97,6 +100,7 @@ pub struct AppState {
 #[derive(Clone)]
 struct RecordingRuntime {
     recorder: Recorder,
+    previews: RecordingPreviewRuntime,
     store: MacroStore,
     triggers: TriggerRuntime,
     profile: Arc<Mutex<Option<MacroProfile>>>,
@@ -108,6 +112,7 @@ struct RecordingRuntime {
 impl AppState {
     fn new(store: MacroStore, app: AppHandle) -> Self {
         let recorder = Recorder::new();
+        let recording_previews = RecordingPreviewRuntime::default();
         let playback = PlaybackRuntime::new();
         let macro_transaction_gate = Arc::new(Mutex::new(()));
         let record_play_gate = Arc::new(Mutex::new(()));
@@ -130,6 +135,7 @@ impl AppState {
         );
         let recording_runtime = RecordingRuntime {
             recorder: recorder.clone(),
+            previews: recording_previews.clone(),
             store: store.clone(),
             triggers: triggers.clone(),
             profile: recording_profile.clone(),
@@ -149,6 +155,7 @@ impl AppState {
         Self {
             store,
             recorder,
+            recording_previews,
             playback: playback.clone(),
             triggers,
             recording_profile,
@@ -195,19 +202,19 @@ impl AppState {
         self.shutting_down.store(true, Ordering::SeqCst);
 
         let _gate = self.record_play_gate.lock();
-        self.playback.cancel_and_wait();
+        let playback_result = self.playback.cancel_and_wait();
         let recorder_result = platform::shutdown_recorder(&self.recorder);
+        let preview_result = self.recording_previews.stop_and_wait();
         let hotkey_result = self.triggers.shutdown();
         *self.recording_profile.lock() = None;
         *self.recording_edit.lock() = None;
         *self.recording_trigger_baseline.lock() = None;
-        match (recorder_result, hotkey_result) {
-            (Ok(()), Ok(())) => Ok(()),
-            (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
-            (Err(recorder_error), Err(hotkey_error)) => {
-                Err(format!("{recorder_error}; {hotkey_error}"))
-            }
-        }
+        combine_cleanup_results([
+            playback_result,
+            recorder_result,
+            preview_result,
+            hotkey_result,
+        ])
     }
 }
 
@@ -337,6 +344,9 @@ fn start_recording(
         platform::recorder_is_active(&state.recorder),
         state.recording_profile.lock().is_some(),
     )?;
+    state.recording_previews.stop_and_wait().map_err(|error| {
+        format!("stale recording preview cleanup failed; retry recording: {error}")
+    })?;
     if state.store.get(&macro_profile.id).is_none() {
         return Err(format!("macro '{}' was not found", macro_profile.id));
     }
@@ -355,26 +365,67 @@ fn start_recording(
         ));
     }
 
-    let recording_session_id =
-        match platform::start_recorder(&state.recorder, app, macro_profile.id.clone()) {
-            Ok(session_id) => session_id,
-            Err(error) => {
-                return Err(restore_trigger_snapshot_after_recording_error(
-                    &state,
-                    &previous_macros,
-                    &trigger_baseline,
-                    error,
-                ))
-            }
-        };
+    let (preview_ingress, preview_receiver) = RecordingPreviewRuntime::channel();
+    let recording_session_id = match platform::start_recorder(
+        &state.recorder,
+        macro_profile.id.clone(),
+        preview_ingress,
+    ) {
+        Ok(session_id) => session_id,
+        Err(error) => {
+            return Err(restore_trigger_snapshot_after_recording_error(
+                &state,
+                &previous_macros,
+                &trigger_baseline,
+                error,
+            ))
+        }
+    };
+    if let Err(error) =
+        state
+            .recording_previews
+            .start(app.clone(), recording_session_id.clone(), preview_receiver)
+    {
+        if let Err(cleanup) = platform::discard_recording(&state.recorder) {
+            *state.recording_profile.lock() = Some(macro_profile.clone());
+            *state.recording_edit.lock() = Some(recording_edit.clone());
+            *state.recording_trigger_baseline.lock() = Some(trigger_baseline);
+            let error = format!(
+                "{error}; recording cleanup failed and the active capture must be discarded: {cleanup}"
+            );
+            let _ = app.emit("error", error);
+            return Ok(RecordingStatus {
+                active: true,
+                macro_id: Some(macro_profile.id.clone()),
+                session_id: Some(recording_session_id),
+                macro_profile: Some(macro_profile),
+                edit: Some(recording_edit),
+                steps: Vec::new(),
+            });
+        }
+        let preview_cleanup = state.recording_previews.stop_and_wait().err();
+        let error = preview_cleanup.map_or(error.clone(), |cleanup| format!("{error}; {cleanup}"));
+        return Err(restore_trigger_snapshot_after_recording_error(
+            &state,
+            &previous_macros,
+            &trigger_baseline,
+            error,
+        ));
+    }
     *state.recording_profile.lock() = Some(macro_profile.clone());
     *state.recording_edit.lock() = Some(recording_edit.clone());
     *state.recording_trigger_baseline.lock() = Some(trigger_baseline.clone());
     if let Err(error) = ensure_emergency_command_current(expected_emergency_generation, &state) {
-        let _ = platform::discard_recording(&state.recorder);
+        if let Err(cleanup) = platform::discard_recording(&state.recorder) {
+            return Err(format!(
+                "{error}; stale recording start cleanup remains pending for emergency stop: {cleanup}"
+            ));
+        }
+        let preview_cleanup = state.recording_previews.stop_and_wait().err();
         *state.recording_profile.lock() = None;
         *state.recording_edit.lock() = None;
         *state.recording_trigger_baseline.lock() = None;
+        let error = preview_cleanup.map_or(error.clone(), |cleanup| format!("{error}; {cleanup}"));
         return Err(restore_trigger_snapshot_after_recording_error(
             &state,
             &previous_macros,
@@ -407,7 +458,15 @@ fn finish_recording(
         .lock()
         .clone()
         .ok_or_else(|| "recording profile is unavailable; discard the recording".to_string())?;
-    let captured_steps = platform::capture_recording(&state.recorder, &macro_profile.id)?;
+    let capture_result = platform::capture_recording(&state.recorder, &macro_profile.id);
+    let preview_result = state.recording_previews.stop_and_wait();
+    let captured_steps = match (capture_result, preview_result) {
+        (Ok(steps), Ok(())) => steps,
+        (Err(error), Ok(())) | (Ok(_), Err(error)) => return Err(error),
+        (Err(capture_error), Err(preview_error)) => {
+            return Err(format!("{capture_error}; {preview_error}"))
+        }
+    };
     let recording_edit = state.recording_edit.lock().clone().ok_or_else(|| {
         "recording edit context is unavailable; discard the recording".to_string()
     })?;
@@ -451,19 +510,23 @@ fn discard_recording(state: State<'_, AppState>) -> Result<RecordingStatus, Stri
         .clone()
         .ok_or_else(|| "recording trigger baseline is unavailable".to_string())?;
     platform::discard_recording(&state.recorder)?;
+    let preview_result = state.recording_previews.stop_and_wait();
     *state.recording_profile.lock() = None;
     *state.recording_edit.lock() = None;
     *state.recording_trigger_baseline.lock() = None;
-    if let Err(error) = state
+    let restoration_result = state
         .triggers
-        .restore_from_baseline(&state.store.list(), &trigger_baseline)
-    {
+        .restore_from_baseline(&state.store.list(), &trigger_baseline);
+    if let Err(error) = &restoration_result {
         let message = format!(
             "recording was discarded, but persisted triggers could not be restored: {error}"
         );
         state.triggers.mark_restoration_failure(message.clone());
-        return Err(message);
     }
+    let restoration_result = restoration_result.map_err(|error| {
+        format!("recording was discarded, but persisted triggers could not be restored: {error}")
+    });
+    combine_cleanup_results([preview_result, restoration_result])?;
     Ok(RecordingStatus {
         active: false,
         macro_id: None,
@@ -724,13 +787,21 @@ fn spawn_emergency_stop_thread(
             let _gate = record_play_gate.lock();
             let _transaction = recording.transaction_gate.lock();
             let playback_status = playback.stop(&app);
-            let recording_stopped = match platform::discard_recording(&recording.recorder) {
-                Ok(recording_stopped) => recording_stopped,
-                Err(error) => {
-                    let _ = app.emit("error", error);
-                    false
-                }
-            };
+            let shared_recording_owned = recording.profile.lock().is_some();
+            let (recording_stopped, preview_cleanup_error) =
+                match platform::discard_recording(&recording.recorder) {
+                    Ok(backend_stopped) => {
+                        let preview_error = recording.previews.stop_and_wait().err();
+                        (backend_stopped || shared_recording_owned, preview_error)
+                    }
+                    Err(error) => {
+                        let _ = app.emit("error", error);
+                        (false, None)
+                    }
+                };
+            if let Some(error) = preview_cleanup_error {
+                let _ = app.emit("error", error);
+            }
             let trigger_restoration_error = if recording_stopped {
                 *recording.profile.lock() = None;
                 *recording.edit.lock() = None;
@@ -816,6 +887,15 @@ fn ensure_app_running(state: &AppState) -> Result<(), String> {
         Err("application is shutting down".into())
     } else {
         Ok(())
+    }
+}
+
+fn combine_cleanup_results<const N: usize>(results: [Result<(), String>; N]) -> Result<(), String> {
+    let errors: Vec<_> = results.into_iter().filter_map(Result::err).collect();
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
     }
 }
 
@@ -1044,6 +1124,21 @@ mod tests {
         assert!(attempts.recording);
         assert!(!attempts.input_posting);
         assert!(!attempts.target_control);
+    }
+
+    #[test]
+    fn shutdown_cleanup_reports_every_backend_failure_in_order() {
+        assert_eq!(
+            combine_cleanup_results([
+                Err("playback release failed".into()),
+                Err("recorder cleanup failed".into()),
+                Err("preview cleanup failed".into()),
+                Err("hotkey cleanup failed".into()),
+            ])
+            .unwrap_err(),
+            "playback release failed; recorder cleanup failed; preview cleanup failed; hotkey cleanup failed"
+        );
+        assert!(combine_cleanup_results([Ok(()), Ok(())]).is_ok());
     }
 
     #[test]

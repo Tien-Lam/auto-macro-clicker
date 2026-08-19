@@ -1,12 +1,13 @@
 use std::{convert::Infallible, marker::PhantomData, sync::Arc};
 
 use parking_lot::Mutex;
-use tauri::AppHandle;
 
 use crate::{
+    lifecycle::CallbackIngress,
     model::{InputStep, TargetSpec, TargetWindow},
     platform::{
-        InputBackend, PermissionBackend, PlatformPayloadBackend, RecorderBackend, TargetBackend,
+        DispatchError, InputBackend, PermissionBackend, PlatformPayloadBackend, RecorderBackend,
+        TargetBackend,
     },
     schema_v2::SchemaV2PlatformPayload,
 };
@@ -68,8 +69,8 @@ impl InputBackend for Backend {
         _target: &Self::Target,
         _step: &Self::Step,
         _is_cancelled: &dyn Fn() -> bool,
-    ) -> Result<bool, String> {
-        Err(UNAVAILABLE.into())
+    ) -> Result<bool, DispatchError> {
+        Err(DispatchError::definitely_not_dispatched(UNAVAILABLE))
     }
 
     fn release_held(&self, _step: &Self::Step) -> Result<(), String> {
@@ -110,8 +111,8 @@ impl InputBackend for LegacyBackend {
         _target: &Self::Target,
         _step: &Self::Step,
         _is_cancelled: &dyn Fn() -> bool,
-    ) -> Result<bool, String> {
-        Err(UNAVAILABLE.into())
+    ) -> Result<bool, DispatchError> {
+        Err(DispatchError::definitely_not_dispatched(UNAVAILABLE))
     }
 
     fn release_held(&self, _step: &Self::Step) -> Result<(), String> {
@@ -145,7 +146,7 @@ impl<S> UnsupportedRecorder<S> {
 impl<S> RecorderBackend for UnsupportedRecorder<S> {
     type Step = S;
 
-    fn start(&self, _app: AppHandle, _macro_id: String) -> Result<String, String> {
+    fn start(&self, _macro_id: String, _preview: CallbackIngress<S>) -> Result<String, String> {
         Err(UNAVAILABLE.into())
     }
     fn capture_for_finalization(&self, _id: &str) -> Result<Vec<S>, String> {

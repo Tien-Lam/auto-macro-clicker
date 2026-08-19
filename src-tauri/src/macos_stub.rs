@@ -1,12 +1,13 @@
 use std::{marker::PhantomData, sync::Arc};
 
 use parking_lot::Mutex;
-use tauri::AppHandle;
 
 use crate::{
+    lifecycle::CallbackIngress,
     model::{InputStep, TargetSpec, TargetWindow},
     platform::{
-        InputBackend, PermissionBackend, PlatformPayloadBackend, RecorderBackend, TargetBackend,
+        DispatchError, InputBackend, PermissionBackend, PlatformPayloadBackend, RecorderBackend,
+        TargetBackend,
     },
     schema_v2::{
         validate_backend_platform_payload, MacroPlatform, SchemaV2InputStep,
@@ -82,8 +83,10 @@ impl InputBackend for Backend {
         _target: &Self::Target,
         _step: &Self::Step,
         _is_cancelled: &dyn Fn() -> bool,
-    ) -> Result<bool, String> {
-        Err(format!("{UNAVAILABLE}; dispatch is disabled"))
+    ) -> Result<bool, DispatchError> {
+        Err(DispatchError::definitely_not_dispatched(format!(
+            "{UNAVAILABLE}; dispatch is disabled"
+        )))
     }
 
     fn release_held(&self, _step: &Self::Step) -> Result<(), String> {
@@ -125,8 +128,10 @@ impl InputBackend for LegacyBackend {
         _target: &Self::Target,
         _step: &Self::Step,
         _is_cancelled: &dyn Fn() -> bool,
-    ) -> Result<bool, String> {
-        Err(format!("{UNAVAILABLE}; dispatch is disabled"))
+    ) -> Result<bool, DispatchError> {
+        Err(DispatchError::definitely_not_dispatched(format!(
+            "{UNAVAILABLE}; dispatch is disabled"
+        )))
     }
 
     fn release_held(&self, _step: &Self::Step) -> Result<(), String> {
@@ -162,7 +167,7 @@ impl<S> UnavailableRecorder<S> {
 impl<S> RecorderBackend for UnavailableRecorder<S> {
     type Step = S;
 
-    fn start(&self, _app: AppHandle, _macro_id: String) -> Result<String, String> {
+    fn start(&self, _macro_id: String, _preview: CallbackIngress<S>) -> Result<String, String> {
         Err(format!("{UNAVAILABLE}; recording is disabled"))
     }
 
