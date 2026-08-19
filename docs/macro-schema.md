@@ -78,11 +78,20 @@ Opening the store alone never rewrites or normalizes the file. Import validation
 remains a separate strict boundary and must reject unsupported behavior without
 mutating the store.
 
-The **Export all** action is the recovery path for inactive entries. It asks the
+The **Export all** action is the recovery path for arbitrary inactive entries. It asks the
 backend to serialize the complete ordered store rather than rebuilding an export
 from the editable list. Unsupported entries are emitted from retained raw JSON
 fragments, preserving numeric lexemes even when they are outside the integer or
 floating-point domains understood by the current application.
+
+A stored entry that passes the complete strict schema-v2 validator is also shown
+in the library through display-only metadata: name, ID, schema, platform, and the
+reason it is inactive. Selecting it opens a read-only identification view where
+Record, Run, trigger binding, native-key editing, and deletion are unavailable.
+The per-profile export command addresses the entry through a verified opaque
+storage key and returns its retained raw JSON exactly. Entries with unknown or
+malformed behavior never become renderer profile objects and remain export-all
+only.
 
 ## Pre-v2 Backup and Recovery
 
@@ -216,9 +225,9 @@ separate Phase 1 boundary, but existing stored values outside these domains are
 already representable as unsupported raw JSON.
 
 The Rust and TypeScript contracts intentionally exist before schema v2 is made
-current. Full-profile migration, backup, import, and foreign-profile editing
-behavior are defined and enabled by their dedicated Phase 1 work; until then all
-runtime profiles remain version 1 and Windows-native.
+current. Backup, strict import, and read-only foreign-profile identification are
+enabled without activating v2. Full-profile migration and editing remain future
+work; all runtime profiles are still version 1 and Windows-native.
 
 ### Pointer topology
 
@@ -358,8 +367,10 @@ value.
 Schema version 2 is still runtime-inactive. A strictly valid known v2 import,
 whether native or foreign to the current host, is appended as an exact raw entry
 with `active: false`; it is excluded from editing, playback, recording, and
-triggers. Its original ID and JSON are retained because this boundary does not
-normalize inactive data. Export-all emits that raw entry, including numeric
+triggers. Display-only library summaries do not expose the raw native payload to
+editable renderer models. Its original ID and JSON are retained because this
+boundary does not normalize inactive data. Per-profile export returns the exact
+raw object, and export-all emits it as a retained raw entry, including numeric
 lexemes. Import rejects an ID already used by either an editable profile or a
 well-formed inactive/raw entry, preventing hidden profiles and ambiguous future
 activation. A malformed JSON value, duplicate field, missing/unknown platform,

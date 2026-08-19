@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   CURRENT_MACRO_SCHEMA_VERSION,
   UNVERSIONED_LEGACY_SCHEMA_VERSION,
+  classifyImportedMacroJson,
   createEmptyMacro,
   createInputStep,
   indexesAreContiguous,
@@ -93,6 +94,13 @@ describe("macro utilities", () => {
     );
   });
 
+  it("routes schema v2 raw JSON to the native validator without normalizing it", () => {
+    const raw = '{"schemaVersion":2,"platform":"macos","id":"raw-v2"}';
+
+    expect(classifyImportedMacroJson(raw)).toEqual({ kind: "schemaV2", raw });
+    expect(() => parseImportedMacroJson(raw)).toThrow("native storage boundary");
+  });
+
   it("normalizes legacy imported macros to the current schema", () => {
     const macro = parseImportedMacroJson(
       JSON.stringify({
@@ -143,7 +151,7 @@ describe("macro utilities", () => {
     expect(() =>
       parseImportedMacroJson(
         JSON.stringify({
-          schemaVersion: CURRENT_MACRO_SCHEMA_VERSION + 1,
+          schemaVersion: 99,
           name: "Future macro",
         }),
       ),

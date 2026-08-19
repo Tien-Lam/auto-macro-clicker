@@ -979,10 +979,154 @@ test("reports invalid imported macro JSON", async ({ page }) => {
   ).toBeVisible();
 });
 
+test("imports schema v2 as inactive data and exports its exact raw profile", async ({ page }) => {
+  await page.goto("/");
+  const raw = JSON.stringify({
+    schemaVersion: 2,
+    platform: "windows",
+    id: "imported-windows-v2-e2e",
+    name: "Imported Windows v2",
+    target: { kind: "global", platform: "windows" },
+    trigger: { kind: "manual" },
+    playback: {
+      repeatCount: 1,
+      durationMs: null,
+      initialDelayMs: 0,
+      repeatDelayMs: 0,
+      timingMode: "recorded",
+      fixedStepDelayMs: 40,
+    },
+    steps: [
+      {
+        type: "wait",
+        id: "wait",
+        enabled: true,
+        delayMs: 0,
+        durationMs: 25,
+      },
+    ],
+    notes: "exact raw import",
+    createdAt: "2026-08-19T00:00:00Z",
+    updatedAt: "2026-08-19T00:00:00Z",
+  });
+
+  await page.locator(".hidden-input").setInputFiles({
+    name: "windows-v2.macro.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(raw),
+  });
+
+  await expect(page.getByRole("heading", { name: "Imported Windows v2" })).toBeVisible();
+  await expect(page.getByText("Schema v2 playback and editing are not enabled yet")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Record" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Run" })).toBeDisabled();
+
+  const downloadPromise = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Export unchanged" }).click();
+  const download = await downloadPromise;
+  const path = await download.path();
+  expect(path).not.toBeNull();
+  expect(await readFile(path!, "utf8")).toBe(raw);
+});
+
+test("browser import mock rejects malformed v2 at the strict native boundary", async ({ page }) => {
+  const base = {
+    schemaVersion: 2,
+    platform: "windows",
+    id: "rejected-v2",
+    name: "Rejected v2",
+    target: { kind: "global", platform: "windows" },
+    trigger: { kind: "manual" },
+    playback: {
+      repeatCount: 1,
+      durationMs: null,
+      initialDelayMs: 0,
+      repeatDelayMs: 0,
+      timingMode: "recorded",
+      fixedStepDelayMs: 40,
+    },
+    steps: [],
+    notes: "",
+    createdAt: "2026-08-19T00:00:00Z",
+    updatedAt: "2026-08-19T00:00:00Z",
+  };
+  const missingDuration = structuredClone(base);
+  delete (missingDuration.playback as Partial<typeof missingDuration.playback>).durationMs;
+  const unknownNested = structuredClone(base);
+  Object.assign(unknownNested.playback, { futureField: true });
+  const duplicate = JSON.stringify(base).replace(
+    '"schemaVersion":2',
+    '"schemaVersion":2,"schema\\u0056ersion":1',
+  );
+  const floatingInteger = JSON.stringify(base).replace(
+    '"repeatCount":1',
+    '"repeatCount":9007199254740990.5',
+  );
+  const floatingSchemaVersion = JSON.stringify(base).replace(
+    '"schemaVersion":2',
+    '"schemaVersion":2.0',
+  );
+
+  for (const [index, raw] of [
+    JSON.stringify(missingDuration),
+    JSON.stringify(unknownNested),
+    duplicate,
+    floatingInteger,
+    floatingSchemaVersion,
+  ].entries()) {
+    await page.goto("/");
+    await page.locator(".hidden-input").setInputFiles({
+      name: `rejected-${index}.macro.json`,
+      mimeType: "application/json",
+      buffer: Buffer.from(raw),
+    });
+    await expect(page.getByRole("status").last()).toContainText("Issue reported");
+    await expect(page.getByText("Rejected v2")).toHaveCount(0);
+  }
+});
+
+test("labels foreign v2 profiles inactive while adjacent v1 profiles remain editable", async ({
+  page,
+}) => {
+  await page.goto("/?mockForeignSchemaV2=1");
+
+  await page.getByRole("button", {
+    name: "MacBook editing macro, inactive schema v2 macos macro",
+  }).click();
+  await expect(page.getByRole("heading", { name: "MacBook editing macro" })).toBeVisible();
+  await expect(page.getByText("Created for macos; inactive on this windows host")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Edit native data" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Record" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Run" })).toBeDisabled();
+
+  await page.evaluate(async () => {
+    // @ts-expect-error Vite serves this browser-only module path during E2E.
+    const { invoke } = await import("/src/ipc.ts");
+    await invoke("play_macro", {
+      id: "mock-triggered-neighbor",
+      expectedEmergencyGeneration: 0,
+    });
+  });
+  await expect(page.locator(".status-bar")).toContainText("Playback: running");
+  await expect(page.getByRole("button", { name: "Import" })).toBeDisabled();
+  await expect(page.getByTitle("Stop playback")).toBeEnabled();
+  await page.getByTitle("Stop playback").click();
+  await expect(page.locator(".status-bar")).toContainText("Playback: idle");
+
+  await page.locator(".macro-item", { hasText: "Demo text click" }).click();
+  await page.getByLabel("Name").fill("Editable Windows neighbor");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.locator(".macro-item.selected .macro-name")).toHaveText(
+    "Editable Windows neighbor",
+  );
+  await expect(page.getByText("MacBook editing macro")).toBeVisible();
+});
+
 test("exports every stored macro without changing unsupported numeric values", async ({
   page,
 }) => {
   await page.goto("/?mockUnsupportedStoredMacro=1");
+  await expect(page.getByText("future-raw")).toHaveCount(0);
 
   const downloadPromise = page.waitForEvent("download");
   await page.getByRole("button", { name: "Export all" }).click();

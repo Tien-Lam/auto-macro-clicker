@@ -144,5 +144,12 @@ test.describe("WCAG 2.2 AA accessibility gate", () => {
     await page.goto("/?mockSchemaV2Upgrade=1");
     await page.getByRole("region", { name: "Schema v2 recovery" }).waitFor();
     await assertNoAutomatedWcagViolations(page, "schema v2 recovery presentation");
+
+    await page.goto("/?mockForeignSchemaV2=1");
+    await page.getByRole("button", {
+      name: "MacBook editing macro, inactive schema v2 macos macro",
+    }).click();
+    await page.getByRole("heading", { name: "MacBook editing macro" }).waitFor();
+    await assertNoAutomatedWcagViolations(page, "inactive schema v2 presentation");
   });
 });

@@ -196,6 +196,20 @@ export function validateInputStep(step: InputStep): string | null {
 }
 
 export function parseImportedMacroJson(raw: string): MacroProfile {
+  const classified = classifyImportedMacroJson(raw);
+  if (classified.kind === "schemaV2") {
+    throw new Error(
+      "Import failed: schema v2 profiles must be validated by the native storage boundary.",
+    );
+  }
+  return classified.profile;
+}
+
+export type ClassifiedMacroImport =
+  | { kind: "schemaV1"; profile: MacroProfile }
+  | { kind: "schemaV2"; raw: string };
+
+export function classifyImportedMacroJson(raw: string): ClassifiedMacroImport {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -203,7 +217,10 @@ export function parseImportedMacroJson(raw: string): MacroProfile {
     throw new Error("Import failed: the selected file is not valid JSON.");
   }
 
-  return normalizeImportedMacro(parsed);
+  if (isRecord(parsed) && parsed.schemaVersion === 2) {
+    return { kind: "schemaV2", raw };
+  }
+  return { kind: "schemaV1", profile: normalizeImportedMacro(parsed) };
 }
 
 export function normalizeImportedMacro(value: unknown): MacroProfile {

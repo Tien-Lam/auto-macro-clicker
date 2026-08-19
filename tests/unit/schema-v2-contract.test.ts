@@ -8,6 +8,7 @@ import {
   schemaV2U16,
   schemaV2U32,
   type SchemaV2MacroOrigin,
+  type SchemaV2MacroProfile,
   type SchemaV2NativeKeyFor,
   type SchemaV2PointerPosition,
   type SchemaV2ScrollDelta,
@@ -64,6 +65,75 @@ describe("schema v2 platform contracts", () => {
       label: "A",
     });
     expect(key).not.toHaveProperty("keyCode");
+  });
+
+  it("keeps the complete renderer profile shape aligned with the Rust v2 contract", () => {
+    const profile = {
+      schemaVersion: MACRO_SCHEMA_VERSION_V2,
+      platform: "windows",
+      id: "windows-v2",
+      name: "Windows v2",
+      target: { kind: "global", platform: "windows" },
+      trigger: { kind: "manual" },
+      playback: {
+        repeatCount: schemaV2U32(1, "repeatCount"),
+        durationMs: null,
+        initialDelayMs: schemaV2JsonSafeU64(0, "initialDelayMs"),
+        repeatDelayMs: schemaV2JsonSafeU64(0, "repeatDelayMs"),
+        timingMode: "recorded",
+        fixedStepDelayMs: schemaV2JsonSafeU64(40, "fixedStepDelayMs"),
+      },
+      steps: [
+        {
+          type: "keyDown",
+          id: "down",
+          enabled: true,
+          delayMs: schemaV2JsonSafeU64(0),
+          key: {
+            platform: "windows",
+            vk: schemaV2U16(65),
+            scanCode: schemaV2U16(30),
+            extended: false,
+            label: "A",
+          },
+        },
+        {
+          type: "wait",
+          id: "wait",
+          enabled: true,
+          delayMs: schemaV2JsonSafeU64(5),
+          durationMs: schemaV2JsonSafeU64(25),
+        },
+      ],
+      notes: "receive-only",
+      createdAt: "2026-08-19T00:00:00Z",
+      updatedAt: "2026-08-19T00:00:00Z",
+    } satisfies SchemaV2MacroProfile<"windows">;
+
+    expect(profile).toMatchObject({
+      schemaVersion: 2,
+      platform: "windows",
+      playback: { repeatCount: 1 },
+      steps: [{ type: "keyDown" }, { type: "wait" }],
+    });
+
+    const mixedProfile = {
+      ...profile,
+      target: {
+        kind: "window",
+        platform: "macos",
+        windowId: schemaV2U32(1),
+        processId: schemaV2U32(2),
+        bundleId: "com.example.Editor",
+        executablePath: "/Applications/Editor.app/Contents/MacOS/Editor",
+        processStartedAt: "2026-08-19T00:00:00Z",
+        userSessionId: "501",
+        title: "Draft",
+      },
+    } as const;
+    // @ts-expect-error A Windows profile cannot carry a macOS target identity.
+    const rejectedMixedProfile: SchemaV2MacroProfile = mixedProfile;
+    expect(rejectedMixedProfile.platform).toBe("windows");
   });
 
   it("keeps global targets platform-specific without implying backend support", () => {

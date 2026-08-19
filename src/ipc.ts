@@ -4,6 +4,11 @@ import {
   type EventCallback,
   type UnlistenFn,
 } from "@tauri-apps/api/event";
+import type {
+  InactiveSchemaV2MacroSummary,
+  MacroImportInspection,
+  SchemaV2ImportSummary,
+} from "./types";
 
 type CommandArgs = Record<string, unknown> | undefined;
 type ViteImportMeta = ImportMeta & { readonly env: { readonly DEV: boolean } };
@@ -31,4 +36,20 @@ export async function listen<T>(
   }
 
   return tauriListen(event, callback);
+}
+
+export function listInactiveSchemaV2(): Promise<InactiveSchemaV2MacroSummary[]> {
+  return invoke("list_inactive_schema_v2");
+}
+
+export function importSchemaV2(raw: string): Promise<SchemaV2ImportSummary> {
+  return invoke("import_schema_v2", { raw });
+}
+
+export function exportInactiveSchemaV2(storageKey: string): Promise<string> {
+  return invoke("export_inactive_schema_v2", { storageKey });
+}
+
+export function inspectMacroImport(raw: string): Promise<MacroImportInspection> {
+  return invoke("inspect_macro_import", { raw });
 }

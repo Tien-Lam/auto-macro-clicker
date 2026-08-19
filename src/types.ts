@@ -286,14 +286,132 @@ export type SchemaV2ScrollSupport =
   | { status: "unsupported"; reason: string };
 
 export interface SchemaV2ScrollDelta {
-  axis: SchemaV2ScrollAxis;
-  unit: SchemaV2ScrollUnit;
-  delta: SchemaV2FiniteNumber;
-  precise: boolean;
-  directionInvertedFromDevice: boolean;
-  phase: SchemaV2ScrollPhase;
-  momentumPhase: SchemaV2MomentumPhase;
-  support: SchemaV2ScrollSupport;
+  readonly axis: SchemaV2ScrollAxis;
+  readonly unit: SchemaV2ScrollUnit;
+  readonly delta: SchemaV2FiniteNumber;
+  readonly precise: boolean;
+  readonly directionInvertedFromDevice: boolean;
+  readonly phase: SchemaV2ScrollPhase;
+  readonly momentumPhase: SchemaV2MomentumPhase;
+  readonly support: SchemaV2ScrollSupport;
+}
+
+export type SchemaV2GamepadButton =
+  | "South"
+  | "East"
+  | "North"
+  | "West"
+  | "C"
+  | "Z"
+  | "LeftTrigger"
+  | "LeftTrigger2"
+  | "RightTrigger"
+  | "RightTrigger2"
+  | "Select"
+  | "Start"
+  | "Mode"
+  | "LeftThumb"
+  | "RightThumb"
+  | "DPadUp"
+  | "DPadDown"
+  | "DPadLeft"
+  | "DPadRight"
+  | "Unknown";
+
+export type SchemaV2TriggerSpec =
+  | { readonly kind: "manual" }
+  | { readonly kind: "hotkey"; readonly combo: string }
+  | {
+      readonly kind: "gamepadButton";
+      readonly device: string | null;
+      readonly button: SchemaV2GamepadButton;
+    };
+
+export interface SchemaV2PlaybackConfig {
+  readonly repeatCount: SchemaV2U32;
+  readonly durationMs: SchemaV2JsonSafeU64 | null;
+  readonly initialDelayMs: SchemaV2JsonSafeU64;
+  readonly repeatDelayMs: SchemaV2JsonSafeU64;
+  readonly timingMode: "recorded" | "fixed";
+  readonly fixedStepDelayMs: SchemaV2JsonSafeU64;
+}
+
+interface SchemaV2StepBase {
+  readonly id: string;
+  readonly enabled: boolean;
+  readonly delayMs: SchemaV2JsonSafeU64;
+}
+
+type SchemaV2KeyStepFor<TPlatform extends MacroPlatform> = SchemaV2StepBase &
+  (
+    | { readonly type: "keyDown"; readonly key: SchemaV2NativeKeyFor<TPlatform> }
+    | { readonly type: "keyUp"; readonly key: SchemaV2NativeKeyFor<TPlatform> }
+  );
+
+type SchemaV2MacosPointerStep = SchemaV2StepBase &
+  (
+    | { readonly type: "pointerMove"; readonly position: SchemaV2PointerPosition }
+    | {
+        readonly type: "buttonDown" | "buttonUp";
+        readonly button: MouseButton;
+        readonly position: SchemaV2PointerPosition;
+      }
+    | {
+        readonly type: "scroll";
+        readonly position: SchemaV2PointerPosition;
+        readonly scroll: SchemaV2ScrollDelta;
+      }
+  );
+
+export type SchemaV2InputStepFor<TPlatform extends MacroPlatform> =
+  | SchemaV2KeyStepFor<TPlatform>
+  | (TPlatform extends "macos" ? SchemaV2MacosPointerStep : never)
+  | (SchemaV2StepBase & {
+      readonly type: "wait";
+      readonly durationMs: SchemaV2JsonSafeU64;
+    });
+
+/**
+ * Complete receive-only schema-v2 profile contract. The current renderer does
+ * not construct or edit this shape; raw imports are validated by Rust and kept
+ * inactive until the native runtime explicitly supports schema v2.
+ */
+export type SchemaV2MacroProfile<
+  TPlatform extends MacroPlatform = MacroPlatform,
+> = TPlatform extends MacroPlatform
+  ? {
+      readonly schemaVersion: typeof MACRO_SCHEMA_VERSION_V2;
+      readonly platform: TPlatform;
+      readonly id: string;
+      readonly name: string;
+      readonly target: SchemaV2TargetSpecFor<TPlatform>;
+      readonly trigger: SchemaV2TriggerSpec;
+      readonly playback: SchemaV2PlaybackConfig;
+      readonly steps: readonly SchemaV2InputStepFor<TPlatform>[];
+      readonly notes: string;
+      readonly createdAt: string;
+      readonly updatedAt: string;
+    }
+  : never;
+
+export interface SchemaV2ImportSummary {
+  readonly platform: MacroPlatform;
+  readonly id: string;
+  readonly name: string;
+  readonly active: false;
+}
+
+export interface MacroImportInspection {
+  readonly schemaVersion: number;
+}
+
+export interface InactiveSchemaV2MacroSummary {
+  readonly storageKey: string;
+  readonly schemaVersion: typeof MACRO_SCHEMA_VERSION_V2;
+  readonly platform: MacroPlatform;
+  readonly id: string;
+  readonly name: string;
+  readonly reason: string;
 }
 
 export type TriggerSpec =
