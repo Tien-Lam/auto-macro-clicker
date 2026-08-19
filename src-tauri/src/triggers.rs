@@ -1370,11 +1370,12 @@ mod tests {
     fn hotkey_shutdown_timeout_retains_worker_for_retry() {
         let (tx, rx) = mpsc::channel();
         let (finished_tx, finished_rx) = mpsc::channel();
+        let (allow_finish_tx, allow_finish_rx) = mpsc::channel();
         let join = thread::spawn(move || {
             let Ok(HotkeyCommand::Shutdown { reply_tx }) = rx.recv() else {
                 return;
             };
-            thread::sleep(Duration::from_millis(10));
+            allow_finish_rx.recv().unwrap();
             let _ = reply_tx.send(());
             let _ = finished_tx.send(());
         });
@@ -1396,6 +1397,7 @@ mod tests {
             .unwrap_err()
             .contains("timed out"));
         assert!(runtime.join.lock().is_some());
+        allow_finish_tx.send(()).unwrap();
         finished_rx.recv_timeout(Duration::from_secs(1)).unwrap();
         while !runtime
             .join
