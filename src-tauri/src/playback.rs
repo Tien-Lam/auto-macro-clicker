@@ -218,6 +218,7 @@ impl PlaybackRuntime {
         })
     }
 
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn request_cancel(&self) {
         let cancel = self.inner.lock().cancel.clone();
         if let Some(cancel) = cancel {

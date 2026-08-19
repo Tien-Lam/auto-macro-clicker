@@ -161,17 +161,22 @@ impl AppState {
     }
 
     fn shutdown(&self) -> Result<(), String> {
-        if self.shutting_down.swap(true, Ordering::SeqCst) {
-            return Ok(());
-        }
+        self.shutting_down.store(true, Ordering::SeqCst);
 
         let _gate = self.record_play_gate.lock();
         self.playback.cancel_and_wait();
-        let result = self.recorder.discard_active().map(|_| ());
+        let recorder_result = platform::shutdown_recorder(&self.recorder);
+        let hotkey_result = self.triggers.shutdown();
         *self.recording_profile.lock() = None;
         *self.recording_edit.lock() = None;
         *self.recording_trigger_baseline.lock() = None;
-        result
+        match (recorder_result, hotkey_result) {
+            (Ok(()), Ok(())) => Ok(()),
+            (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
+            (Err(recorder_error), Err(hotkey_error)) => {
+                Err(format!("{recorder_error}; {hotkey_error}"))
+            }
+        }
     }
 }
 

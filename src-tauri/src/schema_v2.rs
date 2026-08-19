@@ -792,7 +792,7 @@ impl SchemaV2InputStep {
         }
     }
 
-    fn platform(&self) -> Option<MacroPlatform> {
+    pub(crate) fn platform(&self) -> Option<MacroPlatform> {
         match self {
             Self::KeyDown { key, .. } | Self::KeyUp { key, .. } => Some(key.platform()),
             Self::PointerMove { .. }
@@ -839,6 +839,22 @@ pub struct MacroImportInspection {
 }
 
 impl SchemaV2MacroProfile {
+    /// Build the complete native payload only after the containing profile has
+    /// passed strict validation. Callers cannot accidentally validate a subset
+    /// that omits pointer, scroll, or key steps.
+    pub fn platform_payload(&self) -> Result<SchemaV2PlatformPayload, String> {
+        self.validate()?;
+        let origin = match self.platform {
+            MacroPlatform::Windows => SchemaV2MacroOrigin::windows(),
+            MacroPlatform::Macos => SchemaV2MacroOrigin::macos(),
+        };
+        Ok(SchemaV2PlatformPayload {
+            origin,
+            target: self.target.clone(),
+            steps: self.steps.clone(),
+        })
+    }
+
     fn validate(&self) -> Result<(), String> {
         require_nonempty(&self.id, "macro id")?;
         require_nonempty(&self.name, "macro name")?;
@@ -1113,9 +1129,9 @@ pub enum PlatformContractError {
         macro_platform: MacroPlatform,
         target_platform: MacroPlatform,
     },
-    KeyMismatch {
+    StepMismatch {
         macro_platform: MacroPlatform,
-        key_platform: MacroPlatform,
+        step_platform: MacroPlatform,
         index: usize,
     },
     UnsupportedTargetMode {
@@ -1141,13 +1157,13 @@ impl fmt::Display for PlatformContractError {
                 formatter,
                 "{macro_platform} macro contains {target_platform} target payload"
             ),
-            Self::KeyMismatch {
+            Self::StepMismatch {
                 macro_platform,
-                key_platform,
+                step_platform,
                 index,
             } => write!(
                 formatter,
-                "{macro_platform} macro contains {key_platform} key payload at index {index}"
+                "{macro_platform} macro contains {step_platform} native step payload at index {index}"
             ),
             Self::UnsupportedTargetMode { backend, kind } => {
                 write!(
@@ -1164,11 +1180,11 @@ impl std::error::Error for PlatformContractError {}
 /// Complete platform-bearing subset extracted from a schema-v2 profile. This is
 /// not dispatch authorization; later capability, identity, focus, and lifecycle
 /// gates remain mandatory.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SchemaV2PlatformPayload {
-    pub origin: SchemaV2MacroOrigin,
-    pub target: SchemaV2TargetSpec,
-    pub native_keys: Vec<SchemaV2NativeKey>,
+    origin: SchemaV2MacroOrigin,
+    target: SchemaV2TargetSpec,
+    steps: Vec<SchemaV2InputStep>,
 }
 
 /// Refuse foreign or internally mixed native identities before a backend is
@@ -1202,14 +1218,15 @@ pub fn validate_backend_platform_payload(
         });
     }
 
-    for (index, key) in payload.native_keys.iter().enumerate() {
-        let key_platform = key.platform();
-        if key_platform != macro_platform {
-            return Err(PlatformContractError::KeyMismatch {
-                macro_platform,
-                key_platform,
-                index,
-            });
+    for (index, step) in payload.steps.iter().enumerate() {
+        if let Some(step_platform) = step.platform() {
+            if step_platform != macro_platform {
+                return Err(PlatformContractError::StepMismatch {
+                    macro_platform,
+                    step_platform,
+                    index,
+                });
+            }
         }
     }
 
@@ -1355,7 +1372,6 @@ mod tests {
             key_code: 0,
             label: "A".into(),
         };
-
         let windows_target_json = serde_json::to_value(windows_target).unwrap();
         let macos_target_json = serde_json::to_value(macos_target).unwrap();
         let windows_key_json = serde_json::to_value(windows_key).unwrap();
@@ -1405,6 +1421,12 @@ mod tests {
             key_code: 0,
             label: "A".into(),
         };
+        let key_step = |key| SchemaV2InputStep::KeyDown {
+            id: "step".into(),
+            enabled: true,
+            delay_ms: JsonSafeU64::new(0).unwrap(),
+            key,
+        };
 
         assert!(matches!(
             validate_backend_platform_payload(
@@ -1412,7 +1434,7 @@ mod tests {
                 &SchemaV2PlatformPayload {
                     origin: SchemaV2MacroOrigin::windows(),
                     target: windows_target.clone(),
-                    native_keys: vec![windows_key.clone()],
+                    steps: vec![key_step(windows_key.clone())],
                 }
             ),
             Err(PlatformContractError::ForeignMacro { .. })
@@ -1423,7 +1445,7 @@ mod tests {
                 &SchemaV2PlatformPayload {
                     origin: SchemaV2MacroOrigin::windows(),
                     target: macos_target.clone(),
-                    native_keys: vec![windows_key.clone()],
+                    steps: vec![key_step(windows_key.clone())],
                 }
             ),
             Err(PlatformContractError::TargetMismatch { .. })
@@ -1434,10 +1456,10 @@ mod tests {
                 &SchemaV2PlatformPayload {
                     origin: SchemaV2MacroOrigin::windows(),
                     target: windows_target,
-                    native_keys: vec![macos_key.clone()],
+                    steps: vec![key_step(macos_key.clone())],
                 }
             ),
-            Err(PlatformContractError::KeyMismatch { index: 0, .. })
+            Err(PlatformContractError::StepMismatch { index: 0, .. })
         ));
         assert!(matches!(
             validate_backend_platform_payload(
@@ -1445,7 +1467,7 @@ mod tests {
                 &SchemaV2PlatformPayload {
                     origin: SchemaV2MacroOrigin::macos(),
                     target: macos_target,
-                    native_keys: vec![macos_key],
+                    steps: vec![key_step(macos_key)],
                 }
             ),
             Err(PlatformContractError::UnsupportedTargetMode {
@@ -1453,6 +1475,19 @@ mod tests {
                 kind: "global",
             })
         ));
+    }
+
+    #[test]
+    fn platform_payload_is_built_from_every_validated_native_step() {
+        let profile: SchemaV2MacroProfile = serde_json::from_str(include_str!(
+            "../tests/fixtures/schema-v2-macos-profile.json"
+        ))
+        .unwrap();
+        let payload = profile.platform_payload().unwrap();
+
+        assert_eq!(payload.origin.platform(), profile.platform);
+        assert_eq!(payload.target, profile.target);
+        assert_eq!(payload.steps, profile.steps);
     }
 
     #[test]
