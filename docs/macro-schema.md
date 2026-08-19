@@ -184,6 +184,109 @@ separate Phase 1 boundary, but existing stored values outside these domains are
 already representable as unsupported raw JSON.
 
 The Rust and TypeScript contracts intentionally exist before schema v2 is made
-current. Pointer/topology, scroll, full-profile migration, backup, import, and
-foreign-profile editing behavior are defined and enabled by their dedicated
-Phase 1 work; until then all runtime profiles remain version 1 and Windows-native.
+current. Full-profile migration, backup, import, and foreign-profile editing
+behavior are defined and enabled by their dedicated Phase 1 work; until then all
+runtime profiles remain version 1 and Windows-native.
+
+### Pointer topology
+
+A macOS pointer position uses Quartz global desktop points and carries the exact
+display snapshot observed at recording time:
+
+```json
+{
+  "space": "macosQuartzGlobalPoints",
+  "x": -640.5,
+  "y": 300.25,
+  "topology": {
+    "fingerprint": "sha256:e4023db1efb9ee841a17b4f0b1df9acf14af2153f6b91e0236214ee22b08a3e0",
+    "displays": [
+      {
+        "displayId": 10,
+        "main": true,
+        "bounds": { "x": 0, "y": 0, "width": 1512, "height": 982 },
+        "pixelsWide": 3024,
+        "pixelsHigh": 1964,
+        "pointsToPixelsX": 2,
+        "pointsToPixelsY": 2
+      },
+      {
+        "displayId": 20,
+        "main": false,
+        "bounds": { "x": -1920, "y": -200, "width": 1920, "height": 1080 },
+        "pixelsWide": 1920,
+        "pixelsHigh": 1080,
+        "pointsToPixelsX": 1,
+        "pointsToPixelsY": 1
+      }
+    ]
+  }
+}
+```
+
+Every topology has at least one display, exactly one main display, unique
+`displayId` values, positive point and pixel dimensions, and positive scale
+ratios. Coordinates, bounds, and ratios must be finite JSON numbers. Display
+order is canonicalized by `displayId`.
+
+The fingerprint algorithm begins with the literal `amc-display-topology-v1`.
+For each display in canonical order it appends this ASCII record with no spaces
+or trailing delimiter:
+
+```text
+|<displayId>:<0-or-1-main>:<x-bits>:<y-bits>:<width-bits>:<height-bits>:<pixelsWide>:<pixelsHigh>:<scale-x-bits>:<scale-y-bits>
+```
+
+Integer values use base-10. Floating-point fields use exactly 16 lowercase hex
+digits containing their big-endian IEEE-754 binary64 bit pattern. Negative zero
+is normalized to positive zero. The stored value is `sha256:` followed by the 64
+lowercase hex digits of the complete ASCII string's SHA-256 digest. Rust and
+TypeScript compute and verify the same value. A stored fingerprint that does not
+match its display snapshot is invalid rather than trusted.
+
+Mapping uses half-open display bounds. It produces one of `exact`,
+`outOfBounds`, `ambiguous`, or `topologyChanged`; a changed fingerprint is checked
+first, and only a point contained by exactly one active display is exact. These
+states are refusal inputs, not coordinate-conversion instructions. The schema
+does not authorize pointer dispatch, and live topology semantics remain
+unverified until the final interactive validation gate passes.
+
+### Scroll semantics
+
+Schema-v2 scroll data retains its signed finite delta without integer rounding:
+
+```json
+{
+  "axis": "horizontal",
+  "unit": "pixel",
+  "delta": -0.75,
+  "precise": true,
+  "directionInvertedFromDevice": true,
+  "phase": "changed",
+  "momentumPhase": "changed",
+  "support": {
+    "status": "unsupported",
+    "reason": "horizontal momentum scroll is outside the initial macOS support envelope"
+  }
+}
+```
+
+`axis` is `vertical` or `horizontal`; `unit` is `line` or `pixel`; `precise`
+retains the platform's precise-delta observation; and
+`directionInvertedFromDevice` retains the device-direction fact without silently
+reversing the already-signed stored delta. `phase` and `momentumPhase` are each
+`none`, `began`, `changed`, `ended`, `cancelled`, or `mayBegin`. Unit, precision,
+axis, direction, scroll phase, and momentum remain independent so transformed or
+unsupported input cannot be collapsed into an apparently equivalent vertical
+integer wheel event.
+
+Support metadata is `supported`, `unverified` with a reason, or `unsupported`
+with a reason. It is diagnostic only and never bypasses backend capability,
+topology, focus, destination, cancellation, or lifecycle checks. Until final live
+validation, macOS scroll variants are recorded as unverified or unsupported.
+Unknown spaces, units, axes, phases, statuses, or nested fields make an import
+invalid and an existing stored containing entry raw-preserved and inactive.
+
+Version-1 mouse coordinates and wheel deltas remain signed Windows integers in
+the unchanged `mouseMove`, `mouseDown`, `mouseUp`, and `wheel` payloads. They are
+never reinterpreted as Quartz points or schema-v2 scroll units.

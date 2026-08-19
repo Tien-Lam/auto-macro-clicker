@@ -1,11 +1,16 @@
 import { describe, expect, it } from "vitest";
+import mixedDisplayPointer from "../../src-tauri/tests/fixtures/schema-v2-macos-mixed-display-pointer.json";
 import {
+  createSchemaV2DisplayTopology,
   MACRO_SCHEMA_VERSION_V2,
+  schemaV2FiniteNumber,
   schemaV2JsonSafeU64,
   schemaV2U16,
   schemaV2U32,
   type SchemaV2MacroOrigin,
   type SchemaV2NativeKeyFor,
+  type SchemaV2PointerPosition,
+  type SchemaV2ScrollDelta,
   type SchemaV2TargetSpecFor,
 } from "../../src/types";
 
@@ -81,5 +86,103 @@ describe("schema v2 platform contracts", () => {
     expect(() => schemaV2JsonSafeU64(Number.MAX_SAFE_INTEGER + 1)).toThrow(
       String(Number.MAX_SAFE_INTEGER),
     );
+  });
+
+  it("keeps mixed-display Quartz coordinates explicit, finite, and Rust-compatible", async () => {
+    const displays = mixedDisplayPointer.topology.displays.map((display) => ({
+      displayId: schemaV2U32(display.displayId, "displayId"),
+      main: display.main,
+      bounds: {
+        x: schemaV2FiniteNumber(display.bounds.x),
+        y: schemaV2FiniteNumber(display.bounds.y),
+        width: schemaV2FiniteNumber(display.bounds.width),
+        height: schemaV2FiniteNumber(display.bounds.height),
+      },
+      pixelsWide: schemaV2U32(display.pixelsWide, "pixelsWide"),
+      pixelsHigh: schemaV2U32(display.pixelsHigh, "pixelsHigh"),
+      pointsToPixelsX: schemaV2FiniteNumber(display.pointsToPixelsX),
+      pointsToPixelsY: schemaV2FiniteNumber(display.pointsToPixelsY),
+    }));
+    const topology = await createSchemaV2DisplayTopology(
+      displays,
+      mixedDisplayPointer.topology.fingerprint,
+    );
+    const pointer = {
+      space: "macosQuartzGlobalPoints",
+      x: schemaV2FiniteNumber(mixedDisplayPointer.x, "x"),
+      y: schemaV2FiniteNumber(mixedDisplayPointer.y, "y"),
+      topology,
+    } satisfies SchemaV2PointerPosition;
+
+    expect(pointer.space).toBe("macosQuartzGlobalPoints");
+    expect(pointer.x).toBe(-640.5);
+    expect(pointer.topology.fingerprint).toBe(mixedDisplayPointer.topology.fingerprint);
+    expect(pointer.topology.displays.map((display) => display.displayId)).toEqual([10, 20]);
+    const reversed = await createSchemaV2DisplayTopology([...displays].reverse());
+    expect(reversed.fingerprint).toBe(pointer.topology.fingerprint);
+    expect(schemaV2FiniteNumber(-0)).toBe(0);
+    expect(() => schemaV2FiniteNumber(Number.POSITIVE_INFINITY)).toThrow("finite");
+    expect(() => schemaV2FiniteNumber(Number.NaN)).toThrow("finite");
+
+    await expect(
+      createSchemaV2DisplayTopology(
+        displays.filter((display) => display.main),
+        mixedDisplayPointer.topology.fingerprint,
+      ),
+    ).rejects.toThrow("fingerprint");
+    await expect(createSchemaV2DisplayTopology([])).rejects.toThrow("at least one");
+    await expect(
+      createSchemaV2DisplayTopology([{ ...displays[0], pixelsWide: schemaV2U32(0) }]),
+    ).rejects.toThrow("pixel dimensions");
+    await expect(
+      createSchemaV2DisplayTopology([
+        displays[0],
+        { ...displays[1], displayId: displays[0].displayId },
+      ]),
+    ).rejects.toThrow("duplicate");
+    await expect(
+      createSchemaV2DisplayTopology(displays.map((display) => ({ ...display, main: false }))),
+    ).rejects.toThrow("exactly one main");
+    await expect(
+      createSchemaV2DisplayTopology([
+        {
+          ...displays.find((display) => display.main)!,
+          bounds: {
+            ...displays.find((display) => display.main)!.bounds,
+            width: schemaV2FiniteNumber(0),
+          },
+        },
+      ]),
+    ).rejects.toThrow("positive width");
+  });
+
+  it("does not collapse horizontal, precision, or momentum scroll metadata", () => {
+    const scroll = {
+      axis: "horizontal",
+      unit: "pixel",
+      delta: schemaV2FiniteNumber(-0.75, "delta"),
+      precise: true,
+      directionInvertedFromDevice: true,
+      phase: "changed",
+      momentumPhase: "changed",
+      support: {
+        status: "unsupported",
+        reason: "outside the initial macOS support envelope",
+      },
+    } satisfies SchemaV2ScrollDelta;
+
+    expect(scroll).toEqual({
+      axis: "horizontal",
+      unit: "pixel",
+      delta: -0.75,
+      precise: true,
+      directionInvertedFromDevice: true,
+      phase: "changed",
+      momentumPhase: "changed",
+      support: {
+        status: "unsupported",
+        reason: "outside the initial macOS support envelope",
+      },
+    });
   });
 });
