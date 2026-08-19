@@ -16,6 +16,8 @@ import type {
   RecordingEvent,
   RecordingEdit,
   RecordingStatus,
+  SchemaV2RestoreResult,
+  SchemaV2UpgradeStatus,
   TargetWindow,
   TriggerHealthStatus,
   TriggerSpec,
@@ -114,6 +116,13 @@ if (new URLSearchParams(window.location.search).has("mockHotkeyLimit")) {
     });
   }
 }
+const mockSchemaV2UpgradeEnabled = new URLSearchParams(window.location.search).has(
+  "mockSchemaV2Upgrade",
+);
+const mockPreV2Macros = mockSchemaV2UpgradeEnabled ? structuredClone(mockMacros) : null;
+if (mockSchemaV2UpgradeEnabled) {
+  mockMacros.unshift(createEmptyMacro("Post-upgrade local macro"));
+}
 let mockRecording = false;
 let mockRecordingMacroId: string | null = null;
 let mockRecordingProfile: MacroProfile | null = null;
@@ -148,6 +157,9 @@ let mockTriggerHealth: TriggerHealthStatus = {
 };
 let mockDelayedTriggerScheduled = false;
 let mockPlayback: PlaybackStatus = { state: "idle", macroId: null };
+let mockStoreUsesV2 =
+  mockSchemaV2UpgradeEnabled ||
+  new URLSearchParams(window.location.search).has("mockSchemaV2NoBackup");
 let mockPlaybackRunId = 0;
 let mockPlaybackIdleTimer: number | null = null;
 const mockListeners = new Map<string, Set<EventCallback<unknown>>>();
@@ -231,6 +243,37 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       return supportedBody
         ? `[\n${supportedBody},\n${unsupported}\n]` as T
         : `[\n${unsupported}\n]` as T;
+    }
+    case "schema_v2_upgrade_status": {
+      const backupAvailable = mockSchemaV2UpgradeEnabled;
+      return {
+        backupAvailable,
+        storeUsesV2: mockStoreUsesV2,
+        backupPath: "C:\\Users\\Demo\\AppData\\Roaming\\auto-macro-clicker\\macros.pre-v2.json",
+        message: mockStoreUsesV2 && backupAvailable
+          ? "This store has crossed the one-way schema v2 boundary. Older app versions must not open it. Export current data before recovery; restoring replaces the active store with the protected pre-v2 copy."
+          : mockStoreUsesV2
+            ? "This store contains schema v2 data but its protected pre-v2 backup is unavailable. Do not open it with an older app version. Export the complete current store; automatic pre-v2 recovery is unavailable."
+          : backupAvailable
+            ? "The protected pre-v2 backup is retained. The active store does not currently contain schema v2 data; importing v2 again crosses the one-way upgrade boundary."
+            : "Schema v2 has not changed this store. A protected pre-v2 backup will be created before the first v2 write.",
+      } satisfies SchemaV2UpgradeStatus as T;
+    }
+    case "restore_pre_v2_backup": {
+      if (new URLSearchParams(window.location.search).has("mockRestoreFailure")) {
+        throw new Error("failed to restore the protected pre-v2 backup; the active store is unchanged");
+      }
+      if (!mockPreV2Macros) {
+        throw new Error("protected pre-v2 backup is unavailable; the active store is unchanged");
+      }
+      mockMacros = structuredClone(mockPreV2Macros);
+      mockStoreUsesV2 = false;
+      return {
+        restoredProfiles: mockPreV2Macros.length,
+        message:
+          "Restored the protected pre-v2 store. The backup was retained; schema v2 data from the replaced active store is not downgrade-safe and must be recovered from a prior export if needed.",
+        triggerWarning: null,
+      } satisfies SchemaV2RestoreResult as T;
     }
     case "save_macro": {
       if (mockRecording) {

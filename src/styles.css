@@ -22,6 +22,8 @@
   --danger: #c2415d;
   --danger-soft: #fff0f3;
   --danger-border: #fecdd7;
+  --warning-soft: #fff8e6;
+  --warning-border: #e8cf8b;
   --record: #0b7667;
   --record-strong: #075f52;
   --record-text: #ffffff;
@@ -51,6 +53,8 @@
   --danger: #ff7893;
   --danger-soft: #41252f;
   --danger-border: #713b4b;
+  --warning-soft: #332d20;
+  --warning-border: #695a32;
   --record: #27b69f;
   --record-strong: #35ccb3;
   --record-text: #11141c;
@@ -80,6 +84,8 @@
   --danger: #ff6b86;
   --danger-soft: #2a1118;
   --danger-border: #6b2637;
+  --warning-soft: #211c11;
+  --warning-border: #5c4c27;
   --record: #2ec9ad;
   --record-strong: #47dfc3;
   --record-text: #080808;
@@ -270,6 +276,39 @@ h2 {
 .sidebar-actions {
   flex-wrap: wrap;
   gap: 8px;
+}
+
+.storage-recovery {
+  display: grid;
+  gap: 9px;
+  border: 1px solid var(--warning-border);
+  border-radius: 7px;
+  background: var(--warning-soft);
+  padding: 10px;
+}
+
+.storage-recovery strong {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 12px;
+}
+
+.storage-recovery p {
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.storage-recovery-path {
+  overflow: hidden;
+  margin-top: 4px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.storage-recovery .secondary-button {
+  justify-content: center;
+  width: 100%;
 }
 
 .workspace {
@@ -960,6 +999,10 @@ textarea:focus-visible,
 }
 
 .operation-progress svg {
+  animation: spin 900ms linear infinite;
+}
+
+.spin {
   animation: spin 900ms linear infinite;
 }
 
