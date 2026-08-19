@@ -23,7 +23,48 @@ use windows_sys::Win32::{
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
-use crate::model::{new_step_id, InputStep, MouseButton, RecordingEvent, TargetSpec, TargetWindow};
+use crate::{
+    model::{new_step_id, InputStep, MouseButton, RecordingEvent, TargetSpec, TargetWindow},
+    platform::{
+        InputBackend, PermissionBackend, PlatformPayloadBackend, RecorderBackend, TargetBackend,
+    },
+    schema_v2::{validate_backend_platform_payload, MacroPlatform, SchemaV2PlatformPayload},
+};
+
+pub struct Backend;
+
+#[allow(dead_code)] // Capability IPC maps these native permissions into shared state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativePermission {
+    Recorder,
+    InputPosting,
+    TargetControl,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativePermissionStatus {
+    Available,
+}
+
+impl PermissionBackend for Backend {
+    type Permission = NativePermission;
+    type Status = NativePermissionStatus;
+
+    fn permission_status(&self, _permission: &NativePermission) -> Result<Self::Status, String> {
+        Ok(NativePermissionStatus::Available)
+    }
+
+    fn request_permission(&self, _permission: &NativePermission) -> Result<Self::Status, String> {
+        Ok(NativePermissionStatus::Available)
+    }
+}
+
+impl PlatformPayloadBackend for Backend {
+    fn validate_platform_payload(&self, payload: &SchemaV2PlatformPayload) -> Result<(), String> {
+        validate_backend_platform_payload(MacroPlatform::Windows, payload)
+            .map_err(|error| error.to_string())
+    }
+}
 
 const XBUTTON1_VALUE: u32 = 0x0001;
 const XBUTTON2_VALUE: u32 = 0x0002;
@@ -77,6 +118,7 @@ struct RecordingCapture {
 struct HookThread {
     thread_id: u32,
     join: Option<thread::JoinHandle<()>>,
+    done_rx: mpsc::Receiver<()>,
 }
 
 enum HookThreadStart {
@@ -134,19 +176,33 @@ impl Recorder {
         let startup_cancel = Arc::new(AtomicBool::new(false));
         let hook_startup_cancel = startup_cancel.clone();
         let (tx, rx) = mpsc::channel();
-        let join = thread::spawn(move || run_hook_thread(tx, hook_startup_cancel));
+        let (done_tx, done_rx) = mpsc::channel();
+        let join = thread::spawn(move || {
+            run_hook_thread(tx, hook_startup_cancel);
+            let _ = done_tx.send(());
+        });
         let thread_id = match wait_for_hook_thread_start(&rx, &startup_cancel) {
             Ok(thread_id) => thread_id,
             Err(error) => {
                 *recording_context().lock() = None;
-                let _ = join.join();
-                return Err(error);
+                return match done_rx.recv_timeout(Duration::from_secs(2)) {
+                    Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => match join.join() {
+                        Ok(()) => Err(error),
+                        Err(_) => Err(format!(
+                            "{error}; Windows recording hook thread panicked during failed startup"
+                        )),
+                    },
+                    Err(mpsc::RecvTimeoutError::Timeout) => Err(format!(
+                        "{error}; timed out while cleaning up failed Windows recording hook startup"
+                    )),
+                };
             }
         };
 
         *active = Some(HookThread {
             thread_id,
             join: Some(join),
+            done_rx,
         });
         Ok(session_id)
     }
@@ -170,17 +226,17 @@ impl Recorder {
 
     fn stop_hook(&self) -> Result<RecordingCapture, String> {
         let mut active = self.handle.lock();
-        let Some(mut hook_thread) = active.take() else {
+        let Some(hook_thread) = active.as_mut() else {
             return Err("recording is not active".into());
         };
-
-        unsafe {
-            PostThreadMessageW(hook_thread.thread_id, WM_QUIT, 0, 0);
+        let stop_result = stop_hook_thread(hook_thread);
+        if hook_thread.join.is_some() {
+            if let Err(error) = &stop_result {
+                return Err(error.clone());
+            }
         }
-
-        if let Some(join) = hook_thread.join.take() {
-            let _ = join.join();
-        }
+        active.take();
+        stop_result?;
 
         let capture = recording_context()
             .lock()
@@ -195,25 +251,27 @@ impl Recorder {
         Ok(capture)
     }
 
-    pub fn discard(&self) -> Result<(), String> {
-        self.discard_active().map(|_| ())
-    }
-
     pub fn discard_active(&self) -> Result<bool, String> {
         let mut active = self.handle.lock();
         let had_pending_steps = self.pending_steps.take().is_some();
         let was_active = active.is_some() || had_pending_steps;
-        if let Some(mut hook_thread) = active.take() {
-            unsafe {
-                PostThreadMessageW(hook_thread.thread_id, WM_QUIT, 0, 0);
+        if let Some(hook_thread) = active.as_mut() {
+            let stop_result = stop_hook_thread(hook_thread);
+            if hook_thread.join.is_some() {
+                if let Err(error) = &stop_result {
+                    return Err(error.clone());
+                }
             }
-            if let Some(join) = hook_thread.join.take() {
-                let _ = join.join();
-            }
+            active.take();
+            stop_result?;
         }
 
         *recording_context().lock() = None;
         Ok(was_active)
+    }
+
+    pub fn shutdown(&self) -> Result<(), String> {
+        self.discard_active().map(|_| ())
     }
 
     pub fn is_active(&self) -> bool {
@@ -248,6 +306,84 @@ impl Recorder {
             ));
         }
         Ok(context.steps.clone())
+    }
+}
+
+fn stop_hook_thread(hook_thread: &mut HookThread) -> Result<(), String> {
+    stop_hook_thread_with(hook_thread, Duration::from_secs(2), |thread_id| {
+        let posted = unsafe { PostThreadMessageW(thread_id, WM_QUIT, 0, 0) };
+        if posted == 0 {
+            Err(last_os_error("PostThreadMessageW recording shutdown"))
+        } else {
+            Ok(())
+        }
+    })
+}
+
+fn stop_hook_thread_with(
+    hook_thread: &mut HookThread,
+    timeout: Duration,
+    mut request_stop: impl FnMut(u32) -> Result<(), String>,
+) -> Result<(), String> {
+    let Some(join) = hook_thread.join.as_ref() else {
+        return Ok(());
+    };
+    if !join.is_finished() {
+        if let Err(error) = request_stop(hook_thread.thread_id) {
+            if !join.is_finished() {
+                return Err(error);
+            }
+        }
+    }
+
+    match hook_thread.done_rx.recv_timeout(timeout) {
+        Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => {}
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            return Err("timed out while stopping Windows recording hooks".into());
+        }
+    }
+
+    hook_thread
+        .join
+        .take()
+        .expect("recording hook completion was observed")
+        .join()
+        .map_err(|_| "Windows recording hook thread panicked during shutdown".to_string())
+}
+
+impl RecorderBackend for Recorder {
+    type Step = InputStep;
+
+    fn start(&self, app: AppHandle, macro_id: String) -> Result<String, String> {
+        Recorder::start(self, app, macro_id)
+    }
+
+    fn capture_for_finalization(&self, expected_macro_id: &str) -> Result<Vec<InputStep>, String> {
+        Recorder::capture_for_finalization(self, expected_macro_id)
+    }
+
+    fn complete_finalization(&self) {
+        Recorder::complete_finalization(self);
+    }
+
+    fn discard_active(&self) -> Result<bool, String> {
+        Recorder::discard_active(self)
+    }
+
+    fn shutdown(&self) -> Result<(), String> {
+        Recorder::shutdown(self)
+    }
+
+    fn is_active(&self) -> bool {
+        Recorder::is_active(self)
+    }
+
+    fn active_session_id(&self) -> Option<String> {
+        Recorder::active_session_id(self)
+    }
+
+    fn preview_steps_for(&self, expected_macro_id: &str) -> Result<Vec<InputStep>, String> {
+        Recorder::preview_steps_for(self, expected_macro_id)
     }
 }
 
@@ -729,6 +865,42 @@ pub fn list_targets() -> Result<Vec<TargetWindow>, String> {
     }
     targets.sort_by_key(|target| target.title.to_lowercase());
     Ok(targets)
+}
+
+impl TargetBackend for Backend {
+    type Target = TargetSpec;
+    type ListedTarget = TargetWindow;
+    type Step = InputStep;
+
+    fn list_targets(&self) -> Result<Vec<TargetWindow>, String> {
+        list_targets()
+    }
+
+    fn focus_and_verify(&self, target: &TargetSpec) -> Result<(), String> {
+        focus_target(target)
+    }
+
+    fn verify_before_step(&self, target: &TargetSpec, step: &InputStep) -> Result<(), String> {
+        before_play_step(target, step)
+    }
+}
+
+impl InputBackend for Backend {
+    type Target = TargetSpec;
+    type Step = InputStep;
+
+    fn dispatch(
+        &self,
+        target: &TargetSpec,
+        step: &InputStep,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> Result<bool, String> {
+        play_step(target, step, is_cancelled)
+    }
+
+    fn release_held(&self, step: &InputStep) -> Result<(), String> {
+        release_step(step)
+    }
 }
 
 unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -1455,9 +1627,78 @@ fn windows_failure_detail(api: &str, fallback: &str, error: &std::io::Error) -> 
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+
     use windows_sys::Win32::Foundation::POINT;
 
     use super::*;
+
+    fn waiting_hook_thread(panic_after_stop: bool) -> (HookThread, mpsc::Sender<()>) {
+        let (stop_tx, stop_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let join = thread::spawn(move || {
+            let _ = stop_rx.recv();
+            let _ = done_tx.send(());
+            assert!(!panic_after_stop, "injected hook worker panic");
+        });
+        (
+            HookThread {
+                thread_id: 7,
+                join: Some(join),
+                done_rx,
+            },
+            stop_tx,
+        )
+    }
+
+    #[test]
+    fn recording_hook_shutdown_failure_is_bounded_and_retryable() {
+        let (mut hook, stop_tx) = waiting_hook_thread(false);
+
+        assert_eq!(
+            stop_hook_thread_with(&mut hook, Duration::from_millis(1), |_| {
+                Err("injected quit failure".into())
+            }),
+            Err("injected quit failure".into())
+        );
+        assert!(hook.join.is_some());
+
+        stop_hook_thread_with(&mut hook, Duration::from_secs(1), |_| {
+            stop_tx.send(()).map_err(|error| error.to_string())
+        })
+        .unwrap();
+        assert!(hook.join.is_none());
+    }
+
+    #[test]
+    fn recording_hook_shutdown_timeout_retains_worker_for_retry() {
+        let (mut hook, stop_tx) = waiting_hook_thread(false);
+
+        assert!(
+            stop_hook_thread_with(&mut hook, Duration::from_millis(1), |_| Ok(()))
+                .unwrap_err()
+                .contains("timed out")
+        );
+        assert!(hook.join.is_some());
+
+        stop_hook_thread_with(&mut hook, Duration::from_secs(1), |_| {
+            stop_tx.send(()).map_err(|error| error.to_string())
+        })
+        .unwrap();
+        assert!(hook.join.is_none());
+    }
+
+    #[test]
+    fn recording_hook_worker_panic_is_reported() {
+        let (mut hook, stop_tx) = waiting_hook_thread(true);
+
+        let error = stop_hook_thread_with(&mut hook, Duration::from_secs(1), |_| {
+            stop_tx.send(()).map_err(|error| error.to_string())
+        })
+        .unwrap_err();
+        assert!(error.contains("panicked"));
+        assert!(hook.join.is_none());
+    }
 
     #[test]
     fn keyboard_hook_conversion_records_key_events() {

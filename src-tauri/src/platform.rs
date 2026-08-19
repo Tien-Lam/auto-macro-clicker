@@ -1,94 +1,579 @@
+use tauri::AppHandle;
+
+use crate::model::{InputStep, TargetSpec, TargetWindow};
+use crate::schema_v2::SchemaV2PlatformPayload;
+
+/// Permission mechanics deliberately keep their backend-native request and
+/// status payloads. Capability policy maps them into the shared IPC model.
+#[allow(dead_code)] // Consumed when the capability IPC maps native permission state.
+pub(crate) trait PermissionBackend {
+    type Permission;
+    type Status;
+
+    fn permission_status(&self, permission: &Self::Permission) -> Result<Self::Status, String>;
+    fn request_permission(&self, permission: &Self::Permission) -> Result<Self::Status, String>;
+}
+
+/// Recorder mechanics only. Session ownership, record/play exclusion, stale
+/// command rejection, persistence, and finalization policy stay in `lib.rs`.
+pub(crate) trait RecorderBackend {
+    type Step;
+
+    fn start(&self, app: AppHandle, macro_id: String) -> Result<String, String>;
+    fn capture_for_finalization(&self, expected_macro_id: &str) -> Result<Vec<Self::Step>, String>;
+    fn complete_finalization(&self);
+    fn discard_active(&self) -> Result<bool, String>;
+    fn shutdown(&self) -> Result<(), String>;
+    fn is_active(&self) -> bool;
+    fn active_session_id(&self) -> Option<String>;
+    fn preview_steps_for(&self, expected_macro_id: &str) -> Result<Vec<Self::Step>, String>;
+}
+
+/// Target mechanics retain the concrete target type at the boundary. Backends
+/// must reject target payloads that they do not own.
+pub(crate) trait TargetBackend {
+    type Target;
+    type ListedTarget;
+    type Step;
+
+    fn list_targets(&self) -> Result<Vec<Self::ListedTarget>, String>;
+    fn focus_and_verify(&self, target: &Self::Target) -> Result<(), String>;
+    fn verify_before_step(&self, target: &Self::Target, step: &Self::Step) -> Result<(), String>;
+}
+
+/// Dispatch and unconditional release are separate so shared cancellation and
+/// held-input policy can always attempt cleanup after a backend failure.
+pub(crate) trait InputBackend {
+    type Target;
+    type Step;
+
+    fn dispatch(
+        &self,
+        target: &Self::Target,
+        step: &Self::Step,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> Result<bool, String>;
+    fn release_held(&self, step: &Self::Step) -> Result<(), String>;
+}
+
+/// Schema-v2 native payload validation happens before any backend-specific
+/// interpretation. Unsupported hosts reject both known platform variants.
+pub(crate) trait PlatformPayloadBackend {
+    fn validate_platform_payload(&self, payload: &SchemaV2PlatformPayload) -> Result<(), String>;
+}
+
+/// Hotkey mechanics are implemented by the cfg-selected runtime in
+/// `triggers.rs`; revision, activation, and stale-event policy remain shared.
+pub(crate) trait HotkeyBackend {
+    type Binding;
+    type RefreshOutcome;
+    type Health;
+
+    fn refresh(&self, bindings: Vec<Self::Binding>) -> Result<Self::RefreshOutcome, String>;
+    fn health(&self) -> Self::Health;
+    fn shutdown(&self) -> Result<(), String>;
+}
+
 #[cfg(windows)]
 #[path = "windows_impl.rs"]
-mod windows_impl;
+mod selected;
+
+#[cfg(target_os = "macos")]
+#[path = "macos_stub.rs"]
+mod selected;
+
+#[cfg(not(any(windows, target_os = "macos")))]
+#[path = "unsupported_impl.rs"]
+mod selected;
+
+#[cfg(all(test, not(target_os = "macos")))]
+#[allow(dead_code)]
+#[path = "macos_stub.rs"]
+mod macos_contract_for_test;
+
+#[cfg(all(test, target_os = "macos"))]
+use selected as macos_contract_for_test;
+
+#[cfg(all(test, any(windows, target_os = "macos")))]
+#[allow(dead_code)]
+#[path = "unsupported_impl.rs"]
+mod unsupported_contract_for_test;
+
+#[cfg(all(test, not(any(windows, target_os = "macos"))))]
+use selected as unsupported_contract_for_test;
+
+pub use selected::Recorder;
+pub(crate) use selected::{NativePermission, NativePermissionStatus};
+
+fn backend() -> selected::Backend {
+    selected::Backend
+}
 
 #[cfg(windows)]
-pub use windows_impl::*;
-
-#[cfg(not(windows))]
-mod fallback {
-    use std::sync::Arc;
-
-    use parking_lot::Mutex;
-    use tauri::AppHandle;
-
-    use crate::model::{InputStep, TargetSpec, TargetWindow};
-
-    #[derive(Clone, Default)]
-    pub struct Recorder {
-        active: Arc<Mutex<bool>>,
-    }
-
-    impl Recorder {
-        pub fn new() -> Self {
-            Self::default()
-        }
-
-        pub fn start(&self, _app: AppHandle, _macro_id: String) -> Result<String, String> {
-            Err("recording is only implemented on Windows in v1".into())
-        }
-
-        pub fn capture_for_finalization(
-            &self,
-            _expected_macro_id: &str,
-        ) -> Result<Vec<InputStep>, String> {
-            *self.active.lock() = false;
-            Err("recording is only implemented on Windows in v1".into())
-        }
-
-        pub fn complete_finalization(&self) {}
-
-        pub fn discard(&self) -> Result<(), String> {
-            self.discard_active().map(|_| ())
-        }
-
-        pub fn discard_active(&self) -> Result<bool, String> {
-            let mut active = self.active.lock();
-            let was_active = *active;
-            *active = false;
-            Ok(was_active)
-        }
-
-        pub fn is_active(&self) -> bool {
-            *self.active.lock()
-        }
-
-        pub fn active_session_id(&self) -> Option<String> {
-            None
-        }
-
-        pub fn preview_steps_for(
-            &self,
-            _expected_macro_id: &str,
-        ) -> Result<Vec<InputStep>, String> {
-            Ok(Vec::new())
-        }
-    }
-
-    pub fn list_targets() -> Result<Vec<TargetWindow>, String> {
-        Ok(Vec::new())
-    }
-
-    pub fn focus_target(_target: &TargetSpec) -> Result<(), String> {
-        Ok(())
-    }
-
-    pub fn before_play_step(_target: &TargetSpec, _step: &InputStep) -> Result<(), String> {
-        Ok(())
-    }
-
-    pub fn play_step(
-        _target: &TargetSpec,
-        _step: &InputStep,
-        _is_cancelled: impl Fn() -> bool,
-    ) -> Result<bool, String> {
-        Err("input replay is only implemented on Windows in v1".into())
-    }
-
-    pub fn release_step(_step: &InputStep) -> Result<(), String> {
-        Err("input replay is only implemented on Windows in v1".into())
-    }
+fn legacy_backend() -> selected::Backend {
+    selected::Backend
 }
 
 #[cfg(not(windows))]
-pub use fallback::*;
+fn legacy_backend() -> selected::LegacyBackend {
+    selected::LegacyBackend
+}
+
+fn permission_status_with<B: PermissionBackend>(
+    backend: &B,
+    permission: &B::Permission,
+) -> Result<B::Status, String> {
+    backend.permission_status(permission)
+}
+
+fn request_permission_with<B: PermissionBackend>(
+    backend: &B,
+    permission: &B::Permission,
+) -> Result<B::Status, String> {
+    backend.request_permission(permission)
+}
+
+fn list_targets_with<B: TargetBackend>(backend: &B) -> Result<Vec<B::ListedTarget>, String> {
+    backend.list_targets()
+}
+
+fn focus_target_with<B: TargetBackend>(backend: &B, target: &B::Target) -> Result<(), String> {
+    backend.focus_and_verify(target)
+}
+
+fn before_play_step_with<B: TargetBackend>(
+    backend: &B,
+    target: &B::Target,
+    step: &B::Step,
+) -> Result<(), String> {
+    backend.verify_before_step(target, step)
+}
+
+fn play_step_with<B: InputBackend>(
+    backend: &B,
+    target: &B::Target,
+    step: &B::Step,
+    is_cancelled: &dyn Fn() -> bool,
+) -> Result<bool, String> {
+    backend.dispatch(target, step, is_cancelled)
+}
+
+fn release_step_with<B: InputBackend>(backend: &B, step: &B::Step) -> Result<(), String> {
+    backend.release_held(step)
+}
+
+fn validate_platform_payload_with<B: PlatformPayloadBackend>(
+    backend: &B,
+    payload: &SchemaV2PlatformPayload,
+) -> Result<(), String> {
+    backend.validate_platform_payload(payload)
+}
+
+pub(crate) fn shutdown_recorder<R: RecorderBackend>(recorder: &R) -> Result<(), String> {
+    recorder.shutdown()
+}
+
+pub(crate) fn start_recorder<R: RecorderBackend>(
+    recorder: &R,
+    app: AppHandle,
+    macro_id: String,
+) -> Result<String, String> {
+    recorder.start(app, macro_id)
+}
+
+pub(crate) fn capture_recording<R: RecorderBackend>(
+    recorder: &R,
+    expected_macro_id: &str,
+) -> Result<Vec<R::Step>, String> {
+    recorder.capture_for_finalization(expected_macro_id)
+}
+
+pub(crate) fn complete_recording<R: RecorderBackend>(recorder: &R) {
+    recorder.complete_finalization();
+}
+
+pub(crate) fn discard_recording<R: RecorderBackend>(recorder: &R) -> Result<bool, String> {
+    recorder.discard_active()
+}
+
+pub(crate) fn recorder_is_active<R: RecorderBackend>(recorder: &R) -> bool {
+    recorder.is_active()
+}
+
+pub(crate) fn recorder_session_id<R: RecorderBackend>(recorder: &R) -> Option<String> {
+    recorder.active_session_id()
+}
+
+pub(crate) fn preview_recording<R: RecorderBackend>(
+    recorder: &R,
+    expected_macro_id: &str,
+) -> Result<Vec<R::Step>, String> {
+    recorder.preview_steps_for(expected_macro_id)
+}
+
+pub(crate) fn refresh_hotkeys<H: HotkeyBackend>(
+    hotkeys: &H,
+    bindings: Vec<H::Binding>,
+) -> Result<H::RefreshOutcome, String> {
+    hotkeys.refresh(bindings)
+}
+
+pub(crate) fn hotkey_health<H: HotkeyBackend>(hotkeys: &H) -> H::Health {
+    hotkeys.health()
+}
+
+pub(crate) fn shutdown_hotkeys<H: HotkeyBackend>(hotkeys: &H) -> Result<(), String> {
+    hotkeys.shutdown()
+}
+
+#[allow(dead_code)] // Consumed when the capability IPC maps native permission state.
+pub(crate) fn permission_status(
+    permission: &NativePermission,
+) -> Result<NativePermissionStatus, String> {
+    permission_status_with(&backend(), permission)
+}
+
+#[allow(dead_code)] // Consumed when the capability IPC maps native permission state.
+pub(crate) fn request_permission(
+    permission: &NativePermission,
+) -> Result<NativePermissionStatus, String> {
+    request_permission_with(&backend(), permission)
+}
+
+pub fn list_targets() -> Result<Vec<TargetWindow>, String> {
+    list_targets_with(&legacy_backend())
+}
+
+pub fn focus_target(target: &TargetSpec) -> Result<(), String> {
+    focus_target_with(&legacy_backend(), target)
+}
+
+pub fn before_play_step(target: &TargetSpec, step: &InputStep) -> Result<(), String> {
+    before_play_step_with(&legacy_backend(), target, step)
+}
+
+pub fn play_step(
+    target: &TargetSpec,
+    step: &InputStep,
+    is_cancelled: impl Fn() -> bool,
+) -> Result<bool, String> {
+    play_step_with(&legacy_backend(), target, step, &is_cancelled)
+}
+
+pub fn release_step(step: &InputStep) -> Result<(), String> {
+    release_step_with(&legacy_backend(), step)
+}
+
+#[allow(dead_code)] // Used when current schema-v2 profiles become dispatchable.
+pub(crate) fn validate_platform_payload(payload: &SchemaV2PlatformPayload) -> Result<(), String> {
+    validate_platform_payload_with(&backend(), payload)
+}
+
+#[cfg(all(windows, feature = "native-test-harness"))]
+pub(crate) use selected::process_identity_for_native_test;
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
+
+    use super::*;
+
+    fn test_step() -> InputStep {
+        InputStep::Wait {
+            id: "step".into(),
+            enabled: true,
+            delay_ms: 0,
+            duration_ms: 1,
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct InjectedBackend {
+        delay: Option<Duration>,
+        permission_error: Option<String>,
+        identity_error: Option<String>,
+        dispatch_error: Option<String>,
+        cleanup_error: Option<String>,
+        calls: Arc<Mutex<Vec<&'static str>>>,
+    }
+
+    impl PermissionBackend for InjectedBackend {
+        type Permission = ();
+        type Status = ();
+
+        fn permission_status(&self, _permission: &()) -> Result<(), String> {
+            self.calls.lock().unwrap().push("permission");
+            self.permission_error.clone().map_or(Ok(()), Err)
+        }
+
+        fn request_permission(&self, permission: &()) -> Result<(), String> {
+            self.permission_status(permission)
+        }
+    }
+
+    impl TargetBackend for InjectedBackend {
+        type Target = ();
+        type ListedTarget = ();
+        type Step = InputStep;
+
+        fn list_targets(&self) -> Result<Vec<()>, String> {
+            Ok(Vec::new())
+        }
+
+        fn focus_and_verify(&self, _target: &()) -> Result<(), String> {
+            self.calls.lock().unwrap().push("identity");
+            self.identity_error.clone().map_or(Ok(()), Err)
+        }
+
+        fn verify_before_step(&self, target: &(), _step: &InputStep) -> Result<(), String> {
+            self.focus_and_verify(target)
+        }
+    }
+
+    impl InputBackend for InjectedBackend {
+        type Target = ();
+        type Step = InputStep;
+
+        fn dispatch(
+            &self,
+            _target: &(),
+            _step: &InputStep,
+            is_cancelled: &dyn Fn() -> bool,
+        ) -> Result<bool, String> {
+            self.calls.lock().unwrap().push("dispatch");
+            if let Some(delay) = self.delay {
+                std::thread::sleep(delay);
+            }
+            if is_cancelled() {
+                return Ok(false);
+            }
+            self.dispatch_error.clone().map_or(Ok(true), Err)
+        }
+
+        fn release_held(&self, _step: &InputStep) -> Result<(), String> {
+            self.calls.lock().unwrap().push("cleanup");
+            self.cleanup_error.clone().map_or(Ok(()), Err)
+        }
+    }
+
+    impl PlatformPayloadBackend for InjectedBackend {
+        fn validate_platform_payload(
+            &self,
+            _payload: &SchemaV2PlatformPayload,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[derive(Default)]
+    struct InjectedRecorder {
+        capture_error: Option<String>,
+        cleanup_error: Option<String>,
+    }
+
+    impl RecorderBackend for InjectedRecorder {
+        type Step = InputStep;
+
+        fn start(&self, _app: AppHandle, _macro_id: String) -> Result<String, String> {
+            Ok("session".into())
+        }
+
+        fn capture_for_finalization(&self, _macro_id: &str) -> Result<Vec<InputStep>, String> {
+            self.capture_error.clone().map_or(Ok(Vec::new()), Err)
+        }
+
+        fn complete_finalization(&self) {}
+
+        fn discard_active(&self) -> Result<bool, String> {
+            self.cleanup_error.clone().map_or(Ok(true), Err)
+        }
+
+        fn shutdown(&self) -> Result<(), String> {
+            self.cleanup_error.clone().map_or(Ok(()), Err)
+        }
+
+        fn is_active(&self) -> bool {
+            true
+        }
+
+        fn active_session_id(&self) -> Option<String> {
+            Some("session".into())
+        }
+
+        fn preview_steps_for(&self, macro_id: &str) -> Result<Vec<InputStep>, String> {
+            self.capture_for_finalization(macro_id)
+        }
+    }
+
+    #[derive(Default)]
+    struct InjectedHotkeys {
+        refresh_error: Option<String>,
+        shutdown_error: Option<String>,
+    }
+
+    impl HotkeyBackend for InjectedHotkeys {
+        type Binding = String;
+        type RefreshOutcome = ();
+        type Health = &'static str;
+
+        fn refresh(&self, _bindings: Vec<String>) -> Result<(), String> {
+            self.refresh_error.clone().map_or(Ok(()), Err)
+        }
+
+        fn health(&self) -> &'static str {
+            "healthy"
+        }
+
+        fn shutdown(&self) -> Result<(), String> {
+            self.shutdown_error.clone().map_or(Ok(()), Err)
+        }
+    }
+
+    #[test]
+    fn contracts_expose_injected_permission_identity_dispatch_and_cleanup_failures() {
+        let backend = InjectedBackend {
+            permission_error: Some("permission revoked".into()),
+            identity_error: Some("target identity changed".into()),
+            dispatch_error: Some("dispatch refused".into()),
+            cleanup_error: Some("release failed".into()),
+            ..Default::default()
+        };
+        let step = test_step();
+
+        assert_eq!(
+            permission_status_with(&backend, &()),
+            Err("permission revoked".into())
+        );
+        assert_eq!(
+            focus_target_with(&backend, &()),
+            Err("target identity changed".into())
+        );
+        assert_eq!(
+            play_step_with(&backend, &(), &step, &|| false),
+            Err("dispatch refused".into())
+        );
+        assert_eq!(
+            release_step_with(&backend, &step),
+            Err("release failed".into())
+        );
+    }
+
+    #[test]
+    fn dispatch_contract_observes_injected_timing_and_cancellation() {
+        let backend = InjectedBackend {
+            delay: Some(Duration::from_millis(1)),
+            ..Default::default()
+        };
+        let step = test_step();
+
+        assert!(!play_step_with(&backend, &(), &step, &|| true).unwrap());
+        assert_eq!(*backend.calls.lock().unwrap(), vec!["dispatch"]);
+    }
+
+    #[test]
+    fn recorder_and_hotkey_contracts_expose_capture_refresh_and_shutdown_failures() {
+        let recorder = InjectedRecorder {
+            capture_error: Some("capture failed".into()),
+            cleanup_error: Some("recorder cleanup failed".into()),
+        };
+        let hotkeys = InjectedHotkeys {
+            refresh_error: Some("hotkey refresh failed".into()),
+            shutdown_error: Some("hotkey cleanup failed".into()),
+        };
+
+        assert_eq!(
+            recorder.capture_for_finalization("macro").unwrap_err(),
+            "capture failed"
+        );
+        assert_eq!(
+            shutdown_recorder(&recorder),
+            Err("recorder cleanup failed".into())
+        );
+        assert_eq!(
+            refresh_hotkeys(&hotkeys, vec!["Ctrl+Alt+K".into()]),
+            Err("hotkey refresh failed".into())
+        );
+        assert_eq!(hotkey_health(&hotkeys), "healthy");
+        assert_eq!(
+            shutdown_hotkeys(&hotkeys),
+            Err("hotkey cleanup failed".into())
+        );
+    }
+
+    #[test]
+    fn macos_native_contract_keeps_schema_v2_target_and_step_semantics() {
+        let backend = macos_contract_for_test::Backend;
+        let target = crate::schema_v2::SchemaV2TargetSpec::Window {
+            target: crate::schema_v2::SchemaV2WindowTarget::Macos {
+                window_id: 1,
+                process_id: 2,
+                bundle_id: "com.example.Target".into(),
+                executable_path: "/Applications/Target.app/Contents/MacOS/Target".into(),
+                process_started_at: "2026-01-01T00:00:00Z".into(),
+                user_session_id: "501".into(),
+                title: "Target".into(),
+            },
+        };
+        let step = crate::schema_v2::SchemaV2InputStep::Wait {
+            id: "wait".into(),
+            enabled: true,
+            delay_ms: crate::schema_v2::JsonSafeU64::new(0).unwrap(),
+            duration_ms: crate::schema_v2::JsonSafeU64::new(1).unwrap(),
+        };
+
+        assert!(before_play_step_with(&backend, &target, &step)
+            .unwrap_err()
+            .contains("macOS"));
+        assert!(play_step_with(&backend, &target, &step, &|| false)
+            .unwrap_err()
+            .contains("macOS"));
+    }
+
+    #[test]
+    fn unsupported_contract_compiles_and_fails_closed_independently_of_host_cfg() {
+        let legacy = unsupported_contract_for_test::LegacyBackend;
+        let target = TargetSpec::Global;
+        let step = test_step();
+
+        assert!(list_targets_with(&legacy)
+            .unwrap_err()
+            .contains("unsupported"));
+        assert!(focus_target_with(&legacy, &target)
+            .unwrap_err()
+            .contains("unsupported"));
+        assert!(play_step_with(&legacy, &target, &step, &|| false)
+            .unwrap_err()
+            .contains("unsupported"));
+        assert!(release_step_with(&legacy, &step)
+            .unwrap_err()
+            .contains("unsupported"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_uses_explicit_fail_closed_backend_instead_of_fallback() {
+        let target = TargetSpec::Global;
+        let step = test_step();
+
+        assert!(focus_target(&target).unwrap_err().contains("macOS"));
+        assert!(before_play_step(&target, &step)
+            .unwrap_err()
+            .contains("macOS"));
+        assert!(play_step(&target, &step, || false)
+            .unwrap_err()
+            .contains("macOS"));
+        assert!(release_step(&step).unwrap_err().contains("macOS"));
+
+        let foreign_profile: crate::schema_v2::SchemaV2MacroProfile = serde_json::from_str(
+            include_str!("../tests/fixtures/schema-v2-windows-profile.json"),
+        )
+        .unwrap();
+        let foreign_payload = foreign_profile.platform_payload().unwrap();
+        assert!(validate_platform_payload(&foreign_payload)
+            .unwrap_err()
+            .contains("refuses windows macro payload"));
+    }
+}

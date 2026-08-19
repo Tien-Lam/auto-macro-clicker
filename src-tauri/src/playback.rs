@@ -218,6 +218,7 @@ impl PlaybackRuntime {
         })
     }
 
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn request_cancel(&self) {
         let cancel = self.inner.lock().cancel.clone();
         if let Some(cancel) = cancel {
@@ -766,7 +767,10 @@ impl ActiveClock {
     }
 
     fn tick(&mut self, paused: bool) -> Duration {
-        let now = Instant::now();
+        self.tick_at(Instant::now(), paused)
+    }
+
+    fn tick_at(&mut self, now: Instant, paused: bool) -> Duration {
         if !self.last_paused {
             self.active_elapsed += now.saturating_duration_since(self.last_tick);
         }
@@ -916,28 +920,26 @@ mod tests {
 
     #[test]
     fn paused_wall_time_does_not_exhaust_duration_limit() {
-        let cancel = AtomicBool::new(false);
-        let paused = Arc::new(AtomicBool::new(true));
-        let resume = paused.clone();
-        let worker = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(60));
-            resume.store(false, Ordering::SeqCst);
-        });
-        let mut clock = ActiveClock::new(true);
+        let started = Instant::now();
+        let mut clock = ActiveClock {
+            last_tick: started,
+            last_paused: true,
+            active_elapsed: Duration::ZERO,
+        };
 
-        assert!(wait_with_controls(
-            10,
-            &cancel,
-            &paused,
-            &mut clock,
-            Some(Duration::from_millis(30)),
-        ));
-        worker.join().expect("resume worker should finish");
-        assert!(!duration_expired(
-            &mut clock,
-            &paused,
-            Some(Duration::from_millis(30)),
-        ));
+        assert_eq!(
+            clock.tick_at(started + Duration::from_millis(60), true),
+            Duration::ZERO
+        );
+        assert_eq!(
+            clock.tick_at(started + Duration::from_millis(70), false),
+            Duration::ZERO
+        );
+        assert_eq!(
+            clock.tick_at(started + Duration::from_millis(80), false),
+            Duration::from_millis(10)
+        );
+        assert!(clock.active_elapsed < Duration::from_millis(30));
     }
 
     #[test]

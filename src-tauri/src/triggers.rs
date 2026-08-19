@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc, Arc,
@@ -8,6 +8,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(windows)]
+use std::collections::HashMap;
 #[cfg(windows)]
 use std::sync::atomic::AtomicU8;
 
@@ -20,6 +22,7 @@ use crate::model::{
     GamepadStatus, HotkeyRegistrationStatus, MacroProfile, TriggerFired, TriggerHealthStatus,
     TriggerSpec,
 };
+use crate::platform::{hotkey_health, refresh_hotkeys, shutdown_hotkeys, HotkeyBackend};
 use crate::playback::PlaybackRuntime;
 
 pub const DEFAULT_EMERGENCY_STOP_HOTKEY: &str = "Ctrl+Alt+Esc";
@@ -282,7 +285,7 @@ impl TriggerRuntime {
                 .fail(format!("macro trigger registration failed: {error}"));
             return Err(error);
         }
-        let hotkey_result = self.hotkeys.refresh(hotkeys);
+        let hotkey_result = refresh_hotkeys(&self.hotkeys, hotkeys);
         self.gamepads.refresh(macros);
         match hotkey_result {
             Ok(outcome) => {
@@ -323,11 +326,11 @@ impl TriggerRuntime {
     }
 
     pub fn emergency_stop_hotkey_status(&self) -> EmergencyStopHotkeyStatus {
-        self.hotkeys.emergency_stop_hotkey_status()
+        hotkey_health(&self.hotkeys).emergency
     }
 
     pub fn hotkey_registration_statuses(&self) -> Vec<HotkeyRegistrationStatus> {
-        self.hotkeys.registration_statuses()
+        hotkey_health(&self.hotkeys).registrations
     }
 
     pub fn health_status(&self) -> TriggerHealthStatus {
@@ -348,6 +351,10 @@ impl TriggerRuntime {
 
     pub fn ensure_emergency_stop_available(&self) -> Result<(), String> {
         ensure_emergency_stop_available(&self.emergency_stop_hotkey_status())
+    }
+
+    pub fn shutdown(&self) -> Result<(), String> {
+        shutdown_hotkeys(&self.hotkeys)
     }
 
     pub fn validate_profile(&self, macro_profile: &MacroProfile) -> Result<(), String> {
@@ -673,6 +680,13 @@ struct HotkeyRuntime {
     emergency_stop_status: Arc<RwLock<EmergencyStopHotkeyStatus>>,
     registration_statuses: Arc<RwLock<Vec<HotkeyRegistrationStatus>>>,
     emergency_generation: Arc<AtomicU64>,
+    join: Arc<Mutex<Option<thread::JoinHandle<()>>>>,
+}
+
+#[derive(Clone)]
+struct HotkeyBackendHealth {
+    emergency: EmergencyStopHotkeyStatus,
+    registrations: Vec<HotkeyRegistrationStatus>,
 }
 
 #[derive(Debug, Default)]
@@ -687,6 +701,9 @@ enum HotkeyCommand {
         reply_tx: mpsc::Sender<Result<HotkeyRefreshOutcome, String>>,
         state: Arc<AtomicU8>,
     },
+    Shutdown {
+        reply_tx: mpsc::Sender<()>,
+    },
 }
 
 #[cfg(windows)]
@@ -697,6 +714,7 @@ const REFRESH_PROCESSING: u8 = 1;
 const REFRESH_CANCELLED: u8 = 2;
 
 #[derive(Clone)]
+#[cfg_attr(not(windows), allow(dead_code))]
 struct EmergencyStopSignal {
     tx: mpsc::Sender<u64>,
     signal_epoch: Arc<AtomicU64>,
@@ -723,7 +741,7 @@ impl HotkeyRuntime {
         }));
         let registration_statuses = Arc::new(RwLock::new(Vec::new()));
         let emergency_generation = emergency_stop.generation.clone();
-        thread::spawn({
+        let join = thread::spawn({
             let status = emergency_stop_status.clone();
             let registration_statuses = registration_statuses.clone();
             move || {
@@ -753,6 +771,7 @@ impl HotkeyRuntime {
             emergency_stop_status,
             registration_statuses,
             emergency_generation,
+            join: Arc::new(Mutex::new(Some(join))),
         }
     }
 
@@ -792,11 +811,72 @@ impl HotkeyRuntime {
     fn registration_statuses(&self) -> Vec<HotkeyRegistrationStatus> {
         self.registration_statuses.read().clone()
     }
+
+    fn shutdown_with_timeout(&self, timeout: Duration) -> Result<(), String> {
+        let mut join = self.join.lock();
+        let Some(handle) = join.as_ref() else {
+            return Ok(());
+        };
+        if handle.is_finished() {
+            return join
+                .take()
+                .expect("hotkey worker handle checked above")
+                .join()
+                .map_err(|_| "hotkey worker panicked during shutdown".to_string());
+        }
+        let (reply_tx, reply_rx) = mpsc::channel();
+        if let Err(error) = self.tx.send(HotkeyCommand::Shutdown { reply_tx }) {
+            return Err(format!("failed to stop hotkey worker: {error}"));
+        }
+        if let Err(error) = reply_rx.recv_timeout(timeout) {
+            return Err(format!("timed out while stopping hotkey worker: {error}"));
+        }
+        join.take()
+            .expect("hotkey worker acknowledged shutdown")
+            .join()
+            .map_err(|_| "hotkey worker panicked during shutdown".to_string())
+    }
 }
 
-#[cfg(not(windows))]
+#[cfg(windows)]
+impl HotkeyBackend for HotkeyRuntime {
+    type Binding = HotkeyBinding;
+    type RefreshOutcome = HotkeyRefreshOutcome;
+    type Health = HotkeyBackendHealth;
+
+    fn refresh(&self, bindings: Vec<HotkeyBinding>) -> Result<HotkeyRefreshOutcome, String> {
+        HotkeyRuntime::refresh(self, bindings)
+    }
+
+    fn health(&self) -> HotkeyBackendHealth {
+        HotkeyBackendHealth {
+            emergency: self.emergency_stop_hotkey_status(),
+            registrations: self.registration_statuses(),
+        }
+    }
+
+    fn shutdown(&self) -> Result<(), String> {
+        self.shutdown_with_timeout(Duration::from_secs(2))
+    }
+}
+
+#[cfg(target_os = "macos")]
 #[derive(Clone)]
-struct HotkeyRuntime;
+struct MacosHotkeyRuntime {
+    registration_statuses: Arc<RwLock<Vec<HotkeyRegistrationStatus>>>,
+}
+
+#[cfg(target_os = "macos")]
+type HotkeyRuntime = MacosHotkeyRuntime;
+
+#[cfg(not(any(windows, target_os = "macos")))]
+#[derive(Clone)]
+struct UnsupportedHotkeyRuntime {
+    registration_statuses: Arc<RwLock<Vec<HotkeyRegistrationStatus>>>,
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+type HotkeyRuntime = UnsupportedHotkeyRuntime;
 
 #[cfg(not(windows))]
 impl HotkeyRuntime {
@@ -805,11 +885,33 @@ impl HotkeyRuntime {
         _emergency_stop: EmergencyStopSignal,
         _trigger_dispatch: TriggerDispatch,
     ) -> Self {
-        Self
+        Self {
+            registration_statuses: Arc::new(RwLock::new(Vec::new())),
+        }
     }
 
-    fn refresh(&self, _bindings: Vec<HotkeyBinding>) -> Result<HotkeyRefreshOutcome, String> {
-        Ok(HotkeyRefreshOutcome::default())
+    fn refresh(&self, bindings: Vec<HotkeyBinding>) -> Result<HotkeyRefreshOutcome, String> {
+        #[cfg(target_os = "macos")]
+        let unavailable = "global hotkeys are unavailable until the macOS backend is implemented";
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let unavailable = "global hotkeys are unsupported on this operating system";
+        let statuses = bindings
+            .into_iter()
+            .map(|binding| HotkeyRegistrationStatus {
+                macro_id: binding.macro_id,
+                combo: binding.combo,
+                registered: false,
+                error: Some(unavailable.into()),
+            })
+            .collect::<Vec<_>>();
+        let registration_errors = statuses
+            .iter()
+            .map(|status| format!("{} ({unavailable})", status.combo))
+            .collect();
+        *self.registration_statuses.write() = statuses;
+        Ok(HotkeyRefreshOutcome {
+            registration_errors,
+        })
     }
 
     fn emergency_stop_hotkey_status(&self) -> EmergencyStopHotkeyStatus {
@@ -822,7 +924,29 @@ impl HotkeyRuntime {
     }
 
     fn registration_statuses(&self) -> Vec<HotkeyRegistrationStatus> {
-        Vec::new()
+        self.registration_statuses.read().clone()
+    }
+}
+
+#[cfg(not(windows))]
+impl HotkeyBackend for HotkeyRuntime {
+    type Binding = HotkeyBinding;
+    type RefreshOutcome = HotkeyRefreshOutcome;
+    type Health = HotkeyBackendHealth;
+
+    fn refresh(&self, bindings: Vec<HotkeyBinding>) -> Result<HotkeyRefreshOutcome, String> {
+        HotkeyRuntime::refresh(self, bindings)
+    }
+
+    fn health(&self) -> HotkeyBackendHealth {
+        HotkeyBackendHealth {
+            emergency: self.emergency_stop_hotkey_status(),
+            registrations: self.registration_statuses(),
+        }
+    }
+
+    fn shutdown(&self) -> Result<(), String> {
+        Ok(())
     }
 }
 
@@ -946,6 +1070,21 @@ fn hotkey_thread(
                     let _ = reply_tx.send(Ok(HotkeyRefreshOutcome {
                         registration_errors: errors,
                     }));
+                }
+                HotkeyCommand::Shutdown { reply_tx } => {
+                    for id in registered.keys().copied().collect::<Vec<_>>() {
+                        unsafe {
+                            UnregisterHotKey(null_mut(), id);
+                        }
+                    }
+                    if emergency_stop_registered {
+                        unsafe {
+                            UnregisterHotKey(null_mut(), EMERGENCY_STOP_ID);
+                        }
+                    }
+                    registered.clear();
+                    let _ = reply_tx.send(());
+                    break;
                 }
             }
         }
@@ -1143,8 +1282,7 @@ fn validate_hotkey_combo(combo: &str) -> Result<(), String> {
         .eq_ignore_ascii_case(DEFAULT_EMERGENCY_STOP_HOTKEY)
     {
         Err(format!(
-            "{} is reserved for emergency stop",
-            DEFAULT_EMERGENCY_STOP_HOTKEY
+            "{DEFAULT_EMERGENCY_STOP_HOTKEY} is reserved for emergency stop"
         ))
     } else {
         Ok(())
@@ -1226,6 +1364,52 @@ fn parse_vk(key: &str) -> Result<u32, String> {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn hotkey_shutdown_timeout_retains_worker_for_retry() {
+        let (tx, rx) = mpsc::channel();
+        let (finished_tx, finished_rx) = mpsc::channel();
+        let join = thread::spawn(move || {
+            let Ok(HotkeyCommand::Shutdown { reply_tx }) = rx.recv() else {
+                return;
+            };
+            thread::sleep(Duration::from_millis(10));
+            let _ = reply_tx.send(());
+            let _ = finished_tx.send(());
+        });
+        let runtime = HotkeyRuntime {
+            tx,
+            emergency_stop_status: Arc::new(RwLock::new(EmergencyStopHotkeyStatus {
+                hotkey: DEFAULT_EMERGENCY_STOP_HOTKEY.into(),
+                generation: 0,
+                registered: false,
+                error: Some("test".into()),
+            })),
+            registration_statuses: Arc::new(RwLock::new(Vec::new())),
+            emergency_generation: Arc::new(AtomicU64::new(0)),
+            join: Arc::new(Mutex::new(Some(join))),
+        };
+
+        assert!(runtime
+            .shutdown_with_timeout(Duration::from_millis(1))
+            .unwrap_err()
+            .contains("timed out"));
+        assert!(runtime.join.lock().is_some());
+        finished_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        while !runtime
+            .join
+            .lock()
+            .as_ref()
+            .is_some_and(thread::JoinHandle::is_finished)
+        {
+            thread::yield_now();
+        }
+        runtime
+            .shutdown_with_timeout(Duration::from_secs(1))
+            .unwrap();
+        assert!(runtime.join.lock().is_none());
+    }
 
     #[test]
     fn parses_common_hotkey() {
