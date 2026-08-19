@@ -57,6 +57,8 @@ import type {
   RecordingEvent,
   RecordingEdit,
   RecordingStatus,
+  SchemaV2RestoreResult,
+  SchemaV2UpgradeStatus,
   TargetSpec,
   TargetWindow,
   TriggerFired,
@@ -195,6 +197,8 @@ export default function App() {
   });
   const [status, setStatus] = useState("Ready");
   const [statusKind, setStatusKind] = useState<StatusKind>("info");
+  const [schemaV2Upgrade, setSchemaV2Upgrade] = useState<SchemaV2UpgradeStatus | null>(null);
+  const [restorePending, setRestorePending] = useState(false);
   const statusKindRef = useRef<StatusKind>("info");
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const playbackEventVersion = useRef(0);
@@ -323,6 +327,7 @@ export default function App() {
       loadedRecording,
       loadedEmergencyHotkey,
       loadedTriggerHealth,
+      loadedSchemaV2Upgrade,
     ] = await Promise.all([
       invoke<MacroProfile[]>("list_macros"),
       invoke<TargetWindow[]>("list_targets"),
@@ -332,6 +337,7 @@ export default function App() {
       invoke<RecordingStatus>("recording_status"),
       invoke<EmergencyStopHotkeyStatus>("emergency_stop_hotkey"),
       invoke<TriggerHealthStatus>("trigger_health_status"),
+      invoke<SchemaV2UpgradeStatus>("schema_v2_upgrade_status"),
     ]);
     const recordingMacro = loadedRecording.active
       ? (loadedRecording.macroProfile ??
@@ -347,9 +353,14 @@ export default function App() {
       : loadedMacros;
     setMacros(hydratedMacros);
     setSelectedId(
-      (current) => recordingMacro?.id ?? current ?? hydratedMacros[0]?.id ?? null,
+      (current) =>
+        recordingMacro?.id ??
+        (current && hydratedMacros.some((macro) => macro.id === current)
+          ? current
+          : hydratedMacros[0]?.id ?? null),
     );
     setTargets(loadedTargets);
+    setSchemaV2Upgrade(loadedSchemaV2Upgrade);
     if (loadedGamepadStatus.revision >= gamepadRevision.current) {
       gamepadRevision.current = loadedGamepadStatus.revision;
       setGamepadStatus(loadedGamepadStatus);
@@ -921,6 +932,28 @@ export default function App() {
     setSelectedId(saved.id);
   };
 
+  const restorePreV2Backup = async () => {
+    if (
+      !window.confirm(
+        "Restore the protected pre-v2 backup? This replaces the current macro store. Export current data first if you may need schema v2 entries later.",
+      )
+    ) {
+      return;
+    }
+
+    setRestorePending(true);
+    try {
+      const result = await invoke<SchemaV2RestoreResult>("restore_pre_v2_backup");
+      await load();
+      if (result.triggerWarning) showError(result.message);
+      else showStatus(result.message);
+    } catch (error) {
+      showError(error);
+    } finally {
+      setRestorePending(false);
+    }
+  };
+
   const timelineSteps = recording ? recordedPreview : selected?.steps ?? [];
   const visibleStepEntries = timelineSteps
     .map((step, index) => ({ step, index }))
@@ -1030,6 +1063,32 @@ export default function App() {
             }}
           />
         </div>
+
+        {schemaV2Upgrade && (schemaV2Upgrade.storeUsesV2 || schemaV2Upgrade.backupAvailable) && (
+          <section className="storage-recovery" aria-labelledby="storage-recovery-heading">
+            <div>
+              <strong id="storage-recovery-heading">Schema v2 recovery</strong>
+              <p>{schemaV2Upgrade.message}</p>
+              {schemaV2Upgrade.backupAvailable && (
+                <p className="storage-recovery-path" title={schemaV2Upgrade.backupPath}>
+                  Backup: {schemaV2Upgrade.backupPath}
+                </p>
+              )}
+            </div>
+            {schemaV2Upgrade.backupAvailable && (
+              <button
+                className="secondary-button"
+                onClick={() => restorePreV2Backup().catch(showError)}
+                disabled={
+                  restorePending || recording || recordingPending || playback.state !== "idle"
+                }
+              >
+                <RefreshCw size={15} className={restorePending ? "spin" : undefined} />
+                {restorePending ? "Restoring…" : "Restore pre-v2 backup"}
+              </button>
+            )}
+          </section>
+        )}
       </aside>
 
       <main className="workspace">

@@ -1,5 +1,7 @@
 use std::{
     fs,
+    fs::OpenOptions,
+    io::Write,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -27,6 +29,23 @@ pub struct MacroStore {
     entries: Arc<RwLock<Vec<StoredMacroEntry>>>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaV2UpgradeStatus {
+    pub backup_available: bool,
+    pub store_uses_v2: bool,
+    pub backup_path: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaV2RestoreResult {
+    pub restored_profiles: usize,
+    pub message: String,
+    pub trigger_warning: Option<String>,
+}
+
 impl MacroStore {
     pub fn open(path: impl Into<PathBuf>) -> Result<Self> {
         Self::open_for_platform(path, current_host_platform())
@@ -46,12 +65,8 @@ impl MacroStore {
         let entries = if path.exists() {
             let raw = fs::read_to_string(&path)
                 .with_context(|| format!("failed to read {}", path.display()))?;
-            if raw.trim().is_empty() {
-                Vec::new()
-            } else {
-                parse_macro_file(&raw, host_platform)
-                    .with_context(|| format!("failed to parse {}", path.display()))?
-            }
+            parse_macro_file_contents(&raw, host_platform)
+                .with_context(|| format!("failed to parse {}", path.display()))?
         } else {
             Vec::new()
         };
@@ -141,6 +156,17 @@ impl MacroStore {
     /// leaves both memory and disk unchanged.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn import_schema_v2(&self, raw: &str) -> Result<SchemaV2ImportSummary> {
+        self.import_schema_v2_with_persist(raw, persist_entries)
+    }
+
+    fn import_schema_v2_with_persist<P>(
+        &self,
+        raw: &str,
+        persist: P,
+    ) -> Result<SchemaV2ImportSummary>
+    where
+        P: FnOnce(&Path, &[StoredMacroEntry]) -> Result<()>,
+    {
         let raw_entry: Box<RawValue> =
             serde_json::from_str(raw).context("import is not valid JSON")?;
         let summary = validate_schema_v2_import(raw_entry.get()).map_err(anyhow::Error::msg)?;
@@ -152,11 +178,133 @@ impl MacroStore {
         {
             bail!("a stored macro already uses id '{}'", summary.id);
         }
+        if entries.iter().any(stored_entry_is_schema_v2) && !self.pre_v2_backup_path().is_file() {
+            bail!(
+                "the active store already contains schema v2 data but no protected pre-v2 backup; export the current store because a recovery backup cannot be reconstructed after the upgrade boundary"
+            );
+        }
+        self.ensure_pre_v2_backup_locked(&entries).with_context(|| {
+            "schema v2 upgrade was not started because the protected pre-v2 backup could not be created; the active store is unchanged"
+        })?;
         let mut next_entries = entries.clone();
         next_entries.push(StoredMacroEntry::Unsupported(raw_entry));
-        self.persist_locked(&next_entries)?;
+        persist(&self.path, &next_entries).with_context(|| {
+            "schema v2 upgrade could not replace the active store; the protected pre-v2 backup is available for recovery"
+        })?;
         *entries = next_entries;
         Ok(summary)
+    }
+
+    pub fn schema_v2_upgrade_status(&self) -> SchemaV2UpgradeStatus {
+        let backup_path = self.pre_v2_backup_path();
+        let store_uses_v2 = self.entries.read().iter().any(stored_entry_is_schema_v2);
+        let backup_available = backup_path.is_file();
+        let message = if store_uses_v2 && backup_available {
+            "This store has crossed the one-way schema v2 boundary. Older app versions must not open it. Export current data before recovery; restoring replaces the active store with the protected pre-v2 copy."
+        } else if store_uses_v2 {
+            "This store contains schema v2 data but its protected pre-v2 backup is unavailable. Do not open it with an older app version. Export the complete current store; automatic pre-v2 recovery is unavailable."
+        } else if backup_available {
+            "The protected pre-v2 backup is retained. The active store does not currently contain schema v2 data; importing v2 again crosses the one-way upgrade boundary."
+        } else {
+            "Schema v2 has not changed this store. A protected pre-v2 backup will be created before the first v2 write."
+        };
+
+        SchemaV2UpgradeStatus {
+            backup_available,
+            store_uses_v2,
+            backup_path: backup_path.to_string_lossy().into_owned(),
+            message: message.into(),
+        }
+    }
+
+    pub fn restore_pre_v2_backup(&self) -> Result<SchemaV2RestoreResult> {
+        let mut entries = self.entries.write();
+        let backup_path = self.pre_v2_backup_path();
+        let raw = fs::read_to_string(&backup_path).with_context(|| {
+            format!(
+                "protected pre-v2 backup is unavailable at {}",
+                backup_path.display()
+            )
+        })?;
+        let restored_entries =
+            parse_macro_file_contents(&raw, self.host_platform).with_context(|| {
+                format!(
+                    "protected pre-v2 backup at {} is invalid; the active store is unchanged",
+                    backup_path.display()
+                )
+            })?;
+        if restored_entries.iter().any(stored_entry_is_schema_v2) {
+            bail!(
+                "protected backup at {} contains schema v2 data; the active store is unchanged",
+                backup_path.display()
+            );
+        }
+
+        atomic_write(&self.path, raw.as_bytes()).with_context(|| {
+            "failed to restore the protected pre-v2 backup; the active store is unchanged"
+        })?;
+        let restored_profiles = restored_entries
+            .iter()
+            .filter(|entry| matches!(entry, StoredMacroEntry::Supported(_)))
+            .count();
+        *entries = restored_entries;
+        Ok(SchemaV2RestoreResult {
+            restored_profiles,
+            message: "Restored the protected pre-v2 store. The backup was retained; schema v2 data from the replaced active store is not downgrade-safe and must be recovered from a prior export if needed."
+                .into(),
+            trigger_warning: None,
+        })
+    }
+
+    fn ensure_pre_v2_backup_locked(&self, entries: &[StoredMacroEntry]) -> Result<()> {
+        let backup_path = self.pre_v2_backup_path();
+        if backup_path.exists() {
+            if !backup_path.is_file() {
+                bail!(
+                    "backup destination {} exists but is not a file",
+                    backup_path.display()
+                );
+            }
+            let raw = fs::read_to_string(&backup_path).with_context(|| {
+                format!(
+                    "failed to read existing protected backup {}",
+                    backup_path.display()
+                )
+            })?;
+            let protected_entries = parse_macro_file_contents(&raw, self.host_platform)
+                .with_context(|| {
+                    format!(
+                        "existing protected backup {} is not a valid macro store",
+                        backup_path.display()
+                    )
+                })?;
+            if protected_entries.iter().any(stored_entry_is_schema_v2) {
+                bail!(
+                    "existing protected backup {} already contains schema v2 data",
+                    backup_path.display()
+                );
+            }
+            sync_parent_directory(&backup_path).with_context(|| {
+                format!(
+                    "failed to make existing protected backup {} durable",
+                    backup_path.display()
+                )
+            })?;
+            let _ = fs::remove_file(backup_path.with_extension("json.tmp"));
+            return Ok(());
+        }
+
+        let bytes = if self.path.exists() {
+            fs::read(self.path.as_ref())
+                .with_context(|| format!("failed to read active store {}", self.path.display()))?
+        } else {
+            serialize_entries(entries)?.into_bytes()
+        };
+        atomic_create_new(&backup_path, &bytes)
+    }
+
+    fn pre_v2_backup_path(&self) -> PathBuf {
+        self.path.with_extension("pre-v2.json")
     }
 
     fn persist_locked(&self, entries: &[StoredMacroEntry]) -> Result<()> {
@@ -170,6 +318,19 @@ fn stored_entry_id(entry: &StoredMacroEntry) -> Option<String> {
         StoredMacroEntry::Unsupported(raw) => serde_json::from_str::<StoredIdProbe>(raw.get())
             .ok()
             .and_then(|probe| probe.id),
+    }
+}
+
+fn stored_entry_is_schema_v2(entry: &StoredMacroEntry) -> bool {
+    match entry {
+        StoredMacroEntry::Supported(profile) => profile.schema_version == 2,
+        StoredMacroEntry::Unsupported(raw) => {
+            serde_json::from_str::<StoredSchemaProbe>(raw.get())
+                .ok()
+                .and_then(|probe| probe.schema_version)
+                .and_then(|version| serde_json::from_str::<u64>(version.get()).ok())
+                == Some(2)
+        }
     }
 }
 
@@ -218,6 +379,17 @@ fn parse_macro_file(
     Ok(entries)
 }
 
+fn parse_macro_file_contents(
+    raw: &str,
+    host_platform: Option<MacroPlatform>,
+) -> Result<Vec<StoredMacroEntry>> {
+    if raw.trim().is_empty() {
+        Ok(Vec::new())
+    } else {
+        parse_macro_file(raw, host_platform)
+    }
+}
+
 fn serialize_entries(entries: &[StoredMacroEntry]) -> Result<String> {
     serde_json::to_string_pretty(entries).context("failed to serialize macros")
 }
@@ -225,6 +397,105 @@ fn serialize_entries(entries: &[StoredMacroEntry]) -> Result<String> {
 fn persist_entries(path: &Path, entries: &[StoredMacroEntry]) -> Result<()> {
     let raw = serialize_entries(entries)?;
     atomic_write(path, raw.as_bytes())
+}
+
+fn atomic_create_new(path: &Path, bytes: &[u8]) -> Result<()> {
+    let tmp = path.with_extension("json.tmp");
+    let mut file = OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .open(&tmp)
+        .with_context(|| format!("failed to create backup staging file {}", tmp.display()))?;
+    file.write_all(bytes)
+        .with_context(|| format!("failed to write backup staging file {}", tmp.display()))?;
+    file.sync_all()
+        .with_context(|| format!("failed to sync backup staging file {}", tmp.display()))?;
+    drop(file);
+
+    match publish_backup(&tmp, path) {
+        Ok(()) => {
+            let _ = fs::remove_file(&tmp);
+            Ok(())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let _ = fs::remove_file(&tmp);
+            Err(error).with_context(|| {
+                format!(
+                    "protected pre-v2 backup {} appeared concurrently; retry so it can be validated",
+                    path.display()
+                )
+            })
+        }
+        Err(error) => {
+            let _ = fs::remove_file(&tmp);
+            Err(error).with_context(|| {
+                format!(
+                    "failed to publish protected pre-v2 backup {}",
+                    path.display()
+                )
+            })
+        }
+    }
+}
+
+#[cfg(unix)]
+fn publish_backup(tmp: &Path, path: &Path) -> std::io::Result<()> {
+    fs::hard_link(tmp, path)?;
+    sync_parent_directory(path).map_err(|error| {
+        std::io::Error::other(format!("failed to sync backup directory: {error:#}"))
+    })
+}
+
+#[cfg(windows)]
+fn publish_backup(tmp: &Path, path: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
+
+    let source = tmp
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect::<Vec<_>>();
+    let destination = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect::<Vec<_>>();
+    // No REPLACE_EXISTING flag: concurrent or stale destinations fail closed.
+    let moved = unsafe {
+        MoveFileExW(
+            source.as_ptr(),
+            destination.as_ptr(),
+            MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if moved == 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn publish_backup(tmp: &Path, path: &Path) -> std::io::Result<()> {
+    fs::hard_link(tmp, path)
+}
+
+#[cfg(unix)]
+fn sync_parent_directory(path: &Path) -> Result<()> {
+    let parent = path
+        .parent()
+        .context("protected backup path has no parent directory")?;
+    fs::File::open(parent)
+        .with_context(|| format!("failed to open backup directory {}", parent.display()))?
+        .sync_all()
+        .with_context(|| format!("failed to sync backup directory {}", parent.display()))
+}
+
+#[cfg(not(unix))]
+fn sync_parent_directory(_path: &Path) -> Result<()> {
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -286,9 +557,27 @@ fn validate_profile_for_host(
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    atomic_write_with_before_replace(path, bytes, |_| Ok(()))
+}
+
+fn atomic_write_with_before_replace<F>(path: &Path, bytes: &[u8], before_replace: F) -> Result<()>
+where
+    F: FnOnce(&Path) -> Result<()>,
+{
     let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, bytes).with_context(|| format!("failed to write {}", tmp.display()))?;
-    fs::rename(&tmp, path).with_context(|| {
+    let mut file = OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .open(&tmp)
+        .with_context(|| format!("failed to create {}", tmp.display()))?;
+    file.write_all(bytes)
+        .with_context(|| format!("failed to write {}", tmp.display()))?;
+    file.sync_all()
+        .with_context(|| format!("failed to sync {}", tmp.display()))?;
+    drop(file);
+    before_replace(&tmp)?;
+    replace_active_store(&tmp, path).with_context(|| {
         format!(
             "failed to replace {} with {}",
             path.display(),
@@ -296,6 +585,42 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
         )
     })?;
     Ok(())
+}
+
+#[cfg(not(windows))]
+fn replace_active_store(tmp: &Path, path: &Path) -> std::io::Result<()> {
+    fs::rename(tmp, path)
+}
+
+#[cfg(windows)]
+fn replace_active_store(tmp: &Path, path: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+    };
+
+    let source = tmp
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect::<Vec<_>>();
+    let destination = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect::<Vec<_>>();
+    let moved = unsafe {
+        MoveFileExW(
+            source.as_ptr(),
+            destination.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if moved == 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -507,6 +832,268 @@ mod tests {
         let reopened_export = reopened.export_json().unwrap();
         let reopened_entries: Vec<Box<RawValue>> = serde_json::from_str(&reopened_export).unwrap();
         assert_eq!(reopened_entries[1].get(), raw);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn first_v2_write_atomically_preserves_the_exact_pre_upgrade_store_once() {
+        let path = std::env::temp_dir().join(format!(
+            "auto_macro_clicker_v2_backup_{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let backup_path = path.with_extension("pre-v2.json");
+        let store = open_windows_store(&path);
+        store.save(MacroProfile::empty("Pre-upgrade")).unwrap();
+        let original = fs::read(&path).unwrap();
+
+        store
+            .import_schema_v2(&serde_json::to_string(&valid_windows_schema_v2_profile()).unwrap())
+            .unwrap();
+
+        assert_eq!(fs::read(&backup_path).unwrap(), original);
+        assert_ne!(fs::read(&path).unwrap(), original);
+        let status = store.schema_v2_upgrade_status();
+        assert!(status.backup_available);
+        assert!(status.store_uses_v2);
+
+        store
+            .save(MacroProfile::empty("Post-upgrade v1 sibling"))
+            .unwrap();
+        let protected = fs::read(&backup_path).unwrap();
+        let mut second_v2 = valid_windows_schema_v2_profile();
+        second_v2["id"] = serde_json::json!("second-v2");
+        store
+            .import_schema_v2(&serde_json::to_string(&second_v2).unwrap())
+            .unwrap();
+        assert_eq!(fs::read(&backup_path).unwrap(), protected);
+        assert_eq!(protected, original);
+
+        let _ = fs::remove_file(backup_path);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn failed_backup_blocks_the_first_v2_write_without_mutating_the_store() {
+        let path = std::env::temp_dir().join(format!(
+            "auto_macro_clicker_v2_backup_failure_{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let backup_path = path.with_extension("pre-v2.json");
+        let backup_tmp = backup_path.with_extension("json.tmp");
+        let store = open_windows_store(&path);
+        store.save(MacroProfile::empty("Still v1")).unwrap();
+        let before_export = store.export_json().unwrap();
+        let before_file = fs::read(&path).unwrap();
+        fs::create_dir(&backup_tmp).unwrap();
+
+        let error = store
+            .import_schema_v2(&serde_json::to_string(&valid_windows_schema_v2_profile()).unwrap())
+            .unwrap_err()
+            .to_string();
+
+        assert!(error.contains("upgrade was not started"));
+        assert_eq!(store.export_json().unwrap(), before_export);
+        assert_eq!(fs::read(&path).unwrap(), before_file);
+        assert!(!backup_path.exists());
+        let reopened = open_windows_store(&path);
+        assert_eq!(reopened.export_json().unwrap(), before_export);
+
+        let _ = fs::remove_dir(backup_tmp);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn existing_backup_must_be_a_valid_pre_v2_store_before_upgrade() {
+        let path = std::env::temp_dir().join(format!(
+            "auto_macro_clicker_invalid_v2_backup_{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let backup_path = path.with_extension("pre-v2.json");
+        let store = open_windows_store(&path);
+        store
+            .save(MacroProfile::empty("Protected active store"))
+            .unwrap();
+        let before_export = store.export_json().unwrap();
+        let before_file = fs::read(&path).unwrap();
+        let import = serde_json::to_string(&valid_windows_schema_v2_profile()).unwrap();
+
+        fs::write(&backup_path, "{").unwrap();
+        assert!(store.import_schema_v2(&import).is_err());
+        assert_eq!(store.export_json().unwrap(), before_export);
+        assert_eq!(fs::read(&path).unwrap(), before_file);
+
+        fs::write(&backup_path, format!("[{import}]")).unwrap();
+        assert!(store.import_schema_v2(&import).is_err());
+        assert!(store.restore_pre_v2_backup().is_err());
+        assert_eq!(store.export_json().unwrap(), before_export);
+        assert_eq!(fs::read(&path).unwrap(), before_file);
+
+        let _ = fs::remove_file(backup_path);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn exact_empty_store_backup_is_idempotent_and_restorable() {
+        let path = std::env::temp_dir().join(format!(
+            "auto_macro_clicker_empty_v2_backup_{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let backup_path = path.with_extension("pre-v2.json");
+        let empty_store = b"  \n";
+        fs::write(&path, empty_store).unwrap();
+        let store = open_windows_store(&path);
+        let import = serde_json::to_string(&valid_windows_schema_v2_profile()).unwrap();
+
+        store.import_schema_v2(&import).unwrap();
+        assert_eq!(fs::read(&backup_path).unwrap(), empty_store);
+
+        let mut second = valid_windows_schema_v2_profile();
+        second["id"] = serde_json::json!("empty-store-second-v2");
+        store
+            .import_schema_v2(&serde_json::to_string(&second).unwrap())
+            .unwrap();
+        assert_eq!(fs::read(&backup_path).unwrap(), empty_store);
+
+        let result = store.restore_pre_v2_backup().unwrap();
+        assert_eq!(result.restored_profiles, 0);
+        assert!(store.list().is_empty());
+        assert_eq!(fs::read(&path).unwrap(), empty_store);
+
+        let _ = fs::remove_file(backup_path);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn existing_v2_store_without_backup_cannot_invent_pre_upgrade_recovery() {
+        let path = std::env::temp_dir().join(format!(
+            "auto_macro_clicker_v2_without_backup_{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let backup_path = path.with_extension("pre-v2.json");
+        let first = serde_json::to_string(&valid_windows_schema_v2_profile()).unwrap();
+        fs::write(&path, format!("[{first}]")).unwrap();
+        let store = open_windows_store(&path);
+        let before_export = store.export_json().unwrap();
+        let before_file = fs::read(&path).unwrap();
+        let mut second = valid_windows_schema_v2_profile();
+        second["id"] = serde_json::json!("copied-store-second-v2");
+
+        let status = store.schema_v2_upgrade_status();
+        assert!(status.store_uses_v2);
+        assert!(!status.backup_available);
+        let error = store
+            .import_schema_v2(&serde_json::to_string(&second).unwrap())
+            .unwrap_err()
+            .to_string();
+
+        assert!(error.contains("cannot be reconstructed"));
+        assert!(!backup_path.exists());
+        assert_eq!(store.export_json().unwrap(), before_export);
+        assert_eq!(fs::read(&path).unwrap(), before_file);
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn failure_after_backup_keeps_the_active_store_and_known_good_copy() {
+        let path = std::env::temp_dir().join(format!(
+            "auto_macro_clicker_v2_after_backup_failure_{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let backup_path = path.with_extension("pre-v2.json");
+        let active_tmp = path.with_extension("json.tmp");
+        let store = open_windows_store(&path);
+        store
+            .save(MacroProfile::empty("Before replacement"))
+            .unwrap();
+        let before_export = store.export_json().unwrap();
+        let before_file = fs::read(&path).unwrap();
+        fs::create_dir(&active_tmp).unwrap();
+
+        let error = store
+            .import_schema_v2(&serde_json::to_string(&valid_windows_schema_v2_profile()).unwrap())
+            .unwrap_err()
+            .to_string();
+
+        assert!(error.contains("protected pre-v2 backup is available"));
+        assert_eq!(fs::read(&backup_path).unwrap(), before_file);
+        assert_eq!(fs::read(&path).unwrap(), before_file);
+        assert_eq!(store.export_json().unwrap(), before_export);
+
+        let _ = fs::remove_dir(active_tmp);
+        let _ = fs::remove_file(backup_path);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn interruption_during_store_replacement_is_retryable_and_never_commits_memory() {
+        let path = std::env::temp_dir().join(format!(
+            "auto_macro_clicker_v2_replacement_fault_{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let backup_path = path.with_extension("pre-v2.json");
+        let active_tmp = path.with_extension("json.tmp");
+        let store = open_windows_store(&path);
+        store
+            .save(MacroProfile::empty("Before simulated crash"))
+            .unwrap();
+        let before_export = store.export_json().unwrap();
+        let before_file = fs::read(&path).unwrap();
+        let import = serde_json::to_string(&valid_windows_schema_v2_profile()).unwrap();
+
+        let error = store
+            .import_schema_v2_with_persist(&import, |path, entries| {
+                let raw = serialize_entries(entries)?;
+                atomic_write_with_before_replace(path, raw.as_bytes(), |_| {
+                    bail!("simulated interruption before active-store replacement")
+                })
+            })
+            .unwrap_err()
+            .to_string();
+
+        assert!(error.contains("could not replace the active store"));
+        assert_eq!(fs::read(&backup_path).unwrap(), before_file);
+        assert_eq!(fs::read(&path).unwrap(), before_file);
+        assert_eq!(store.export_json().unwrap(), before_export);
+        assert!(active_tmp.is_file());
+        let reopened = open_windows_store(&path);
+        assert_eq!(reopened.export_json().unwrap(), before_export);
+
+        store.import_schema_v2(&import).unwrap();
+        assert!(store.schema_v2_upgrade_status().store_uses_v2);
+
+        let _ = fs::remove_file(active_tmp);
+        let _ = fs::remove_file(backup_path);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn restore_replaces_memory_and_disk_from_backup_without_consuming_it() {
+        let path = std::env::temp_dir().join(format!(
+            "auto_macro_clicker_v2_restore_{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let backup_path = path.with_extension("pre-v2.json");
+        let store = open_windows_store(&path);
+        let original = store.save(MacroProfile::empty("Recover me")).unwrap();
+        let pre_upgrade_file = fs::read(&path).unwrap();
+        store
+            .import_schema_v2(&serde_json::to_string(&valid_windows_schema_v2_profile()).unwrap())
+            .unwrap();
+
+        let result = store.restore_pre_v2_backup().unwrap();
+
+        assert_eq!(result.restored_profiles, 1);
+        assert_eq!(store.list()[0].id, original.id);
+        assert_eq!(fs::read(&path).unwrap(), pre_upgrade_file);
+        assert_eq!(fs::read(&backup_path).unwrap(), pre_upgrade_file);
+        let status = store.schema_v2_upgrade_status();
+        assert!(status.backup_available);
+        assert!(!status.store_uses_v2);
+        let reopened = open_windows_store(&path);
+        assert_eq!(reopened.list()[0].id, original.id);
+
+        let _ = fs::remove_file(backup_path);
         let _ = fs::remove_file(path);
     }
 

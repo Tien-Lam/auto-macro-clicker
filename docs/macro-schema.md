@@ -2,9 +2,9 @@
 
 Macro JSON uses `schemaVersion` for compatibility. The current version is `1`.
 
-Schema version 2 platform contracts are defined below but are not yet active in
-persistence. The application must not write version 2 until the pre-v2 backup,
-one-way migration, strict import, and foreign-profile preservation work lands.
+Schema version 2 platform contracts and strict inactive storage are defined
+below, but the editable/runtime schema remains version 1. Before the first valid
+v2 entry can change the store, the backend protects the exact pre-upgrade file.
 
 ## Version 1
 
@@ -67,7 +67,7 @@ Stored profiles are classified against the host before they enter the editable o
 triggerable list. Schema version 1 is Windows-native, so a macOS build preserves
 v1 profiles raw and inactive and refuses to save a v1 profile. It never fills a
 missing platform from the macOS host. Version 2 remains inactive on every host
-until migration and backup work explicitly makes it current.
+until migration and renderer activation explicitly make it current.
 
 Known stored objects are strict at every profile, target, trigger, playback, and
 step boundary. An unknown nested field or discriminator makes the whole stored
@@ -83,6 +83,37 @@ backend to serialize the complete ordered store rather than rebuilding an export
 from the editable list. Unsupported entries are emitted from retained raw JSON
 fragments, preserving numeric lexemes even when they are outside the integer or
 floating-point domains understood by the current application.
+
+## Pre-v2 Backup and Recovery
+
+The first accepted schema-v2 write is a one-way storage boundary. While holding
+the store write lock, the backend copies the exact current `macros.json` bytes to
+`macros.pre-v2.json`. It writes and syncs a staging file first, then publishes the
+backup without replacement: an atomic link plus directory sync on Unix, and a
+write-through atomic move on Windows. If the protected file already exists,
+it must parse as a pre-v2 store, its directory entry is synced, and it is retained
+unchanged; a corrupt or already-v2 backup blocks the write. A missing active file
+is represented by a valid empty store backup.
+
+If an active store already contains v2 data but has no protected backup, the app
+shows the one-way warning and disables automatic restore. It refuses to create a
+backup from those already-upgraded bytes; export-all is the remaining recovery
+path.
+
+Backup failure aborts the v2 write before the active-store staging file is
+created. Failure after backup creation or while replacing `macros.json` leaves
+the in-memory sequence and original active file unchanged; the completed backup
+remains available, and a later retry may replace stale staging data. Automated
+fault tests cover all three interruption points.
+
+When the backup exists, the workbench shows the one-way-upgrade warning, exact
+backup path, and recovery action. Recovery requires confirmation, is refused
+while recording or playback is active, validates the backup before mutation,
+atomically replaces the active file, reloads memory, and refreshes trigger
+registrations. The protected backup is never consumed or overwritten. Export
+current data before recovery: restoring the pre-v2 file removes v2 entries from
+the active store and does not claim that older app versions can safely interpret
+or downgrade them.
 
 ## Version 2 Platform Contracts
 

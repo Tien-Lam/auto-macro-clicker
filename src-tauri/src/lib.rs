@@ -66,7 +66,7 @@ use model::{
 use parking_lot::Mutex;
 use platform::Recorder;
 use playback::PlaybackRuntime;
-use storage::MacroStore;
+use storage::{MacroStore, SchemaV2RestoreResult, SchemaV2UpgradeStatus};
 use tauri::{AppHandle, Emitter, Manager, State};
 use triggers::{TriggerRecoveryBaseline, TriggerRuntime, DEFAULT_EMERGENCY_STOP_HOTKEY};
 
@@ -180,6 +180,34 @@ fn list_macros(state: State<'_, AppState>) -> Result<Vec<MacroProfile>, String> 
 #[tauri::command]
 fn export_stored_macros(state: State<'_, AppState>) -> Result<String, String> {
     state.store.export_json().map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn schema_v2_upgrade_status(state: State<'_, AppState>) -> Result<SchemaV2UpgradeStatus, String> {
+    Ok(state.store.schema_v2_upgrade_status())
+}
+
+#[tauri::command]
+fn restore_pre_v2_backup(state: State<'_, AppState>) -> Result<SchemaV2RestoreResult, String> {
+    let _record_play = state.record_play_gate.lock();
+    let _transaction = state.macro_transaction_gate.lock();
+    ensure_recording_allows_action(state.recorder.is_active(), "restoring macro storage")?;
+    if state.playback.status().state != PlaybackState::Idle {
+        return Err("stop playback before restoring the pre-v2 backup".into());
+    }
+
+    let mut result = state
+        .store
+        .restore_pre_v2_backup()
+        .map_err(|error| error.to_string())?;
+    if let Err(error) = state.triggers.refresh(&state.store.list()) {
+        let warning = format!(
+            "the store was restored, but macro triggers remain disabled until they can be refreshed: {error}"
+        );
+        result.trigger_warning = Some(warning.clone());
+        result.message = format!("{} {warning}", result.message);
+    }
+    Ok(result)
 }
 
 #[tauri::command]
@@ -724,6 +752,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             list_macros,
             export_stored_macros,
+            schema_v2_upgrade_status,
+            restore_pre_v2_backup,
             save_macro,
             delete_macro,
             start_recording,

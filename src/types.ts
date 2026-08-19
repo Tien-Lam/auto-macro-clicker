@@ -466,3 +466,16 @@ export interface EmergencyStopHotkeyStatus {
   registered: boolean;
   error?: string | null;
 }
+
+export interface SchemaV2UpgradeStatus {
+  backupAvailable: boolean;
+  storeUsesV2: boolean;
+  backupPath: string;
+  message: string;
+}
+
+export interface SchemaV2RestoreResult {
+  restoredProfiles: number;
+  message: string;
+  triggerWarning: string | null;
+}

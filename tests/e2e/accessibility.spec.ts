@@ -140,5 +140,9 @@ test.describe("WCAG 2.2 AA accessibility gate", () => {
     await page.goto("/?mockHotkeyRegistrationFailure=1");
     await page.getByRole("alert").waitFor();
     await assertNoAutomatedWcagViolations(page, "persistent error presentation");
+
+    await page.goto("/?mockSchemaV2Upgrade=1");
+    await page.getByRole("region", { name: "Schema v2 recovery" }).waitFor();
+    await assertNoAutomatedWcagViolations(page, "schema v2 recovery presentation");
   });
 });

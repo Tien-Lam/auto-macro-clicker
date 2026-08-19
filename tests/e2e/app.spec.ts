@@ -997,6 +997,49 @@ test("exports every stored macro without changing unsupported numeric values", a
   await expect(page.locator(".status-bar")).toContainText("All stored macros exported");
 });
 
+test("explains the one-way v2 boundary and restores the protected backup", async ({ page }) => {
+  await page.goto("/?mockSchemaV2Upgrade=1");
+
+  const recovery = page.getByRole("region", { name: "Schema v2 recovery" });
+  await expect(page.getByRole("heading", { name: "Post-upgrade local macro" })).toBeVisible();
+  await expect(recovery).toContainText("one-way schema v2 boundary");
+  await expect(recovery).toContainText("Export current data before recovery");
+  await expect(recovery).toContainText("macros.pre-v2.json");
+
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "Restore pre-v2 backup" }).click();
+
+  await expect(recovery).toContainText("does not currently contain schema v2 data");
+  await expect(page.getByRole("heading", { name: "Post-upgrade local macro" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Demo text click" })).toBeVisible();
+  await expect(page.locator(".status-message")).toContainText(
+    "Restored the protected pre-v2 store",
+  );
+});
+
+test("warns about copied v2 storage when no pre-v2 backup exists", async ({ page }) => {
+  await page.goto("/?mockSchemaV2NoBackup=1");
+
+  const recovery = page.getByRole("region", { name: "Schema v2 recovery" });
+  await expect(recovery).toContainText("protected pre-v2 backup is unavailable");
+  await expect(recovery).toContainText("automatic pre-v2 recovery is unavailable");
+  await expect(page.getByRole("button", { name: "Restore pre-v2 backup" })).toHaveCount(0);
+});
+
+test("reports restore failure without claiming that recovery succeeded", async ({ page }) => {
+  await page.goto("/?mockSchemaV2Upgrade=1&mockRestoreFailure=1");
+
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "Restore pre-v2 backup" }).click();
+
+  await expect(page.getByRole("alert")).toContainText(
+    "active store is unchanged",
+  );
+  await expect(page.getByRole("region", { name: "Schema v2 recovery" })).toContainText(
+    "one-way schema v2 boundary",
+  );
+});
+
 test("rejects a non-string imported gamepad device selector", async ({ page }) => {
   await page.goto("/");
 
