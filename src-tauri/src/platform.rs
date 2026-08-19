@@ -1,5 +1,4 @@
-use tauri::AppHandle;
-
+use crate::lifecycle::CallbackIngress;
 use crate::model::{
     CapabilityRequestKind, InputStep, PermissionCapability, PermissionCapabilityState,
     SecureInputCapability, SecureInputState, TargetSpec, TargetWindow, UserSessionCapability,
@@ -18,12 +17,18 @@ pub(crate) trait PermissionBackend {
     fn request_permission(&self, permission: &Self::Permission) -> Result<Self::Status, String>;
 }
 
-/// Recorder mechanics only. Session ownership, record/play exclusion, stale
-/// command rejection, persistence, and finalization policy stay in `lib.rs`.
+/// Recorder mechanics only. Native callbacks receive only a non-blocking,
+/// capacity-bounded preview ingress; AppHandle access, session ownership,
+/// record/play exclusion, stale command rejection, persistence, renderer
+/// emission, and finalization policy stay in shared Rust.
 pub(crate) trait RecorderBackend {
     type Step;
 
-    fn start(&self, app: AppHandle, macro_id: String) -> Result<String, String>;
+    fn start(
+        &self,
+        macro_id: String,
+        preview: CallbackIngress<Self::Step>,
+    ) -> Result<String, String>;
     fn capture_for_finalization(&self, expected_macro_id: &str) -> Result<Vec<Self::Step>, String>;
     fn complete_finalization(&self);
     fn discard_active(&self) -> Result<bool, String>;
@@ -56,8 +61,38 @@ pub(crate) trait InputBackend {
         target: &Self::Target,
         step: &Self::Step,
         is_cancelled: &dyn Fn() -> bool,
-    ) -> Result<bool, String>;
+    ) -> Result<bool, DispatchError>;
     fn release_held(&self, step: &Self::Step) -> Result<(), String>;
+}
+
+/// Classifies whether a failed native dispatch could have inserted an input.
+/// Shared held-input cleanup must only synthesize a matching release when the
+/// backend cannot prove that the corresponding down was never inserted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DispatchError {
+    DefinitelyNotDispatched(String),
+    MayHaveDispatched(String),
+}
+
+impl DispatchError {
+    pub(crate) fn definitely_not_dispatched(message: impl Into<String>) -> Self {
+        Self::DefinitelyNotDispatched(message.into())
+    }
+
+    #[allow(dead_code)] // Required by future multi-event native backends.
+    pub(crate) fn may_have_dispatched(message: impl Into<String>) -> Self {
+        Self::MayHaveDispatched(message.into())
+    }
+
+    pub(crate) fn may_require_release(&self) -> bool {
+        matches!(self, Self::MayHaveDispatched(_))
+    }
+
+    pub(crate) fn into_message(self) -> String {
+        match self {
+            Self::DefinitelyNotDispatched(message) | Self::MayHaveDispatched(message) => message,
+        }
+    }
 }
 
 /// Schema-v2 native payload validation happens before any backend-specific
@@ -158,7 +193,7 @@ fn play_step_with<B: InputBackend>(
     target: &B::Target,
     step: &B::Step,
     is_cancelled: &dyn Fn() -> bool,
-) -> Result<bool, String> {
+) -> Result<bool, DispatchError> {
     backend.dispatch(target, step, is_cancelled)
 }
 
@@ -179,10 +214,10 @@ pub(crate) fn shutdown_recorder<R: RecorderBackend>(recorder: &R) -> Result<(), 
 
 pub(crate) fn start_recorder<R: RecorderBackend>(
     recorder: &R,
-    app: AppHandle,
     macro_id: String,
+    preview: CallbackIngress<R::Step>,
 ) -> Result<String, String> {
-    recorder.start(app, macro_id)
+    recorder.start(macro_id, preview)
 }
 
 pub(crate) fn capture_recording<R: RecorderBackend>(
@@ -362,7 +397,7 @@ pub fn play_step(
     target: &TargetSpec,
     step: &InputStep,
     is_cancelled: impl Fn() -> bool,
-) -> Result<bool, String> {
+) -> Result<bool, DispatchError> {
     play_step_with(&legacy_backend(), target, step, &is_cancelled)
 }
 
@@ -448,7 +483,7 @@ mod tests {
             _target: &(),
             _step: &InputStep,
             is_cancelled: &dyn Fn() -> bool,
-        ) -> Result<bool, String> {
+        ) -> Result<bool, DispatchError> {
             self.calls.lock().unwrap().push("dispatch");
             if let Some(delay) = self.delay {
                 std::thread::sleep(delay);
@@ -456,7 +491,9 @@ mod tests {
             if is_cancelled() {
                 return Ok(false);
             }
-            self.dispatch_error.clone().map_or(Ok(true), Err)
+            self.dispatch_error.clone().map_or(Ok(true), |error| {
+                Err(DispatchError::may_have_dispatched(error))
+            })
         }
 
         fn release_held(&self, _step: &InputStep) -> Result<(), String> {
@@ -483,7 +520,11 @@ mod tests {
     impl RecorderBackend for InjectedRecorder {
         type Step = InputStep;
 
-        fn start(&self, _app: AppHandle, _macro_id: String) -> Result<String, String> {
+        fn start(
+            &self,
+            _macro_id: String,
+            _preview: CallbackIngress<InputStep>,
+        ) -> Result<String, String> {
             Ok("session".into())
         }
 
@@ -559,7 +600,7 @@ mod tests {
         );
         assert_eq!(
             play_step_with(&backend, &(), &step, &|| false),
-            Err("dispatch refused".into())
+            Err(DispatchError::MayHaveDispatched("dispatch refused".into()))
         );
         assert_eq!(
             release_step_with(&backend, &step),
@@ -635,6 +676,7 @@ mod tests {
             .contains("macOS"));
         assert!(play_step_with(&backend, &target, &step, &|| false)
             .unwrap_err()
+            .into_message()
             .contains("macOS"));
     }
 
@@ -652,6 +694,7 @@ mod tests {
             .contains("unsupported"));
         assert!(play_step_with(&legacy, &target, &step, &|| false)
             .unwrap_err()
+            .into_message()
             .contains("unsupported"));
         assert!(release_step_with(&legacy, &step)
             .unwrap_err()
@@ -703,6 +746,7 @@ mod tests {
             .contains("macOS"));
         assert!(play_step(&target, &step, || false)
             .unwrap_err()
+            .into_message()
             .contains("macOS"));
         assert!(release_step(&step).unwrap_err().contains("macOS"));
 

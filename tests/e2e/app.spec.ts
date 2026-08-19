@@ -1027,6 +1027,7 @@ test("ignores stale mock auto-idle from an older run", async ({ page }) => {
 test("reports invalid imported macro JSON", async ({ page }) => {
   await page.goto("/");
 
+  await expect(page.locator(".hidden-input")).toBeEnabled();
   await page.locator(".hidden-input").setInputFiles({
     name: "invalid.macro.json",
     mimeType: "application/json",
@@ -1069,6 +1070,7 @@ test("imports schema v2 as inactive data and exports its exact raw profile", asy
     updatedAt: "2026-08-19T00:00:00Z",
   });
 
+  await expect(page.locator(".hidden-input")).toBeEnabled();
   await page.locator(".hidden-input").setInputFiles({
     name: "windows-v2.macro.json",
     mimeType: "application/json",
@@ -1134,6 +1136,7 @@ test("browser import mock rejects malformed v2 at the strict native boundary", a
     floatingSchemaVersion,
   ].entries()) {
     await page.goto("/");
+    await expect(page.locator(".hidden-input")).toBeEnabled();
     await page.locator(".hidden-input").setInputFiles({
       name: `rejected-${index}.macro.json`,
       mimeType: "application/json",
@@ -1246,6 +1249,7 @@ test("reports restore failure without claiming that recovery succeeded", async (
 test("rejects a non-string imported gamepad device selector", async ({ page }) => {
   await page.goto("/");
 
+  await expect(page.locator(".hidden-input")).toBeEnabled();
   await page.locator(".hidden-input").setInputFiles({
     name: "invalid-gamepad-device.macro.json",
     mimeType: "application/json",
@@ -1266,6 +1270,7 @@ test("rejects a non-string imported gamepad device selector", async ({ page }) =
 test("imports legacy macro JSON through the normalizer", async ({ page }) => {
   await page.goto("/");
 
+  await expect(page.locator(".hidden-input")).toBeEnabled();
   await page.locator(".hidden-input").setInputFiles({
     name: "legacy.macro.json",
     mimeType: "application/json",
