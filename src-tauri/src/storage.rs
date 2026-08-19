@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 use crate::model::{MacroProfile, CURRENT_MACRO_SCHEMA_VERSION, UNVERSIONED_LEGACY_SCHEMA_VERSION};
-use crate::schema_v2::MacroPlatform;
+use crate::schema_v2::{validate_schema_v2_import, MacroPlatform, SchemaV2ImportSummary};
 
 #[derive(Clone, Serialize)]
 #[serde(untagged)]
@@ -135,9 +135,47 @@ impl MacroStore {
         serialize_entries(&self.entries.read())
     }
 
+    /// Validate a single schema-v2 profile before appending its exact JSON to
+    /// the inactive/raw portion of the store. Validation happens before the
+    /// write lock, and persistence happens against a clone, so every error
+    /// leaves both memory and disk unchanged.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn import_schema_v2(&self, raw: &str) -> Result<SchemaV2ImportSummary> {
+        let raw_entry: Box<RawValue> =
+            serde_json::from_str(raw).context("import is not valid JSON")?;
+        let summary = validate_schema_v2_import(raw_entry.get()).map_err(anyhow::Error::msg)?;
+
+        let mut entries = self.entries.write();
+        if entries
+            .iter()
+            .any(|entry| stored_entry_id(entry).as_deref() == Some(summary.id.as_str()))
+        {
+            bail!("a stored macro already uses id '{}'", summary.id);
+        }
+        let mut next_entries = entries.clone();
+        next_entries.push(StoredMacroEntry::Unsupported(raw_entry));
+        self.persist_locked(&next_entries)?;
+        *entries = next_entries;
+        Ok(summary)
+    }
+
     fn persist_locked(&self, entries: &[StoredMacroEntry]) -> Result<()> {
         persist_entries(&self.path, entries)
     }
+}
+
+fn stored_entry_id(entry: &StoredMacroEntry) -> Option<String> {
+    match entry {
+        StoredMacroEntry::Supported(profile) => Some(profile.id.clone()),
+        StoredMacroEntry::Unsupported(raw) => serde_json::from_str::<StoredIdProbe>(raw.get())
+            .ok()
+            .and_then(|probe| probe.id),
+    }
+}
+
+#[derive(Deserialize)]
+struct StoredIdProbe {
+    id: Option<String>,
 }
 
 fn current_host_platform() -> Option<MacroPlatform> {
@@ -275,6 +313,154 @@ mod tests {
         MacroStore::open_for_platform(path, Some(MacroPlatform::Macos)).unwrap()
     }
 
+    fn valid_schema_v2_profile() -> Value {
+        let pointer: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/schema-v2-macos-mixed-display-pointer.json"
+        ))
+        .unwrap();
+        let scrolls: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/schema-v2-macos-unsupported-scroll.json"
+        ))
+        .unwrap();
+        serde_json::json!({
+            "schemaVersion": 2,
+            "platform": "macos",
+            "id": "imported-v2",
+            "name": "Imported macOS v2",
+            "target": {
+                "kind": "window",
+                "platform": "macos",
+                "windowId": 789,
+                "processId": 456,
+                "bundleId": "com.example.Editor",
+                "executablePath": "/Applications/Editor.app/Contents/MacOS/Editor",
+                "processStartedAt": "2026-08-19T00:00:00Z",
+                "userSessionId": "session-1",
+                "title": "Draft"
+            },
+            "trigger": { "kind": "manual" },
+            "playback": {
+                "repeatCount": 1,
+                "durationMs": null,
+                "initialDelayMs": 0,
+                "repeatDelayMs": 0,
+                "timingMode": "recorded",
+                "fixedStepDelayMs": 40
+            },
+            "steps": [
+                {
+                    "type": "keyDown",
+                    "id": "step-key-down",
+                    "enabled": true,
+                    "delayMs": 0,
+                    "key": { "platform": "macos", "keyCode": 0, "label": "A" }
+                },
+                {
+                    "type": "pointerMove",
+                    "id": "step-pointer",
+                    "enabled": true,
+                    "delayMs": 12,
+                    "position": pointer.clone()
+                },
+                {
+                    "type": "scroll",
+                    "id": "step-scroll",
+                    "enabled": true,
+                    "delayMs": 4,
+                    "position": pointer,
+                    "scroll": scrolls[0].clone()
+                },
+                {
+                    "type": "keyUp",
+                    "id": "step-key-up",
+                    "enabled": true,
+                    "delayMs": 5,
+                    "key": { "platform": "macos", "keyCode": 0, "label": "A" }
+                }
+            ],
+            "notes": "inactive until schema v2 activation",
+            "createdAt": "2026-08-19T00:00:00Z",
+            "updatedAt": "2026-08-19T00:00:00Z"
+        })
+    }
+
+    fn valid_windows_schema_v2_profile() -> Value {
+        serde_json::json!({
+            "schemaVersion": 2,
+            "platform": "windows",
+            "id": "imported-windows-v2",
+            "name": "Imported Windows v2",
+            "target": { "kind": "global", "platform": "windows" },
+            "trigger": { "kind": "manual" },
+            "playback": {
+                "repeatCount": 1,
+                "durationMs": null,
+                "initialDelayMs": 0,
+                "repeatDelayMs": 0,
+                "timingMode": "recorded",
+                "fixedStepDelayMs": 40
+            },
+            "steps": [
+                {
+                    "type": "keyDown",
+                    "id": "key-down",
+                    "enabled": true,
+                    "delayMs": 0,
+                    "key": {
+                        "platform": "windows",
+                        "vk": 65,
+                        "scanCode": 30,
+                        "extended": false,
+                        "label": "A"
+                    }
+                },
+                {
+                    "type": "wait",
+                    "id": "wait",
+                    "enabled": true,
+                    "delayMs": 0,
+                    "durationMs": 25
+                },
+                {
+                    "type": "keyUp",
+                    "id": "key-up",
+                    "enabled": true,
+                    "delayMs": 0,
+                    "key": {
+                        "platform": "windows",
+                        "vk": 65,
+                        "scanCode": 30,
+                        "extended": false,
+                        "label": "A"
+                    }
+                }
+            ],
+            "notes": "inactive until schema v2 activation",
+            "createdAt": "2026-08-19T00:00:00Z",
+            "updatedAt": "2026-08-19T00:00:00Z"
+        })
+    }
+
+    fn set_json_path(value: &mut Value, path: &[&str], replacement: Value) {
+        let mut cursor = value;
+        for segment in &path[..path.len() - 1] {
+            cursor = match cursor {
+                Value::Array(items) => &mut items[segment.parse::<usize>().unwrap()],
+                Value::Object(fields) => fields.get_mut(*segment).unwrap(),
+                _ => panic!("test path traversed a scalar value"),
+            };
+        }
+        match cursor {
+            Value::Array(items) => {
+                items[path[path.len() - 1].parse::<usize>().unwrap()] = replacement;
+            }
+            Value::Object(fields) => {
+                fields.insert(path[path.len() - 1].to_owned(), replacement);
+            }
+            _ => panic!("test path ended at a scalar value"),
+        }
+    }
+
     #[test]
     fn save_and_delete_round_trip() {
         let path = std::env::temp_dir().join(format!(
@@ -288,6 +474,256 @@ mod tests {
         assert_eq!(store.get(&saved.id).unwrap().name, "Smoke");
         assert!(store.delete(&saved.id).unwrap());
         assert!(store.list().is_empty());
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn known_foreign_v2_import_is_strictly_validated_but_remains_inactive() {
+        let path = std::env::temp_dir().join(format!(
+            "auto_macro_clicker_v2_import_{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let store = open_windows_store(&path);
+        let supported = store.save(MacroProfile::empty("Windows sibling")).unwrap();
+        let mut profile = valid_schema_v2_profile();
+        profile["name"] = serde_json::json!("Imported \"macOS\" v2\nexactly");
+        let mut raw = serde_json::to_string(&profile).unwrap();
+        raw = raw.replacen("\"delta\":-0.75", "\"delta\":-7.5e-1", 1);
+
+        let summary = store.import_schema_v2(&raw).unwrap();
+
+        assert_eq!(summary.platform, MacroPlatform::Macos);
+        assert_eq!(summary.id, "imported-v2");
+        assert!(!summary.active);
+        assert_eq!(store.list().len(), 1);
+        assert_eq!(store.list()[0].id, supported.id);
+        let exported = store.export_json().unwrap();
+        let exported_entries: Vec<Box<RawValue>> = serde_json::from_str(&exported).unwrap();
+        assert_eq!(exported_entries[1].get(), raw);
+
+        let reopened = open_windows_store(&path);
+        assert_eq!(reopened.list().len(), 1);
+        let reopened_export = reopened.export_json().unwrap();
+        let reopened_entries: Vec<Box<RawValue>> = serde_json::from_str(&reopened_export).unwrap();
+        assert_eq!(reopened_entries[1].get(), raw);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn schema_v2_import_rejects_ids_already_present_in_supported_or_raw_entries() {
+        let path = std::env::temp_dir().join(format!(
+            "auto_macro_clicker_v2_collision_{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let store = open_windows_store(&path);
+        let supported = store.save(MacroProfile::empty("Existing v1")).unwrap();
+        let mut colliding_supported = valid_windows_schema_v2_profile();
+        colliding_supported["id"] = serde_json::json!(supported.id);
+        let before_supported_collision = store.export_json().unwrap();
+        let before_supported_file = fs::read(&path).unwrap();
+
+        assert!(store
+            .import_schema_v2(&serde_json::to_string(&colliding_supported).unwrap())
+            .is_err());
+        assert_eq!(store.export_json().unwrap(), before_supported_collision);
+        assert_eq!(fs::read(&path).unwrap(), before_supported_file);
+
+        let raw = serde_json::to_string(&valid_windows_schema_v2_profile()).unwrap();
+        store.import_schema_v2(&raw).unwrap();
+        let before_raw_collision = store.export_json().unwrap();
+        let before_raw_file = fs::read(&path).unwrap();
+
+        assert!(store.import_schema_v2(&raw).is_err());
+        assert_eq!(store.export_json().unwrap(), before_raw_collision);
+        assert_eq!(fs::read(&path).unwrap(), before_raw_file);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn known_same_platform_v2_import_also_remains_inactive_until_activation() {
+        let path = std::env::temp_dir().join(format!(
+            "auto_macro_clicker_native_v2_import_{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let store = open_windows_store(&path);
+        let raw = serde_json::to_string(&valid_windows_schema_v2_profile()).unwrap();
+
+        let summary = store.import_schema_v2(&raw).unwrap();
+
+        assert_eq!(summary.platform, MacroPlatform::Windows);
+        assert!(!summary.active);
+        assert!(store.list().is_empty());
+        assert!(store.export_json().unwrap().contains("imported-windows-v2"));
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn every_rejected_v2_import_leaves_memory_and_disk_unchanged() {
+        let path = std::env::temp_dir().join(format!(
+            "auto_macro_clicker_rejected_v2_import_{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let store = open_windows_store(&path);
+        store
+            .save(MacroProfile::empty("Before rejected imports"))
+            .unwrap();
+        let before_export = store.export_json().unwrap();
+        let before_file = fs::read(&path).unwrap();
+
+        let cases: &[(&str, &[&str], Value)] = &[
+            ("platform", &["platform"], serde_json::json!("linux")),
+            (
+                "mixed target platform",
+                &["target"],
+                serde_json::json!({ "kind": "global", "platform": "windows" }),
+            ),
+            (
+                "target",
+                &["target", "kind"],
+                serde_json::json!("foreground"),
+            ),
+            (
+                "key",
+                &["steps", "0", "key", "platform"],
+                serde_json::json!("linux"),
+            ),
+            (
+                "mixed key platform",
+                &["steps", "0", "key"],
+                serde_json::json!({
+                    "platform": "windows",
+                    "vk": 65,
+                    "scanCode": 30,
+                    "extended": false,
+                    "label": "A"
+                }),
+            ),
+            (
+                "pointer space",
+                &["steps", "1", "position", "space"],
+                serde_json::json!("futureSpace"),
+            ),
+            (
+                "scroll unit",
+                &["steps", "2", "scroll", "unit"],
+                serde_json::json!("degree"),
+            ),
+            ("step", &["steps", "1", "type"], serde_json::json!("drag")),
+            (
+                "trigger",
+                &["trigger", "kind"],
+                serde_json::json!("schedule"),
+            ),
+            (
+                "gamepad button",
+                &["trigger"],
+                serde_json::json!({
+                    "kind": "gamepadButton",
+                    "device": null,
+                    "button": "LaunchMissiles"
+                }),
+            ),
+            (
+                "durable identity",
+                &["target", "bundleId"],
+                serde_json::json!(""),
+            ),
+            (
+                "numeric bound",
+                &["playback", "repeatCount"],
+                serde_json::json!(0),
+            ),
+            (
+                "JSON-safe numeric bound",
+                &["steps", "0", "delayMs"],
+                serde_json::json!(9_007_199_254_740_992_u64),
+            ),
+            (
+                "duplicate step id",
+                &["steps", "3", "id"],
+                serde_json::json!("step-key-down"),
+            ),
+            (
+                "invalid timestamp ordering",
+                &["updatedAt"],
+                serde_json::json!("2026-08-18T00:00:00Z"),
+            ),
+            (
+                "unknown top-level field",
+                &["futureField"],
+                serde_json::json!(true),
+            ),
+        ];
+
+        for (label, path_segments, replacement) in cases {
+            let mut rejected = valid_schema_v2_profile();
+            set_json_path(&mut rejected, path_segments, replacement.clone());
+
+            assert!(
+                store
+                    .import_schema_v2(&serde_json::to_string(&rejected).unwrap())
+                    .is_err(),
+                "{label} import unexpectedly succeeded"
+            );
+            assert_eq!(store.export_json().unwrap(), before_export, "{label}");
+            assert_eq!(fs::read(&path).unwrap(), before_file, "{label}");
+        }
+
+        let mut unknown_nested = valid_schema_v2_profile();
+        unknown_nested["steps"][2]["scroll"]["futureField"] = serde_json::json!(true);
+        assert!(store
+            .import_schema_v2(&serde_json::to_string(&unknown_nested).unwrap())
+            .is_err());
+        assert_eq!(store.export_json().unwrap(), before_export);
+        assert_eq!(fs::read(&path).unwrap(), before_file);
+
+        let mut missing_platform = valid_schema_v2_profile();
+        missing_platform.as_object_mut().unwrap().remove("platform");
+        assert!(store
+            .import_schema_v2(&serde_json::to_string(&missing_platform).unwrap())
+            .is_err());
+        assert_eq!(store.export_json().unwrap(), before_export);
+        assert_eq!(fs::read(&path).unwrap(), before_file);
+
+        for malformed in ["{", "[]", "null"] {
+            assert!(store.import_schema_v2(malformed).is_err());
+            assert_eq!(store.export_json().unwrap(), before_export);
+            assert_eq!(fs::read(&path).unwrap(), before_file);
+        }
+
+        let valid_raw = serde_json::to_string(&valid_schema_v2_profile()).unwrap();
+        for duplicate in [
+            valid_raw.replacen(
+                "\"kind\":\"window\"",
+                "\"kind\":\"future\",\"kind\":\"window\"",
+                1,
+            ),
+            valid_raw.replacen(
+                "\"kind\":\"window\",\"platform\":\"macos\"",
+                "\"kind\":\"window\",\"platform\":\"visionos\",\"platform\":\"macos\"",
+                1,
+            ),
+            valid_raw.replacen(
+                "\"unit\":\"pixel\"",
+                "\"unit\":\"degree\",\"unit\":\"pixel\"",
+                1,
+            ),
+        ] {
+            assert!(store.import_schema_v2(&duplicate).is_err());
+            assert_eq!(store.export_json().unwrap(), before_export);
+            assert_eq!(fs::read(&path).unwrap(), before_file);
+        }
+
+        for version in [serde_json::json!(1), serde_json::json!(3)] {
+            let mut wrong_version = valid_schema_v2_profile();
+            wrong_version["schemaVersion"] = version;
+            assert!(store
+                .import_schema_v2(&serde_json::to_string(&wrong_version).unwrap())
+                .is_err());
+            assert_eq!(store.export_json().unwrap(), before_export);
+            assert_eq!(fs::read(&path).unwrap(), before_file);
+        }
 
         let _ = fs::remove_file(path);
     }
@@ -359,11 +795,19 @@ mod tests {
         assert!(store.save(changed).is_err());
         assert_eq!(store.get(&original.id).unwrap().name, "Original");
 
+        let before_failed_import = store.export_json().unwrap();
+        let before_failed_file = fs::read(&path).unwrap();
+        let import = serde_json::to_string(&valid_windows_schema_v2_profile()).unwrap();
+        assert!(store.import_schema_v2(&import).is_err());
+        assert_eq!(store.export_json().unwrap(), before_failed_import);
+        assert_eq!(fs::read(&path).unwrap(), before_failed_file);
+
         assert!(store.delete(&original.id).is_err());
         assert_eq!(store.get(&original.id).unwrap().name, "Original");
 
         let reopened = open_windows_store(&path);
         assert_eq!(reopened.get(&original.id).unwrap().name, "Original");
+        assert_eq!(reopened.export_json().unwrap(), before_failed_import);
 
         let _ = fs::remove_dir(tmp_path);
         let _ = fs::remove_file(path);
