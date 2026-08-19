@@ -230,8 +230,10 @@ impl Recorder {
             return Err("recording is not active".into());
         };
         let stop_result = stop_hook_thread(hook_thread);
-        if stop_result.is_err() && hook_thread.join.is_some() {
-            return stop_result;
+        if hook_thread.join.is_some() {
+            if let Err(error) = &stop_result {
+                return Err(error.clone());
+            }
         }
         active.take();
         stop_result?;
@@ -259,8 +261,10 @@ impl Recorder {
         let was_active = active.is_some() || had_pending_steps;
         if let Some(hook_thread) = active.as_mut() {
             let stop_result = stop_hook_thread(hook_thread);
-            if stop_result.is_err() && hook_thread.join.is_some() {
-                return stop_result;
+            if hook_thread.join.is_some() {
+                if let Err(error) = &stop_result {
+                    return Err(error.clone());
+                }
             }
             active.take();
             stop_result?;
