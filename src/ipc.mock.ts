@@ -220,6 +220,18 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       scheduleDelayedPreStopTrigger();
       schedulePostSignalTriggerDuringEmergencyStop();
       return structuredClone(mockMacros) as T;
+    case "export_stored_macros": {
+      const supported = JSON.stringify(mockMacros, null, 2);
+      if (!new URLSearchParams(window.location.search).has("mockUnsupportedStoredMacro")) {
+        return supported as T;
+      }
+      const unsupported =
+        '{"schemaVersion":99,"id":"future-raw","huge":18446744073709551616}';
+      const supportedBody = supported.slice(1, -1).trim();
+      return supportedBody
+        ? `[\n${supportedBody},\n${unsupported}\n]` as T
+        : `[\n${unsupported}\n]` as T;
+    }
     case "save_macro": {
       if (mockRecording) {
         throw new Error("stop or discard the active recording before changing macros");

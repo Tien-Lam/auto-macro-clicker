@@ -131,6 +131,16 @@ const recordingEditLabel = (edit: RecordingEdit): string => {
   return "replacing the timeline";
 };
 
+const downloadJson = (raw: string, filename: string) => {
+  const blob = new Blob([raw], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.click();
+  URL.revokeObjectURL(url);
+};
+
 type StatusKind = "info" | "error";
 type Theme = "light" | "dark" | "oled";
 type StepEditorContext =
@@ -892,15 +902,16 @@ export default function App() {
 
   const exportSelected = () => {
     if (!selected) return;
-    const blob = new Blob([JSON.stringify(selected, null, 2)], {
-      type: "application/json",
-    });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = `${selected.name.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}.macro.json`;
-    anchor.click();
-    URL.revokeObjectURL(url);
+    downloadJson(
+      JSON.stringify(selected, null, 2),
+      `${selected.name.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}.macro.json`,
+    );
+  };
+
+  const exportAllStored = async () => {
+    const raw = await invoke<string>("export_stored_macros");
+    downloadJson(raw, "auto-macro-clicker.macros.json");
+    showStatus("All stored macros exported");
   };
 
   const importMacro = async (file: File) => {
@@ -998,6 +1009,13 @@ export default function App() {
           <button className="secondary-button" onClick={exportSelected} disabled={!selected}>
             <Download size={16} />
             Export
+          </button>
+          <button
+            className="secondary-button"
+            onClick={() => exportAllStored().catch(showError)}
+          >
+            <Download size={16} />
+            Export all
           </button>
           <input
             ref={fileInputRef}
