@@ -127,7 +127,10 @@ jobs:
           workspaces: src-tauri -> target
 
       - name: Compile and test on a real macOS host
-        run: mise exec rust@1.88.0 -- cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --test integration
+        run: |
+          mise exec rust@1.88.0 -- cargo test --locked --manifest-path src-tauri/Cargo.toml --lib schema_v2::tests
+          mise exec rust@1.88.0 -- cargo test --locked --manifest-path src-tauri/Cargo.toml --lib storage::tests
+          mise exec rust@1.88.0 -- cargo test --locked --manifest-path src-tauri/Cargo.toml --test integration
 
   merge-gate:
     name: Required CI
