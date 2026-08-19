@@ -463,6 +463,12 @@ secureInput: clear | active | unknown | error
 userSession: active | inactive | unknown | error
 ```
 
+IPC serializes each capability as `{ state, detail }`, where `detail` is
+diagnostic text and never authorizes native work. The snapshot carries a monotonic
+`revision` and a separate `requestAttempts` object for recording, input posting,
+and target control. Unknown or malformed states make the complete renderer
+snapshot fail closed.
+
 Derive user actions from capabilities instead of a single `isMac` switch.
 The listen, post, and AX preflight APIs return Boolean authorization, so
 `notGranted` is the only authoritative negative state. Keep local

@@ -1,8 +1,10 @@
 use auto_macro_clicker_lib::model::{
-    EmergencyStopHotkeyStatus, EmergencyStopStatus, GamepadAvailability, GamepadRegistrationStatus,
-    GamepadStatus, HotkeyRegistrationStatus, InputStep, MacroProfile, MouseButton, PlaybackConfig,
-    PlaybackState, PlaybackStatus, RecordingEvent, RecordingStatus, TargetSpec, TimingMode,
-    TriggerFired, TriggerHealthStatus, UNVERSIONED_LEGACY_SCHEMA_VERSION,
+    CapabilityRequestAttempts, CapabilityRequestKind, CapabilityStatus, EmergencyStopHotkeyStatus,
+    EmergencyStopStatus, GamepadAvailability, GamepadRegistrationStatus, GamepadStatus,
+    HotkeyCapabilityState, HotkeyRegistrationStatus, InputStep, MacroProfile, MouseButton,
+    PermissionCapabilityState, PlatformCapabilitySnapshot, PlaybackConfig, PlaybackState,
+    PlaybackStatus, RecordingEvent, RecordingStatus, SecureInputState, TargetSpec, TimingMode,
+    TriggerFired, TriggerHealthStatus, UserSessionState, UNVERSIONED_LEGACY_SCHEMA_VERSION,
 };
 
 #[test]
@@ -14,6 +16,39 @@ fn macro_profile_serializes_with_playback_defaults() {
     assert!(raw.contains("schemaVersion"));
     assert!(raw.contains("repeatCount"));
     assert!(raw.contains("timingMode"));
+}
+
+#[test]
+fn platform_capability_snapshot_is_typed_and_rejects_unknown_states() {
+    let snapshot = PlatformCapabilitySnapshot {
+        revision: 7,
+        recording: CapabilityStatus::new(PermissionCapabilityState::Available, None),
+        input_posting: CapabilityStatus::new(PermissionCapabilityState::NotGranted, None),
+        target_control: CapabilityStatus::new(PermissionCapabilityState::Error, Some("AX".into())),
+        hotkeys: CapabilityStatus::new(HotkeyCapabilityState::Unavailable, None),
+        secure_input: CapabilityStatus::new(SecureInputState::Unknown, None),
+        user_session: CapabilityStatus::new(UserSessionState::Inactive, None),
+        request_attempts: CapabilityRequestAttempts {
+            recording: false,
+            input_posting: true,
+            target_control: false,
+        },
+    };
+    let value = serde_json::to_value(&snapshot).expect("serialize capability snapshot");
+
+    assert_eq!(value["recording"]["state"], "available");
+    assert_eq!(value["inputPosting"]["state"], "notGranted");
+    assert_eq!(value["secureInput"]["state"], "unknown");
+    assert_eq!(value["requestAttempts"]["inputPosting"], true);
+
+    let mut unknown = value.clone();
+    unknown["recording"]["state"] = serde_json::json!("futureAuthorizationState");
+    assert!(serde_json::from_value::<PlatformCapabilitySnapshot>(unknown).is_err());
+
+    let mut extra = value;
+    extra["requestAttempts"]["promptSucceeded"] = serde_json::json!(true);
+    assert!(serde_json::from_value::<PlatformCapabilitySnapshot>(extra).is_err());
+    assert!(serde_json::from_str::<CapabilityRequestKind>("\"futurePermission\"").is_err());
 }
 
 #[test]

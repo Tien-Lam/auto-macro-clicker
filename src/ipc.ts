@@ -5,10 +5,13 @@ import {
   type UnlistenFn,
 } from "@tauri-apps/api/event";
 import type {
+  CapabilityRequestKind,
   InactiveSchemaV2MacroSummary,
   MacroImportInspection,
+  PlatformCapabilitySnapshot,
   SchemaV2ImportSummary,
 } from "./types";
+import { parsePlatformCapabilitySnapshot } from "./capability-policy";
 
 type CommandArgs = Record<string, unknown> | undefined;
 type ViteImportMeta = ImportMeta & { readonly env: { readonly DEV: boolean } };
@@ -52,4 +55,23 @@ export function exportInactiveSchemaV2(storageKey: string): Promise<string> {
 
 export function inspectMacroImport(raw: string): Promise<MacroImportInspection> {
   return invoke("inspect_macro_import", { raw });
+}
+
+export async function getPlatformCapabilities(
+  fallbackRevision = 0,
+): Promise<PlatformCapabilitySnapshot> {
+  return parsePlatformCapabilitySnapshot(
+    await invoke<unknown>("platform_capabilities"),
+    fallbackRevision,
+  );
+}
+
+export async function requestPlatformCapability(
+  capability: CapabilityRequestKind,
+  fallbackRevision = 0,
+): Promise<PlatformCapabilitySnapshot> {
+  return parsePlatformCapabilitySnapshot(
+    await invoke<unknown>("request_platform_capability", { capability }),
+    fallbackRevision,
+  );
 }

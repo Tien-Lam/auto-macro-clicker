@@ -499,6 +499,35 @@ export interface TargetWindow {
   title: string;
 }
 
+export type PermissionCapabilityState = "available" | "notGranted" | "error";
+export type HotkeyCapabilityState = "available" | "unavailable" | "error";
+export type SecureInputState = "clear" | "active" | "unknown" | "error";
+export type UserSessionState = "active" | "inactive" | "unknown" | "error";
+
+export interface CapabilityStatus<TState extends string> {
+  state: TState;
+  detail: string | null;
+}
+
+export type CapabilityRequestKind = "recording" | "inputPosting" | "targetControl";
+
+export interface CapabilityRequestAttempts {
+  recording: boolean;
+  inputPosting: boolean;
+  targetControl: boolean;
+}
+
+export interface PlatformCapabilitySnapshot {
+  revision: number;
+  recording: CapabilityStatus<PermissionCapabilityState>;
+  inputPosting: CapabilityStatus<PermissionCapabilityState>;
+  targetControl: CapabilityStatus<PermissionCapabilityState>;
+  hotkeys: CapabilityStatus<HotkeyCapabilityState>;
+  secureInput: CapabilityStatus<SecureInputState>;
+  userSession: CapabilityStatus<UserSessionState>;
+  requestAttempts: CapabilityRequestAttempts;
+}
+
 export interface GamepadInfo {
   id: string;
   name: string;

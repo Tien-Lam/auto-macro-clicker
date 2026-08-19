@@ -17,6 +17,65 @@ test("loads the macro workspace", async ({ page }) => {
   await expect(page.getByText("Stop: Ctrl+Alt+Esc")).toBeVisible();
 });
 
+test("locks macro mutations until startup hydration completes", async ({ page }) => {
+  await page.goto("/?mockCapabilityDelayMs=250");
+
+  const create = page.getByTitle("Create macro");
+  await expect(create).toBeDisabled();
+  await expect(create).toBeEnabled();
+  await create.click();
+
+  await page.getByLabel("Name").fill("Post-hydration macro");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.locator(".macro-item.selected .macro-name")).toHaveText(
+    "Post-hydration macro",
+  );
+});
+
+test("keeps safe editing available when target discovery fails", async ({ page }) => {
+  await page.goto("/?mockTargetListFailure=1");
+
+  await expect(page.getByRole("heading", { name: "Demo text click" })).toBeVisible();
+  await expect(page.getByText(/Target discovery failed: Target enumeration failed/)).toBeVisible();
+  await expect(page.getByTitle("Create macro")).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Save" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Run" })).toBeEnabled();
+});
+
+test("keeps request history separate from authoritative recording access", async ({ page }) => {
+  await page.goto("/?mockRecordingNotGranted=1");
+
+  const record = page.getByRole("button", { name: "Record", exact: true });
+  await expect(record).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Run" })).toBeEnabled();
+  await page.getByRole("button", { name: "Request recording access" }).click();
+
+  await expect(record).toBeDisabled();
+  await expect(page.getByText(/Access was requested; authoritative preflight/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Request recording access" })).toHaveCount(0);
+});
+
+test("fails closed when the native capability response contains an unknown state", async ({
+  page,
+}) => {
+  await page.goto("/?mockUnknownCapabilityState=1");
+
+  await expect(page.getByRole("heading", { name: "Demo text click" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Record" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Run" })).toBeDisabled();
+  await expect(page.getByText(/native capability response was invalid/i)).toBeVisible();
+});
+
+test("keeps editing usable while target control is not granted", async ({ page }) => {
+  await page.goto("/?mockTargetControlNotGranted=1");
+
+  await expect(page.getByRole("heading", { name: "Demo text click" })).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "Target window" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Run" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Save" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Request target control access" })).toBeVisible();
+});
+
 test("keeps compact desktop controls inside their panels", async ({ page }) => {
   await page.setViewportSize({ width: 1040, height: 680 });
   await page.goto("/");
