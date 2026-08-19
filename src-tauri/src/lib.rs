@@ -59,9 +59,11 @@ pub mod native_test {
 }
 
 use model::{
-    EmergencyStopHotkeyStatus, EmergencyStopStatus, GamepadStatus, HotkeyRegistrationStatus,
-    MacroProfile, PlaybackState, PlaybackStatus, RecordingEdit, RecordingStatus, TargetWindow,
-    TriggerHealthStatus, TriggerSpec,
+    CapabilityRequestAttempts, CapabilityRequestKind, CapabilityStatus, EmergencyStopHotkeyStatus,
+    EmergencyStopStatus, GamepadStatus, HotkeyCapabilityState, HotkeyRegistrationStatus,
+    MacroProfile, PermissionCapabilityState, PlatformCapabilitySnapshot, PlaybackState,
+    PlaybackStatus, RecordingEdit, RecordingStatus, SecureInputState, TargetWindow,
+    TriggerHealthStatus, TriggerSpec, UserSessionState,
 };
 use parking_lot::Mutex;
 use platform::Recorder;
@@ -87,6 +89,8 @@ pub struct AppState {
     emergency_generation: Arc<AtomicU64>,
     emergency_stop_pending: Arc<AtomicBool>,
     emergency_commit_gate: Arc<Mutex<()>>,
+    capability_revision: AtomicU64,
+    capability_request_attempts: Mutex<CapabilityRequestAttempts>,
     shutting_down: AtomicBool,
 }
 
@@ -156,7 +160,34 @@ impl AppState {
             emergency_generation,
             emergency_stop_pending,
             emergency_commit_gate,
+            capability_revision: AtomicU64::new(0),
+            capability_request_attempts: Mutex::new(CapabilityRequestAttempts::default()),
             shutting_down: AtomicBool::new(false),
+        }
+    }
+
+    fn platform_capability_snapshot(&self) -> PlatformCapabilitySnapshot {
+        let emergency = self.triggers.emergency_stop_hotkey_status();
+        let hotkeys = if emergency.registered {
+            CapabilityStatus::new(HotkeyCapabilityState::Available, None)
+        } else if let Some(error) = emergency.error {
+            CapabilityStatus::new(HotkeyCapabilityState::Error, Some(error))
+        } else {
+            CapabilityStatus::new(
+                HotkeyCapabilityState::Unavailable,
+                Some("the emergency stop hotkey is unavailable".into()),
+            )
+        };
+
+        PlatformCapabilitySnapshot {
+            revision: self.capability_revision.load(Ordering::SeqCst),
+            recording: platform::capability_status(CapabilityRequestKind::Recording),
+            input_posting: platform::capability_status(CapabilityRequestKind::InputPosting),
+            target_control: platform::capability_status(CapabilityRequestKind::TargetControl),
+            hotkeys,
+            secure_input: platform::secure_input_capability(),
+            user_session: platform::user_session_capability(),
+            request_attempts: self.capability_request_attempts.lock().clone(),
         }
     }
 
@@ -298,6 +329,7 @@ fn start_recording(
     ensure_app_running(&state)?;
     ensure_emergency_command_current(expected_emergency_generation, &state)?;
     state.triggers.ensure_emergency_stop_available()?;
+    ensure_recording_capabilities(&state.platform_capability_snapshot())?;
     if state.playback.status().state != PlaybackState::Idle {
         return Err("stop playback before recording".into());
     }
@@ -458,6 +490,7 @@ fn play_macro(
         state.triggers.ensure_trigger_event_current(revision)?;
     }
     state.triggers.ensure_emergency_stop_available()?;
+    ensure_playback_capabilities(&state.platform_capability_snapshot())?;
     ensure_recording_allows_action(platform::recorder_is_active(&state.recorder), "playback")?;
 
     let profile = state
@@ -484,6 +517,12 @@ fn stop_macro(app: AppHandle, state: State<'_, AppState>) -> Result<PlaybackStat
 
 #[tauri::command]
 fn list_targets() -> Result<Vec<TargetWindow>, String> {
+    let capability = platform::capability_status(CapabilityRequestKind::TargetControl);
+    if capability.state != PermissionCapabilityState::Available {
+        return Err(capability
+            .detail
+            .unwrap_or_else(|| "target control is unavailable".into()));
+    }
     platform::list_targets()
 }
 
@@ -555,6 +594,29 @@ fn recording_status(state: State<'_, AppState>) -> Result<RecordingStatus, Strin
 #[tauri::command]
 fn emergency_stop_hotkey(state: State<'_, AppState>) -> Result<EmergencyStopHotkeyStatus, String> {
     Ok(state.triggers.emergency_stop_hotkey_status())
+}
+
+#[tauri::command]
+fn platform_capabilities(state: State<'_, AppState>) -> Result<PlatformCapabilitySnapshot, String> {
+    Ok(state.platform_capability_snapshot())
+}
+
+#[tauri::command]
+fn request_platform_capability(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    capability: CapabilityRequestKind,
+) -> Result<PlatformCapabilitySnapshot, String> {
+    let first_attempt = state.capability_request_attempts.lock().mark(capability);
+    if !first_attempt {
+        return Ok(state.platform_capability_snapshot());
+    }
+    let _request_result = platform::request_capability(capability);
+    state.capability_revision.fetch_add(1, Ordering::SeqCst);
+    let snapshot = state.platform_capability_snapshot();
+    app.emit("platform-capabilities:changed", snapshot.clone())
+        .map_err(|error| error.to_string())?;
+    Ok(snapshot)
 }
 
 fn save_macro_and_refresh_triggers(
@@ -757,6 +819,58 @@ fn ensure_app_running(state: &AppState) -> Result<(), String> {
     }
 }
 
+fn capability_failure(detail: Option<&str>, fallback: &str) -> String {
+    detail.unwrap_or(fallback).to_string()
+}
+
+fn ensure_common_native_capabilities(snapshot: &PlatformCapabilitySnapshot) -> Result<(), String> {
+    if snapshot.hotkeys.state != HotkeyCapabilityState::Available {
+        return Err(capability_failure(
+            snapshot.hotkeys.detail.as_deref(),
+            "the emergency stop hotkey is unavailable",
+        ));
+    }
+    if snapshot.secure_input.state != SecureInputState::Clear {
+        return Err(capability_failure(
+            snapshot.secure_input.detail.as_deref(),
+            "protected input state is not clear",
+        ));
+    }
+    if snapshot.user_session.state != UserSessionState::Active {
+        return Err(capability_failure(
+            snapshot.user_session.detail.as_deref(),
+            "the active user session cannot be verified",
+        ));
+    }
+    Ok(())
+}
+
+fn ensure_recording_capabilities(snapshot: &PlatformCapabilitySnapshot) -> Result<(), String> {
+    if snapshot.recording.state != PermissionCapabilityState::Available {
+        return Err(capability_failure(
+            snapshot.recording.detail.as_deref(),
+            "recording permission is not granted",
+        ));
+    }
+    ensure_common_native_capabilities(snapshot)
+}
+
+fn ensure_playback_capabilities(snapshot: &PlatformCapabilitySnapshot) -> Result<(), String> {
+    if snapshot.input_posting.state != PermissionCapabilityState::Available {
+        return Err(capability_failure(
+            snapshot.input_posting.detail.as_deref(),
+            "input posting permission is not granted",
+        ));
+    }
+    if snapshot.target_control.state != PermissionCapabilityState::Available {
+        return Err(capability_failure(
+            snapshot.target_control.detail.as_deref(),
+            "target control permission is not granted",
+        ));
+    }
+    ensure_common_native_capabilities(snapshot)
+}
+
 fn ensure_recording_inactive(recorder_active: bool, profile_present: bool) -> Result<(), String> {
     if recorder_active || profile_present {
         Err("recording is already active".into())
@@ -832,7 +946,9 @@ pub fn run() {
             list_hotkey_statuses,
             playback_status,
             recording_status,
-            emergency_stop_hotkey
+            emergency_stop_hotkey,
+            platform_capabilities,
+            request_platform_capability
         ])
         .build(tauri::generate_context!())
         .expect("error while building Auto Macro Clicker");
@@ -883,6 +999,51 @@ mod tests {
             "stop or discard the active recording before changing macros"
         );
         assert!(ensure_recording_allows_action(false, "playback").is_ok());
+    }
+
+    fn available_capabilities() -> PlatformCapabilitySnapshot {
+        PlatformCapabilitySnapshot {
+            revision: 0,
+            recording: CapabilityStatus::new(PermissionCapabilityState::Available, None),
+            input_posting: CapabilityStatus::new(PermissionCapabilityState::Available, None),
+            target_control: CapabilityStatus::new(PermissionCapabilityState::Available, None),
+            hotkeys: CapabilityStatus::new(HotkeyCapabilityState::Available, None),
+            secure_input: CapabilityStatus::new(SecureInputState::Clear, None),
+            user_session: CapabilityStatus::new(UserSessionState::Active, None),
+            request_attempts: CapabilityRequestAttempts::default(),
+        }
+    }
+
+    #[test]
+    fn native_capability_preflight_fails_closed() {
+        let mut snapshot = available_capabilities();
+        assert!(ensure_recording_capabilities(&snapshot).is_ok());
+        assert!(ensure_playback_capabilities(&snapshot).is_ok());
+
+        snapshot.recording = CapabilityStatus::new(
+            PermissionCapabilityState::NotGranted,
+            Some("recording denied".into()),
+        );
+        assert_eq!(
+            ensure_recording_capabilities(&snapshot).unwrap_err(),
+            "recording denied"
+        );
+
+        snapshot.recording = CapabilityStatus::new(PermissionCapabilityState::Available, None);
+        snapshot.secure_input = CapabilityStatus::new(SecureInputState::Unknown, None);
+        assert!(ensure_recording_capabilities(&snapshot).is_err());
+        assert!(ensure_playback_capabilities(&snapshot).is_err());
+    }
+
+    #[test]
+    fn capability_request_attempts_are_idempotent() {
+        let mut attempts = CapabilityRequestAttempts::default();
+
+        assert!(attempts.mark(CapabilityRequestKind::Recording));
+        assert!(!attempts.mark(CapabilityRequestKind::Recording));
+        assert!(attempts.recording);
+        assert!(!attempts.input_posting);
+        assert!(!attempts.target_control);
     }
 
     #[test]

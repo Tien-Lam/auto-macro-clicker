@@ -8,7 +8,9 @@ import {
   parseJsonWithMetadata,
   validateSchemaV2ImportForMock,
 } from "./schema-v2-import-validation";
+import { playbackAvailability, recordingAvailability } from "./capability-policy";
 import type {
+  CapabilityRequestKind,
   EmergencyStopHotkeyStatus,
   EmergencyStopStatus,
   GamepadInfo,
@@ -19,6 +21,7 @@ import type {
   MacroImportInspection,
   MacroProfile,
   PlaybackStatus,
+  PlatformCapabilitySnapshot,
   RecordingEvent,
   RecordingEdit,
   RecordingStatus,
@@ -231,7 +234,45 @@ let mockStoreUsesV2 =
 let mockBackupAvailable = mockSchemaV2UpgradeEnabled;
 let mockPlaybackRunId = 0;
 let mockPlaybackIdleTimer: number | null = null;
+let mockCapabilityRevision = 0;
+const mockCapabilityRequestAttempts = {
+  recording: false,
+  inputPosting: false,
+  targetControl: false,
+};
 const mockListeners = new Map<string, Set<EventCallback<unknown>>>();
+
+function mockPlatformCapabilities(): PlatformCapabilitySnapshot {
+  const query = new URLSearchParams(window.location.search);
+  const permission = (name: "Recording" | "InputPosting" | "TargetControl") =>
+    query.has(`mock${name}NotGranted`)
+      ? { state: "notGranted" as const, detail: `${name} permission is not granted.` }
+      : { state: "available" as const, detail: null };
+  const emergency = mockEmergencyStopHotkeyStatus();
+  const snapshot: PlatformCapabilitySnapshot = {
+    revision: mockCapabilityRevision,
+    recording: permission("Recording"),
+    inputPosting: permission("InputPosting"),
+    targetControl: permission("TargetControl"),
+    hotkeys: emergency.registered
+      ? { state: "available", detail: null }
+      : { state: "error", detail: emergency.error ?? "Emergency stop unavailable." },
+    secureInput: query.has("mockSecureInputActive")
+      ? { state: "active", detail: "Protected input is active." }
+      : { state: "clear", detail: null },
+    userSession: query.has("mockUserSessionInactive")
+      ? { state: "inactive", detail: "The user session is inactive." }
+      : { state: "active", detail: null },
+    requestAttempts: { ...mockCapabilityRequestAttempts },
+  };
+  if (query.has("mockUnknownCapabilityState")) {
+    return {
+      ...snapshot,
+      recording: { state: "futureAuthorizationState", detail: null },
+    } as unknown as PlatformCapabilitySnapshot;
+  }
+  return snapshot;
+}
 
 export async function invoke<T>(command: string, args?: CommandArgs): Promise<T> {
   return mockInvoke<T>(command, args);
@@ -450,6 +491,8 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       return removed as T;
     }
     case "start_recording": {
+      const capability = recordingAvailability(mockPlatformCapabilities());
+      if (!capability.available) throw new Error(capability.reason ?? "Recording is unavailable.");
       assertCurrentEmergencyGeneration(args);
       if (emergencyStopDuringStartRecording) {
         throw new Error("native input command was cancelled by emergency stop");
@@ -556,6 +599,8 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
         edit: mockRecordingEdit,
       } as RecordingStatus as T;
     case "play_macro": {
+      const capability = playbackAvailability(mockPlatformCapabilities());
+      if (!capability.available) throw new Error(capability.reason ?? "Playback is unavailable.");
       assertCurrentEmergencyGeneration(args);
       assertCurrentTriggerRevision(args);
       if (mockRecording) {
@@ -637,9 +682,35 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       return mockPlayback as T;
     case "emergency_stop_hotkey":
       return mockEmergencyStopHotkeyStatus() as T;
+    case "platform_capabilities": {
+      const delayMs = Number(
+        new URLSearchParams(window.location.search).get("mockCapabilityDelayMs") ?? 0,
+      );
+      if (Number.isFinite(delayMs) && delayMs > 0) {
+        await new Promise((resolve) => window.setTimeout(resolve, Math.min(delayMs, 2_000)));
+      }
+      return mockPlatformCapabilities() as T;
+    }
+    case "request_platform_capability": {
+      const capability = args?.capability as CapabilityRequestKind;
+      if (!(["recording", "inputPosting", "targetControl"] as const).includes(capability)) {
+        throw new Error("unknown platform capability request");
+      }
+      if (mockCapabilityRequestAttempts[capability]) {
+        return mockPlatformCapabilities() as T;
+      }
+      mockCapabilityRequestAttempts[capability] = true;
+      mockCapabilityRevision += 1;
+      const snapshot = mockPlatformCapabilities();
+      emitMock("platform-capabilities:changed", snapshot);
+      return snapshot as T;
+    }
     case "trigger_health_status":
       return structuredClone(mockTriggerHealth) as T;
     case "list_targets":
+      if (new URLSearchParams(window.location.search).has("mockTargetListFailure")) {
+        throw new Error("Target enumeration failed.");
+      }
       return [
         {
           hwnd: 1001,

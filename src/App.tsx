@@ -29,12 +29,21 @@ import {
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   exportInactiveSchemaV2,
+  getPlatformCapabilities,
   importSchemaV2,
   inspectMacroImport,
   invoke,
   listen,
   listInactiveSchemaV2,
+  requestPlatformCapability,
 } from "./ipc";
+import {
+  failClosedPlatformCapabilities,
+  parsePlatformCapabilitySnapshot,
+  playbackAvailability,
+  recordingAvailability,
+  targetAvailability,
+} from "./capability-policy";
 import {
   createEmptyMacro,
   createInputStep,
@@ -53,6 +62,7 @@ import {
 } from "./macro-utils";
 import type { InputStepType } from "./macro-utils";
 import type {
+  CapabilityRequestKind,
   EmergencyStopHotkeyStatus,
   EmergencyStopStatus,
   GamepadStatus,
@@ -62,6 +72,7 @@ import type {
   MacroProfile,
   PlaybackConfig,
   PlaybackStatus,
+  PlatformCapabilitySnapshot,
   RecordingEvent,
   RecordingEdit,
   RecordingStatus,
@@ -163,6 +174,7 @@ export default function App() {
   const [inactiveSchemaV2, setInactiveSchemaV2] = useState<InactiveSchemaV2MacroSummary[]>([]);
   const [selectedInactiveKey, setSelectedInactiveKey] = useState<string | null>(null);
   const [targets, setTargets] = useState<TargetWindow[]>([]);
+  const [workspaceHydrated, setWorkspaceHydrated] = useState(false);
   const [gamepadStatus, setGamepadStatus] = useState<GamepadStatus>({
     revision: 0,
     availability: "initializing",
@@ -205,6 +217,9 @@ export default function App() {
     registered: false,
     error: "not loaded",
   });
+  const [platformCapabilities, setPlatformCapabilities] = useState<PlatformCapabilitySnapshot>(() =>
+    failClosedPlatformCapabilities("Native capabilities have not loaded yet."),
+  );
   const [status, setStatus] = useState("Ready");
   const [statusKind, setStatusKind] = useState<StatusKind>("info");
   const [schemaV2Upgrade, setSchemaV2Upgrade] = useState<SchemaV2UpgradeStatus | null>(null);
@@ -220,6 +235,8 @@ export default function App() {
   const emergencyEventVersion = useRef(0);
   const gamepadRevision = useRef(0);
   const triggerHealthRevision = useRef(0);
+  const capabilityRevision = useRef(0);
+  const workspaceLoadRevision = useRef(0);
   const emergencyGeneration = useRef(0);
   const emergencyStatusActive = useRef(false);
   const hotkeyStatusErrorActive = useRef(false);
@@ -227,6 +244,18 @@ export default function App() {
   const triggerHealthErrorActive = useRef(false);
 
   const gamepads = gamepadStatus.devices;
+  const recordCapability = useMemo(
+    () => recordingAvailability(platformCapabilities),
+    [platformCapabilities],
+  );
+  const runCapability = useMemo(
+    () => playbackAvailability(platformCapabilities),
+    [platformCapabilities],
+  );
+  const targetCapability = useMemo(
+    () => targetAvailability(platformCapabilities),
+    [platformCapabilities],
+  );
 
   const persistentHealthIssue = useMemo(() => {
     if (!emergencyHotkey.registered && emergencyHotkey.error !== "not loaded") {
@@ -332,19 +361,49 @@ export default function App() {
     [selected],
   );
 
-  const refreshTargets = useCallback(async () => {
-    const next = await invoke<TargetWindow[]>("list_targets");
-    setTargets(next);
+  const applyPlatformCapabilities = useCallback((snapshot: PlatformCapabilitySnapshot) => {
+    if (snapshot.revision < capabilityRevision.current) return;
+    capabilityRevision.current = snapshot.revision;
+    setPlatformCapabilities(snapshot);
   }, []);
 
+  const requestCapability = useCallback(
+    async (capability: CapabilityRequestKind) => {
+      const snapshot = await requestPlatformCapability(capability, capabilityRevision.current);
+      applyPlatformCapabilities(snapshot);
+      const authoritative = snapshot[capability];
+      if (authoritative.state === "available") {
+        showStatus("Native access is available.");
+      } else {
+        showStatus(
+          authoritative.detail ??
+            "Access was requested. Native work remains disabled until preflight reports available.",
+        );
+      }
+    },
+    [applyPlatformCapabilities, showStatus],
+  );
+
+  const refreshTargets = useCallback(async () => {
+    if (!targetCapability.available) {
+      showError(targetCapability.reason ?? "Target control is unavailable.");
+      return;
+    }
+    const next = await invoke<TargetWindow[]>("list_targets");
+    setTargets(next);
+    showStatus("Targets refreshed");
+  }, [showError, showStatus, targetCapability]);
+
   const load = useCallback(async () => {
+    const loadRevision = ++workspaceLoadRevision.current;
+    setWorkspaceHydrated(false);
     const playbackVersionBeforeLoad = playbackEventVersion.current;
     const recordingVersionBeforeLoad = recordingMutationVersion.current;
     const emergencyVersionBeforeLoad = emergencyEventVersion.current;
     const [
+      capabilityLoad,
       loadedMacros,
       loadedInactiveSchemaV2,
-      loadedTargets,
       loadedGamepadStatus,
       loadedHotkeyStatuses,
       loadedPlayback,
@@ -353,9 +412,19 @@ export default function App() {
       loadedTriggerHealth,
       loadedSchemaV2Upgrade,
     ] = await Promise.all([
+      getPlatformCapabilities().then(async (capabilities) => {
+        if (!targetAvailability(capabilities).available) {
+          return { capabilities, targets: [], targetError: null };
+        }
+        try {
+          const targets = await invoke<TargetWindow[]>("list_targets");
+          return { capabilities, targets, targetError: null };
+        } catch (error) {
+          return { capabilities, targets: [], targetError: errorMessage(error) };
+        }
+      }),
       invoke<MacroProfile[]>("list_macros"),
       listInactiveSchemaV2(),
-      invoke<TargetWindow[]>("list_targets"),
       invoke<GamepadStatus>("gamepad_status"),
       invoke<HotkeyRegistrationStatus[]>("list_hotkey_statuses"),
       invoke<PlaybackStatus>("playback_status"),
@@ -364,6 +433,11 @@ export default function App() {
       invoke<TriggerHealthStatus>("trigger_health_status"),
       invoke<SchemaV2UpgradeStatus>("schema_v2_upgrade_status"),
     ]);
+    if (loadRevision !== workspaceLoadRevision.current) {
+      return { inactiveSchemaV2: loadedInactiveSchemaV2 };
+    }
+    const loadedPlatformCapabilities = capabilityLoad.capabilities;
+    const loadedTargets = capabilityLoad.targets;
     const recordingMacro = loadedRecording.active
       ? (loadedRecording.macroProfile ??
         loadedMacros.find((macro) => macro.id === loadedRecording.macroId) ??
@@ -393,6 +467,7 @@ export default function App() {
           : hydratedMacros[0]?.id ?? null),
     );
     setTargets(loadedTargets);
+    applyPlatformCapabilities(loadedPlatformCapabilities);
     setSchemaV2Upgrade(loadedSchemaV2Upgrade);
     if (loadedGamepadStatus.revision >= gamepadRevision.current) {
       gamepadRevision.current = loadedGamepadStatus.revision;
@@ -438,8 +513,12 @@ export default function App() {
         showError(unavailableHotkeysMessage(loadedHotkeyStatuses));
       }
     }
+    setWorkspaceHydrated(true);
+    if (capabilityLoad.targetError && statusKindRef.current !== "error") {
+      showError(`Target discovery failed: ${capabilityLoad.targetError}`);
+    }
     return { inactiveSchemaV2: loadedInactiveSchemaV2 };
-  }, [showError, showStatus]);
+  }, [applyPlatformCapabilities, showError, showStatus]);
 
   useEffect(() => {
     let disposed = false;
@@ -515,6 +594,14 @@ export default function App() {
         if (!event.payload.registered) {
           showError(emergencyHotkeyUnavailableMessage(event.payload));
         }
+        getPlatformCapabilities(capabilityRevision.current)
+          .then(applyPlatformCapabilities)
+          .catch(showError);
+      }),
+      listen<PlatformCapabilitySnapshot>("platform-capabilities:changed", (event) => {
+        applyPlatformCapabilities(
+          parsePlatformCapabilitySnapshot(event.payload, capabilityRevision.current),
+        );
       }),
       listen<HotkeyRegistrationStatus[]>("trigger:status", (event) => {
         setHotkeyStatuses(event.payload);
@@ -570,7 +657,7 @@ export default function App() {
       disposed = true;
       for (const unlisten of unlisteners) unlisten();
     };
-  }, [load, showError, showStatus]);
+  }, [applyPlatformCapabilities, load, showError, showStatus]);
 
   const persistMacro = useCallback(
     async (macro: MacroProfile) => {
@@ -1035,12 +1122,25 @@ export default function App() {
   const canMoveDown = selectionIsContiguous &&
     selectedIndexes[selectedIndexes.length - 1] < (selected?.steps.length ?? 0) - 1 &&
     !stepQuery.trim();
-  const macroEditingLocked = recording || recordingPending;
+  const macroEditingLocked = !workspaceHydrated || recording || recordingPending;
   const targetValue =
     selected?.target.kind === "window" ? String(selected.target.hwnd) : "global";
   const triggerKind = selected?.trigger.kind ?? "manual";
   const nextTheme: Theme = theme === "light" ? "dark" : theme === "dark" ? "oled" : "light";
   const nextThemeLabel = nextTheme === "oled" ? "OLED" : nextTheme;
+  const capabilityIssues = [...new Set([
+    recordCapability.reason,
+    runCapability.reason,
+    targetCapability.reason,
+  ].filter((reason): reason is string => Boolean(reason)))];
+  const capabilityRequests = [...new Set([
+    recordCapability.request,
+    runCapability.request,
+    targetCapability.request,
+  ].filter((request): request is CapabilityRequestKind =>
+    request !== null && !platformCapabilities.requestAttempts[request]
+  ))];
+  const attemptedCapabilityRequest = Object.values(platformCapabilities.requestAttempts).some(Boolean);
 
   return (
     <div className="app-shell">
@@ -1251,7 +1351,7 @@ export default function App() {
                 aria-label="Target window"
                 value={targetValue}
                 onChange={(event) => updateTarget(event.target.value)}
-                disabled={macroEditingLocked}
+                disabled={macroEditingLocked || !targetCapability.available}
               >
                 <option value="global">Global target</option>
                 {targets.map((target) => (
@@ -1260,7 +1360,12 @@ export default function App() {
                   </option>
                 ))}
               </select>
-              <button className="icon-button" onClick={refreshTargets} title="Refresh targets">
+              <button
+                className="icon-button"
+                onClick={refreshTargets}
+                disabled={!targetCapability.available}
+                title="Refresh targets"
+              >
                 <RefreshCw size={16} />
               </button>
             </div>
@@ -1274,6 +1379,7 @@ export default function App() {
                   playbackPending ||
                   playback.state !== "idle" ||
                   (!recording && !emergencyHotkey.registered) ||
+                  (!recording && !recordCapability.available) ||
                   (!selected && recording)
                 }
               >
@@ -1300,7 +1406,8 @@ export default function App() {
                   recording ||
                   recordingPending ||
                   playbackPending ||
-                  !emergencyHotkey.registered
+                  !emergencyHotkey.registered ||
+                  !runCapability.available
                 }
               >
                 <Play size={16} />
@@ -1324,6 +1431,31 @@ export default function App() {
               </button>
             </div>
           </div>
+
+          {capabilityIssues.length > 0 && (
+            <div className="capability-alert" role="status" aria-live="polite">
+              <div>
+                <strong>Native controls unavailable:</strong>{" "}
+                <span>{capabilityIssues.join(" ")}</span>
+                {attemptedCapabilityRequest && (
+                  <span> Access was requested; authoritative preflight still controls availability.</span>
+                )}
+              </div>
+              {capabilityRequests.map((capability) => (
+                <button
+                  key={capability}
+                  className="secondary-button"
+                  onClick={() => requestCapability(capability).catch(showError)}
+                >
+                  Request {capability === "recording"
+                    ? "recording"
+                    : capability === "inputPosting"
+                      ? "input posting"
+                      : "target control"} access
+                </button>
+              ))}
+            </div>
+          )}
 
           {visibleIssue && (
             <div className="status-alert" role="alert" aria-live="assertive">
@@ -1408,7 +1540,7 @@ export default function App() {
               <button className="icon-button" onClick={() => moveSelection("down")} disabled={!canMoveDown || stepSavePending} title="Move selection down" aria-label="Move selection down">
                 <ChevronDown size={17} />
               </button>
-              <button className="secondary-button" aria-label="Replace selected input" onClick={startRerecording} disabled={!selectionIsContiguous || stepSavePending || !emergencyHotkey.registered}>
+              <button className="secondary-button" aria-label="Replace selected input" onClick={startRerecording} disabled={!selectionIsContiguous || stepSavePending || !recordCapability.available}>
                 <ListRestart size={15} /> Re-record
               </button>
               <button className="secondary-button danger-text" onClick={() => deleteSteps(selectedStepIds)} disabled={selectedStepIds.size === 0 || stepSavePending}>
@@ -1430,7 +1562,7 @@ export default function App() {
               onRecord={stepEditor.mode === "insert"
                 ? () => startInsertRecording(stepEditor.index)
                 : undefined}
-              recordingAvailable={emergencyHotkey.registered}
+              recordingAvailable={recordCapability.available}
               totalSteps={selected?.steps.length ?? 0}
             />
           )}
@@ -1521,6 +1653,9 @@ export default function App() {
         </span>
         <span title={emergencyHotkey.error ?? undefined}>
           Stop: {emergencyHotkey.registered ? emergencyHotkey.hotkey : "unavailable"}
+        </span>
+        <span title={capabilityIssues.join("\n") || undefined}>
+          Native: {recordCapability.available && runCapability.available ? "ready" : "limited"}
         </span>
         <span
           title={hotkeyStatuses

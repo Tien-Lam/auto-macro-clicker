@@ -371,6 +371,102 @@ pub struct TargetWindow {
     pub title: String,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum PermissionCapabilityState {
+    Available,
+    NotGranted,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum HotkeyCapabilityState {
+    Available,
+    Unavailable,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum SecureInputState {
+    Clear,
+    Active,
+    Unknown,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum UserSessionState {
+    Active,
+    Inactive,
+    Unknown,
+    Error,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CapabilityStatus<T> {
+    pub state: T,
+    pub detail: Option<String>,
+}
+
+impl<T> CapabilityStatus<T> {
+    pub fn new(state: T, detail: Option<String>) -> Self {
+        Self { state, detail }
+    }
+}
+
+pub type PermissionCapability = CapabilityStatus<PermissionCapabilityState>;
+pub type HotkeyCapability = CapabilityStatus<HotkeyCapabilityState>;
+pub type SecureInputCapability = CapabilityStatus<SecureInputState>;
+pub type UserSessionCapability = CapabilityStatus<UserSessionState>;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum CapabilityRequestKind {
+    Recording,
+    InputPosting,
+    TargetControl,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CapabilityRequestAttempts {
+    pub recording: bool,
+    pub input_posting: bool,
+    pub target_control: bool,
+}
+
+impl CapabilityRequestAttempts {
+    pub fn mark(&mut self, capability: CapabilityRequestKind) -> bool {
+        let attempted = match capability {
+            CapabilityRequestKind::Recording => &mut self.recording,
+            CapabilityRequestKind::InputPosting => &mut self.input_posting,
+            CapabilityRequestKind::TargetControl => &mut self.target_control,
+        };
+        if *attempted {
+            return false;
+        }
+        *attempted = true;
+        true
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PlatformCapabilitySnapshot {
+    pub revision: u64,
+    pub recording: PermissionCapability,
+    pub input_posting: PermissionCapability,
+    pub target_control: PermissionCapability,
+    pub hotkeys: HotkeyCapability,
+    pub secure_input: SecureInputCapability,
+    pub user_session: UserSessionCapability,
+    pub request_attempts: CapabilityRequestAttempts,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct GamepadInfo {

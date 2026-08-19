@@ -467,6 +467,33 @@ h2 {
   overflow-wrap: anywhere;
 }
 
+.capability-alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--panel-subtle);
+  padding: 10px 12px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.capability-alert > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.capability-alert strong {
+  color: var(--text);
+}
+
+.capability-alert .secondary-button {
+  flex: 0 0 auto;
+}
+
 .transport,
 .timeline-actions,
 .button-row {
@@ -1225,6 +1252,11 @@ textarea:focus-visible,
   .toolbar .target-control,
   .toolbar .transport {
     width: 100%;
+  }
+
+  .capability-alert {
+    align-items: stretch;
+    flex-direction: column;
   }
 
   .toolbar .target-control {
