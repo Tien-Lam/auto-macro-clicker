@@ -1,6 +1,9 @@
-use std::fmt;
+use std::{collections::HashSet, fmt};
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{
+    de::{DeserializeSeed, MapAccess, SeqAccess, Visitor},
+    Deserialize, Deserializer, Serialize, Serializer,
+};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -298,6 +301,16 @@ impl SchemaV2NativeKey {
             Self::Macos { .. } => MacroPlatform::Macos,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SchemaV2MouseButton {
+    Left,
+    Right,
+    Middle,
+    X1,
+    X2,
 }
 
 /// A finite JSON number. JSON cannot spell NaN or infinity, and the renderer
@@ -639,6 +652,411 @@ pub struct SchemaV2ScrollDelta {
     pub phase: SchemaV2ScrollPhase,
     pub momentum_phase: SchemaV2MomentumPhase,
     pub support: SchemaV2ScrollSupport,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum SchemaV2TriggerSpec {
+    Manual,
+    Hotkey {
+        combo: String,
+    },
+    GamepadButton {
+        device: Option<String>,
+        button: SchemaV2GamepadButton,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SchemaV2GamepadButton {
+    South,
+    East,
+    North,
+    West,
+    C,
+    Z,
+    LeftTrigger,
+    LeftTrigger2,
+    RightTrigger,
+    RightTrigger2,
+    Select,
+    Start,
+    Mode,
+    LeftThumb,
+    RightThumb,
+    DPadUp,
+    DPadDown,
+    DPadLeft,
+    DPadRight,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SchemaV2PlaybackConfig {
+    pub repeat_count: u32,
+    pub duration_ms: Option<JsonSafeU64>,
+    pub initial_delay_ms: JsonSafeU64,
+    pub repeat_delay_ms: JsonSafeU64,
+    pub timing_mode: SchemaV2TimingMode,
+    pub fixed_step_delay_ms: JsonSafeU64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SchemaV2TimingMode {
+    Recorded,
+    Fixed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum SchemaV2InputStep {
+    KeyDown {
+        id: String,
+        enabled: bool,
+        delay_ms: JsonSafeU64,
+        key: SchemaV2NativeKey,
+    },
+    KeyUp {
+        id: String,
+        enabled: bool,
+        delay_ms: JsonSafeU64,
+        key: SchemaV2NativeKey,
+    },
+    PointerMove {
+        id: String,
+        enabled: bool,
+        delay_ms: JsonSafeU64,
+        position: SchemaV2PointerPosition,
+    },
+    ButtonDown {
+        id: String,
+        enabled: bool,
+        delay_ms: JsonSafeU64,
+        button: SchemaV2MouseButton,
+        position: SchemaV2PointerPosition,
+    },
+    ButtonUp {
+        id: String,
+        enabled: bool,
+        delay_ms: JsonSafeU64,
+        button: SchemaV2MouseButton,
+        position: SchemaV2PointerPosition,
+    },
+    Scroll {
+        id: String,
+        enabled: bool,
+        delay_ms: JsonSafeU64,
+        position: SchemaV2PointerPosition,
+        scroll: SchemaV2ScrollDelta,
+    },
+    Wait {
+        id: String,
+        enabled: bool,
+        delay_ms: JsonSafeU64,
+        duration_ms: JsonSafeU64,
+    },
+}
+
+impl SchemaV2InputStep {
+    fn id(&self) -> &str {
+        match self {
+            Self::KeyDown { id, .. }
+            | Self::KeyUp { id, .. }
+            | Self::PointerMove { id, .. }
+            | Self::ButtonDown { id, .. }
+            | Self::ButtonUp { id, .. }
+            | Self::Scroll { id, .. }
+            | Self::Wait { id, .. } => id,
+        }
+    }
+
+    fn platform(&self) -> Option<MacroPlatform> {
+        match self {
+            Self::KeyDown { key, .. } | Self::KeyUp { key, .. } => Some(key.platform()),
+            Self::PointerMove { .. }
+            | Self::ButtonDown { .. }
+            | Self::ButtonUp { .. }
+            | Self::Scroll { .. } => Some(MacroPlatform::Macos),
+            Self::Wait { .. } => None,
+        }
+    }
+}
+
+/// Strict, complete schema-v2 import boundary. V2 remains inactive in the
+/// runtime store until migration and renderer synchronization explicitly enable
+/// it, but imports can already be validated and retained without coercion.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SchemaV2MacroProfile {
+    pub schema_version: SchemaVersion2,
+    pub platform: MacroPlatform,
+    pub id: String,
+    pub name: String,
+    pub target: SchemaV2TargetSpec,
+    pub trigger: SchemaV2TriggerSpec,
+    pub playback: SchemaV2PlaybackConfig,
+    pub steps: Vec<SchemaV2InputStep>,
+    pub notes: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SchemaV2ImportSummary {
+    pub platform: MacroPlatform,
+    pub id: String,
+    pub name: String,
+    pub active: bool,
+}
+
+impl SchemaV2MacroProfile {
+    fn validate(&self) -> Result<(), String> {
+        require_nonempty(&self.id, "macro id")?;
+        require_nonempty(&self.name, "macro name")?;
+        validate_target_identity(&self.target)?;
+        if self.target.platform() != self.platform {
+            return Err(format!(
+                "{} macro contains {} target identity",
+                self.platform,
+                self.target.platform()
+            ));
+        }
+        validate_trigger(&self.trigger)?;
+        if self.playback.repeat_count == 0 {
+            return Err("playback repeatCount must be at least 1".into());
+        }
+        if self
+            .playback
+            .duration_ms
+            .is_some_and(|value| value.get() == 0)
+        {
+            return Err("playback durationMs must be positive when present".into());
+        }
+        let mut step_ids = HashSet::with_capacity(self.steps.len());
+        for (index, step) in self.steps.iter().enumerate() {
+            require_nonempty(step.id(), &format!("step {} id", index + 1))?;
+            if !step_ids.insert(step.id()) {
+                return Err(format!("step {} duplicates id '{}'", index + 1, step.id()));
+            }
+            if let Some(step_platform) = step.platform() {
+                if step_platform != self.platform {
+                    return Err(format!(
+                        "{} macro contains {} native step at index {index}",
+                        self.platform, step_platform
+                    ));
+                }
+            }
+            if let SchemaV2InputStep::KeyDown { key, .. } | SchemaV2InputStep::KeyUp { key, .. } =
+                step
+            {
+                match key {
+                    SchemaV2NativeKey::Windows { label, .. }
+                    | SchemaV2NativeKey::Macos { label, .. } => {
+                        require_nonempty(label, &format!("step {} key label", index + 1))?;
+                    }
+                }
+            }
+        }
+        let created_at = parse_timestamp(&self.created_at, "createdAt")?;
+        let updated_at = parse_timestamp(&self.updated_at, "updatedAt")?;
+        if updated_at < created_at {
+            return Err("updatedAt must not be earlier than createdAt".into());
+        }
+        Ok(())
+    }
+
+    fn summary(&self) -> SchemaV2ImportSummary {
+        SchemaV2ImportSummary {
+            platform: self.platform,
+            id: self.id.clone(),
+            name: self.name.clone(),
+            active: false,
+        }
+    }
+}
+
+pub fn validate_schema_v2_import(raw: &str) -> Result<SchemaV2ImportSummary, String> {
+    reject_duplicate_json_fields(raw)?;
+    let profile: SchemaV2MacroProfile = serde_json::from_str(raw)
+        .map_err(|error| format!("schema v2 import is invalid: {error}"))?;
+    profile.validate()?;
+    Ok(profile.summary())
+}
+
+/// Serde's ordinary struct deserializers reject duplicate declared fields, but
+/// the custom target discriminator must inspect a `Value` before selecting its
+/// concrete variant. Reject duplicates recursively before that conversion so a
+/// later key can never hide an unknown or conflicting earlier discriminator.
+fn reject_duplicate_json_fields(raw: &str) -> Result<(), String> {
+    let mut deserializer = serde_json::Deserializer::from_str(raw);
+    RejectDuplicateJsonFields
+        .deserialize(&mut deserializer)
+        .and_then(|()| deserializer.end())
+        .map_err(|error| format!("schema v2 import is invalid: {error}"))
+}
+
+#[derive(Clone, Copy)]
+struct RejectDuplicateJsonFields;
+
+impl<'de> DeserializeSeed<'de> for RejectDuplicateJsonFields {
+    type Value = ();
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for RejectDuplicateJsonFields {
+    type Value = ();
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a JSON value without duplicate object fields")
+    }
+
+    fn visit_bool<E>(self, _value: bool) -> Result<Self::Value, E> {
+        Ok(())
+    }
+
+    fn visit_i64<E>(self, _value: i64) -> Result<Self::Value, E> {
+        Ok(())
+    }
+
+    fn visit_u64<E>(self, _value: u64) -> Result<Self::Value, E> {
+        Ok(())
+    }
+
+    fn visit_f64<E>(self, _value: f64) -> Result<Self::Value, E> {
+        Ok(())
+    }
+
+    fn visit_str<E>(self, _value: &str) -> Result<Self::Value, E> {
+        Ok(())
+    }
+
+    fn visit_string<E>(self, _value: String) -> Result<Self::Value, E> {
+        Ok(())
+    }
+
+    fn visit_none<E>(self) -> Result<Self::Value, E> {
+        Ok(())
+    }
+
+    fn visit_unit<E>(self) -> Result<Self::Value, E> {
+        Ok(())
+    }
+
+    fn visit_seq<A>(self, mut sequence: A) -> Result<Self::Value, A::Error>
+    where
+        A: SeqAccess<'de>,
+    {
+        while sequence.next_element_seed(self)?.is_some() {}
+        Ok(())
+    }
+
+    fn visit_map<A>(self, mut object: A) -> Result<Self::Value, A::Error>
+    where
+        A: MapAccess<'de>,
+    {
+        let mut fields = HashSet::new();
+        while let Some(field) = object.next_key::<String>()? {
+            if !fields.insert(field.clone()) {
+                return Err(serde::de::Error::custom(format!(
+                    "duplicate object field `{field}`"
+                )));
+            }
+            object.next_value_seed(self)?;
+        }
+        Ok(())
+    }
+}
+
+fn validate_target_identity(target: &SchemaV2TargetSpec) -> Result<(), String> {
+    match target {
+        SchemaV2TargetSpec::Global { .. } => Ok(()),
+        SchemaV2TargetSpec::Window {
+            target:
+                SchemaV2WindowTarget::Windows {
+                    hwnd,
+                    process_id,
+                    exe_name,
+                    exe_path,
+                    process_started_at,
+                    ..
+                },
+        } => {
+            if hwnd.get() == 0 || *process_id == 0 {
+                return Err("Windows window target requires nonzero hwnd and processId".into());
+            }
+            require_nonempty(exe_name, "Windows target exeName")?;
+            require_nonempty(exe_path, "Windows target exePath")?;
+            require_nonempty(process_started_at, "Windows target processStartedAt")
+        }
+        SchemaV2TargetSpec::Window {
+            target:
+                SchemaV2WindowTarget::Macos {
+                    window_id,
+                    process_id,
+                    bundle_id,
+                    executable_path,
+                    process_started_at,
+                    user_session_id,
+                    ..
+                },
+        } => {
+            if *window_id == 0 || *process_id == 0 {
+                return Err("macOS window target requires nonzero windowId and processId".into());
+            }
+            require_nonempty(bundle_id, "macOS target bundleId")?;
+            require_nonempty(executable_path, "macOS target executablePath")?;
+            require_nonempty(process_started_at, "macOS target processStartedAt")?;
+            require_nonempty(user_session_id, "macOS target userSessionId")
+        }
+    }
+}
+
+fn validate_trigger(trigger: &SchemaV2TriggerSpec) -> Result<(), String> {
+    match trigger {
+        SchemaV2TriggerSpec::Manual => Ok(()),
+        SchemaV2TriggerSpec::Hotkey { combo } => require_nonempty(combo, "hotkey combo"),
+        SchemaV2TriggerSpec::GamepadButton { device, .. } => {
+            if device.as_ref().is_some_and(|value| value.trim().is_empty()) {
+                return Err("gamepad device must be nonempty when present".into());
+            }
+            Ok(())
+        }
+    }
+}
+
+fn require_nonempty(value: &str, field: &str) -> Result<(), String> {
+    if value.trim().is_empty() {
+        Err(format!("{field} must be nonempty"))
+    } else {
+        Ok(())
+    }
+}
+
+fn parse_timestamp(
+    value: &str,
+    field: &str,
+) -> Result<chrono::DateTime<chrono::FixedOffset>, String> {
+    chrono::DateTime::parse_from_rfc3339(value)
+        .map_err(|_| format!("{field} must be an RFC 3339 timestamp"))
 }
 
 pub fn classify_stored_schema_v2_pointer(

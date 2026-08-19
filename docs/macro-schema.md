@@ -23,8 +23,9 @@ Version 1 stores:
 - Missing `schemaVersion` is treated as legacy version 1 and normalized before saving.
 - `schemaVersion: 1` is accepted and normalized before saving.
 - Versions newer than the app supports are rejected with a user-visible import error.
-- Imported macros always receive a new local `id`, `createdAt`, and `updatedAt`.
-- Imported steps always receive new local step IDs.
+- Imported editable schema-version 1 macros always receive a new local `id`,
+  `createdAt`, and `updatedAt`.
+- Imported editable schema-version 1 steps always receive new local step IDs.
 - Missing optional sections are filled with schema-version 1 defaults.
 - Imported or previously stored window targets without durable identity remain readable but are refused for replay until the user refreshes targets and reselects the intended window. This prevents stale HWND/PID reuse from redirecting input.
 - Numeric fields are bounded before save. Integer fields with Rust sizes smaller than JavaScript's safe integer range use the Rust bounds; `u64`-backed millisecond fields are capped at JavaScript's `Number.MAX_SAFE_INTEGER` for JSON precision safety. Imported `scanCode` values outside the Windows `u16` range are rejected instead of clamped to a potentially unrelated key.
@@ -290,3 +291,48 @@ invalid and an existing stored containing entry raw-preserved and inactive.
 Version-1 mouse coordinates and wheel deltas remain signed Windows integers in
 the unchanged `mouseMove`, `mouseDown`, `mouseUp`, and `wheel` payloads. They are
 never reinterpreted as Quartz points or schema-v2 scroll units.
+
+### Strict version-2 import boundary
+
+A complete version-2 profile has exactly these top-level fields:
+
+```text
+schemaVersion, platform, id, name, target, trigger, playback, steps,
+notes, createdAt, updatedAt
+```
+
+All are required, and unknown fields are rejected. `schemaVersion` must be `2`;
+`platform` must be `windows` or `macos`; IDs and names must be nonempty; and
+timestamps must be RFC 3339 values. Window targets require nonzero native window
+and process IDs plus every documented durable identity string. Target and native
+key platforms must match the profile platform.
+
+Version-2 playback requires explicit `repeatCount`, `durationMs`,
+`initialDelayMs`, `repeatDelayMs`, `timingMode`, and `fixedStepDelayMs` fields.
+Repeat count is at least one, an optional duration is positive, and millisecond
+values must fit the shared JSON-safe unsigned integer range.
+
+The defined step discriminators are `keyDown`, `keyUp`, `pointerMove`,
+`buttonDown`, `buttonUp`, `scroll`, and `wait`. Every step requires a nonempty
+`id`, `enabled`, and a JSON-safe `delayMs`. Key steps carry `key`; pointer and
+button steps carry `position`; scroll carries both `position` and `scroll`; and
+wait carries `durationMs`. Known trigger discriminators are `manual`, `hotkey`,
+and `gamepadButton`; their required bindings must be nonempty, and gamepad
+buttons must use the current supported-button vocabulary. Every object and
+variant is strict, including nested pointer, topology, key, scroll, support, and
+trigger payloads. Duplicate object fields are rejected recursively before any
+discriminator is interpreted, so a later key cannot hide an unknown earlier
+value.
+
+Schema version 2 is still runtime-inactive. A strictly valid known v2 import,
+whether native or foreign to the current host, is appended as an exact raw entry
+with `active: false`; it is excluded from editing, playback, recording, and
+triggers. Its original ID and JSON are retained because this boundary does not
+normalize inactive data. Export-all emits that raw entry, including numeric
+lexemes. Import rejects an ID already used by either an editable profile or a
+well-formed inactive/raw entry, preventing hidden profiles and ambiguous future
+activation. A malformed JSON value, duplicate field, missing/unknown platform,
+unknown discriminator, mixed platform, invalid durable identity, out-of-range
+number, or unknown nested field is rejected before persistence. Rejection leaves
+the in-memory sequence and the on-disk file byte-for-byte unchanged, and the host
+platform is never used to fill a missing value.
