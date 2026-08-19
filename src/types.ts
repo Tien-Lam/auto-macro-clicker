@@ -19,10 +19,15 @@ export const SCHEMA_V2_U32_MAX = 4_294_967_295;
 export const SCHEMA_V2_JSON_SAFE_U64_MAX = Number.MAX_SAFE_INTEGER;
 
 declare const schemaV2IntegerBrand: unique symbol;
+declare const schemaV2FiniteNumberBrand: unique symbol;
+const schemaV2DisplayTopologyBrand: unique symbol = Symbol("schemaV2DisplayTopology");
 export type SchemaV2U16 = number & { readonly [schemaV2IntegerBrand]: "u16" };
 export type SchemaV2U32 = number & { readonly [schemaV2IntegerBrand]: "u32" };
 export type SchemaV2JsonSafeU64 = number & {
   readonly [schemaV2IntegerBrand]: "jsonSafeU64";
+};
+export type SchemaV2FiniteNumber = number & {
+  readonly [schemaV2FiniteNumberBrand]: "finite";
 };
 
 function schemaV2UnsignedInteger<T extends number>(
@@ -53,6 +58,16 @@ export function schemaV2JsonSafeU64(
     SCHEMA_V2_JSON_SAFE_U64_MAX,
     field,
   );
+}
+
+export function schemaV2FiniteNumber(
+  value: number,
+  field = "schema v2 number",
+): SchemaV2FiniteNumber {
+  if (!Number.isFinite(value)) {
+    throw new Error(`${field} must be a finite number.`);
+  }
+  return (Object.is(value, -0) ? 0 : value) as SchemaV2FiniteNumber;
 }
 
 export type SchemaV2MacroOrigin =
@@ -104,6 +119,182 @@ export type SchemaV2NativeKeyFor<TPlatform extends MacroPlatform> = Extract<
   SchemaV2NativeKey,
   { platform: TPlatform }
 >;
+
+export type SchemaV2DisplayTopologyFingerprint = `sha256:${string}`;
+
+export interface SchemaV2DisplayBounds {
+  readonly x: SchemaV2FiniteNumber;
+  readonly y: SchemaV2FiniteNumber;
+  readonly width: SchemaV2FiniteNumber;
+  readonly height: SchemaV2FiniteNumber;
+}
+
+export interface SchemaV2DisplaySnapshot {
+  readonly displayId: SchemaV2U32;
+  readonly main: boolean;
+  readonly bounds: SchemaV2DisplayBounds;
+  readonly pixelsWide: SchemaV2U32;
+  readonly pixelsHigh: SchemaV2U32;
+  readonly pointsToPixelsX: SchemaV2FiniteNumber;
+  readonly pointsToPixelsY: SchemaV2FiniteNumber;
+}
+
+export interface SchemaV2DisplayTopology {
+  readonly fingerprint: SchemaV2DisplayTopologyFingerprint;
+  readonly displays: readonly SchemaV2DisplaySnapshot[];
+  readonly [schemaV2DisplayTopologyBrand]: true;
+}
+
+function schemaV2F64Bits(value: number): string {
+  const buffer = new ArrayBuffer(8);
+  const view = new DataView(buffer);
+  view.setFloat64(0, Object.is(value, -0) ? 0 : value, false);
+  return view.getBigUint64(0, false).toString(16).padStart(16, "0");
+}
+
+async function schemaV2Sha256(value: string): Promise<string> {
+  const digest = await globalThis.crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(value),
+  );
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join(
+    "",
+  );
+}
+
+function validateSchemaV2Display(display: SchemaV2DisplaySnapshot): SchemaV2DisplaySnapshot {
+  if (typeof display.main !== "boolean") {
+    throw new Error("Display main must be a boolean.");
+  }
+  const displayId = schemaV2U32(display.displayId, "displayId");
+  const pixelsWide = schemaV2U32(display.pixelsWide, "pixelsWide");
+  const pixelsHigh = schemaV2U32(display.pixelsHigh, "pixelsHigh");
+  const x = schemaV2FiniteNumber(display.bounds.x, "bounds.x");
+  const y = schemaV2FiniteNumber(display.bounds.y, "bounds.y");
+  const width = schemaV2FiniteNumber(display.bounds.width, "bounds.width");
+  const height = schemaV2FiniteNumber(display.bounds.height, "bounds.height");
+  const pointsToPixelsX = schemaV2FiniteNumber(
+    display.pointsToPixelsX,
+    "pointsToPixelsX",
+  );
+  const pointsToPixelsY = schemaV2FiniteNumber(
+    display.pointsToPixelsY,
+    "pointsToPixelsY",
+  );
+  if (width <= 0 || height <= 0) {
+    throw new Error("Display bounds must have positive width and height.");
+  }
+  if (!Number.isFinite(x + width) || !Number.isFinite(y + height)) {
+    throw new Error("Display bounds endpoints must remain finite.");
+  }
+  if (pixelsWide === 0 || pixelsHigh === 0) {
+    throw new Error("Display pixel dimensions must be positive.");
+  }
+  if (pointsToPixelsX <= 0 || pointsToPixelsY <= 0) {
+    throw new Error("Display point-to-pixel ratios must be positive.");
+  }
+
+  return Object.freeze({
+    displayId,
+    main: display.main,
+    bounds: Object.freeze({ x, y, width, height }),
+    pixelsWide,
+    pixelsHigh,
+    pointsToPixelsX,
+    pointsToPixelsY,
+  });
+}
+
+export async function createSchemaV2DisplayTopology(
+  input: readonly SchemaV2DisplaySnapshot[],
+  expectedFingerprint?: string,
+): Promise<SchemaV2DisplayTopology> {
+  if (input.length === 0) {
+    throw new Error("Display topology must contain at least one display.");
+  }
+  const displays = input.map(validateSchemaV2Display).sort((left, right) => {
+    return left.displayId - right.displayId;
+  });
+  if (displays.some((display, index) => index > 0 && displays[index - 1].displayId === display.displayId)) {
+    throw new Error("Display topology contains a duplicate displayId.");
+  }
+  if (displays.filter((display) => display.main).length !== 1) {
+    throw new Error("Display topology must contain exactly one main display.");
+  }
+
+  const canonical =
+    "amc-display-topology-v1" +
+    displays
+      .map((display) => {
+        return `|${[
+          display.displayId,
+          display.main ? 1 : 0,
+          schemaV2F64Bits(display.bounds.x),
+          schemaV2F64Bits(display.bounds.y),
+          schemaV2F64Bits(display.bounds.width),
+          schemaV2F64Bits(display.bounds.height),
+          display.pixelsWide,
+          display.pixelsHigh,
+          schemaV2F64Bits(display.pointsToPixelsX),
+          schemaV2F64Bits(display.pointsToPixelsY),
+        ].join(":")}`;
+      })
+      .join("");
+  const fingerprint = `sha256:${await schemaV2Sha256(canonical)}` as const;
+  if (expectedFingerprint !== undefined && expectedFingerprint !== fingerprint) {
+    throw new Error("Display topology fingerprint does not match its canonical display snapshot.");
+  }
+
+  const topology = {
+    fingerprint,
+    displays: Object.freeze(displays),
+  } as Omit<SchemaV2DisplayTopology, typeof schemaV2DisplayTopologyBrand> &
+    Partial<Pick<SchemaV2DisplayTopology, typeof schemaV2DisplayTopologyBrand>>;
+  Object.defineProperty(topology, schemaV2DisplayTopologyBrand, { value: true });
+  return Object.freeze(topology) as SchemaV2DisplayTopology;
+}
+
+export interface SchemaV2PointerPosition {
+  readonly space: "macosQuartzGlobalPoints";
+  readonly x: SchemaV2FiniteNumber;
+  readonly y: SchemaV2FiniteNumber;
+  readonly topology: SchemaV2DisplayTopology;
+}
+
+export type SchemaV2PointerMappingStatus =
+  | "exact"
+  | "outOfBounds"
+  | "ambiguous"
+  | "topologyChanged";
+
+export type SchemaV2ScrollAxis = "vertical" | "horizontal";
+export type SchemaV2ScrollUnit = "line" | "pixel";
+export type SchemaV2MomentumPhase =
+  | "none"
+  | "began"
+  | "changed"
+  | "ended"
+  | "cancelled"
+  | "mayBegin";
+export type SchemaV2ScrollPhase = SchemaV2MomentumPhase;
+
+// Diagnostic metadata never authorizes dispatch; the native backend must still
+// pass its current capability, destination, topology, and lifecycle gates.
+export type SchemaV2ScrollSupport =
+  | { status: "supported" }
+  | { status: "unverified"; reason: string }
+  | { status: "unsupported"; reason: string };
+
+export interface SchemaV2ScrollDelta {
+  axis: SchemaV2ScrollAxis;
+  unit: SchemaV2ScrollUnit;
+  delta: SchemaV2FiniteNumber;
+  precise: boolean;
+  directionInvertedFromDevice: boolean;
+  phase: SchemaV2ScrollPhase;
+  momentumPhase: SchemaV2MomentumPhase;
+  support: SchemaV2ScrollSupport;
+}
 
 export type TriggerSpec =
   | { kind: "manual" }

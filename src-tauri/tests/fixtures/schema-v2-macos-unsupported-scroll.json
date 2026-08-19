@@ -1,0 +1,28 @@
+[
+  {
+    "axis": "horizontal",
+    "unit": "pixel",
+    "delta": -0.75,
+    "precise": true,
+    "directionInvertedFromDevice": true,
+    "phase": "changed",
+    "momentumPhase": "changed",
+    "support": {
+      "status": "unsupported",
+      "reason": "horizontal momentum scroll is outside the initial macOS support envelope"
+    }
+  },
+  {
+    "axis": "vertical",
+    "unit": "pixel",
+    "delta": 12.5,
+    "precise": true,
+    "directionInvertedFromDevice": false,
+    "phase": "none",
+    "momentumPhase": "none",
+    "support": {
+      "status": "unverified",
+      "reason": "physical precision-scroll behavior awaits final interactive validation"
+    }
+  }
+]

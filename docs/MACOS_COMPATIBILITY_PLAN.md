@@ -417,8 +417,11 @@ playback:
 - set the pointer, read it back, then repeat target and cancellation checks before
   posting the button or scroll event.
 
-The feasibility spike must confirm Quartz point/pixel and origin behavior across
-Retina and mixed-scale displays before the final JSON shape is frozen.
+The JSON shape is frozen conservatively from public Quartz semantics and the
+automated Phase 0 refusal rules. Retina, mixed-scale, negative-origin, and
+reordered-display behavior remains explicitly unverified, and macOS pointer
+dispatch stays disabled until those live rows pass in the final interactive
+validation phase.
 
 For scroll, store axis, unit (`line` or `pixel`), and signed delta. Version 1
 Windows wheel steps remain Windows-native. The initial macOS player may accept only

@@ -2,6 +2,7 @@ use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 pub const MACRO_SCHEMA_VERSION_V2: u32 = 2;
 pub const JSON_SAFE_UNSIGNED_INTEGER_MAX: u64 = 9_007_199_254_740_991;
@@ -299,6 +300,357 @@ impl SchemaV2NativeKey {
     }
 }
 
+/// A finite JSON number. JSON cannot spell NaN or infinity, and the renderer
+/// contract applies the same restriction before constructing v2 payloads.
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+pub struct FiniteF64(f64);
+
+impl FiniteF64 {
+    pub fn new(value: f64) -> Result<Self, String> {
+        if value.is_finite() {
+            // Treat negative zero as the same coordinate/value as positive zero
+            // so equivalent topologies have one fingerprint.
+            Ok(Self(if value == 0.0 { 0.0 } else { value }))
+        } else {
+            Err("value must be a finite JSON number".into())
+        }
+    }
+
+    pub const fn get(self) -> f64 {
+        self.0
+    }
+}
+
+impl Serialize for FiniteF64 {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_f64(self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for FiniteF64 {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Self::new(f64::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SchemaV2DisplayBounds {
+    x: FiniteF64,
+    y: FiniteF64,
+    width: FiniteF64,
+    height: FiniteF64,
+}
+
+impl SchemaV2DisplayBounds {
+    pub fn new(x: f64, y: f64, width: f64, height: f64) -> Result<Self, String> {
+        let bounds = Self {
+            x: FiniteF64::new(x)?,
+            y: FiniteF64::new(y)?,
+            width: FiniteF64::new(width)?,
+            height: FiniteF64::new(height)?,
+        };
+        bounds.validate()?;
+        Ok(bounds)
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        if self.width.get() <= 0.0 || self.height.get() <= 0.0 {
+            return Err("display bounds must have positive width and height".into());
+        }
+        if !(self.x.get() + self.width.get()).is_finite()
+            || !(self.y.get() + self.height.get()).is_finite()
+        {
+            return Err("display bounds endpoints must remain finite".into());
+        }
+        Ok(())
+    }
+
+    fn contains(&self, x: f64, y: f64) -> bool {
+        x >= self.x.get()
+            && x < self.x.get() + self.width.get()
+            && y >= self.y.get()
+            && y < self.y.get() + self.height.get()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SchemaV2DisplaySnapshot {
+    display_id: u32,
+    main: bool,
+    bounds: SchemaV2DisplayBounds,
+    pixels_wide: u32,
+    pixels_high: u32,
+    points_to_pixels_x: FiniteF64,
+    points_to_pixels_y: FiniteF64,
+}
+
+impl SchemaV2DisplaySnapshot {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        display_id: u32,
+        main: bool,
+        bounds: SchemaV2DisplayBounds,
+        pixels_wide: u32,
+        pixels_high: u32,
+        points_to_pixels_x: f64,
+        points_to_pixels_y: f64,
+    ) -> Result<Self, String> {
+        let display = Self {
+            display_id,
+            main,
+            bounds,
+            pixels_wide,
+            pixels_high,
+            points_to_pixels_x: FiniteF64::new(points_to_pixels_x)?,
+            points_to_pixels_y: FiniteF64::new(points_to_pixels_y)?,
+        };
+        display.validate()?;
+        Ok(display)
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        self.bounds.validate()?;
+        if self.pixels_wide == 0 || self.pixels_high == 0 {
+            return Err("display pixel dimensions must be positive".into());
+        }
+        if self.points_to_pixels_x.get() <= 0.0 || self.points_to_pixels_y.get() <= 0.0 {
+            return Err("display point-to-pixel ratios must be positive".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaV2DisplayTopology {
+    fingerprint: String,
+    displays: Vec<SchemaV2DisplaySnapshot>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RawSchemaV2DisplayTopology {
+    fingerprint: String,
+    displays: Vec<SchemaV2DisplaySnapshot>,
+}
+
+impl SchemaV2DisplayTopology {
+    pub fn new(mut displays: Vec<SchemaV2DisplaySnapshot>) -> Result<Self, String> {
+        validate_and_sort_displays(&mut displays)?;
+        let fingerprint = topology_fingerprint(&displays);
+        Ok(Self {
+            fingerprint,
+            displays,
+        })
+    }
+
+    pub fn fingerprint(&self) -> &str {
+        &self.fingerprint
+    }
+
+    pub fn displays(&self) -> &[SchemaV2DisplaySnapshot] {
+        &self.displays
+    }
+}
+
+impl<'de> Deserialize<'de> for SchemaV2DisplayTopology {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = RawSchemaV2DisplayTopology::deserialize(deserializer)?;
+        let topology = Self::new(raw.displays).map_err(serde::de::Error::custom)?;
+        if raw.fingerprint != topology.fingerprint {
+            return Err(serde::de::Error::custom(
+                "display topology fingerprint does not match its canonical display snapshot",
+            ));
+        }
+        Ok(topology)
+    }
+}
+
+fn validate_and_sort_displays(displays: &mut [SchemaV2DisplaySnapshot]) -> Result<(), String> {
+    if displays.is_empty() {
+        return Err("display topology must contain at least one display".into());
+    }
+    for display in displays.iter() {
+        display.validate()?;
+    }
+    displays.sort_unstable_by_key(|display| display.display_id);
+    if displays
+        .windows(2)
+        .any(|pair| pair[0].display_id == pair[1].display_id)
+    {
+        return Err("display topology contains a duplicate displayId".into());
+    }
+    if displays.iter().filter(|display| display.main).count() != 1 {
+        return Err("display topology must contain exactly one main display".into());
+    }
+    Ok(())
+}
+
+fn topology_fingerprint(displays: &[SchemaV2DisplaySnapshot]) -> String {
+    let mut canonical = String::from("amc-display-topology-v1");
+    for display in displays {
+        use std::fmt::Write as _;
+        write!(
+            canonical,
+            "|{}:{}:{:016x}:{:016x}:{:016x}:{:016x}:{}:{}:{:016x}:{:016x}",
+            display.display_id,
+            u8::from(display.main),
+            display.bounds.x.get().to_bits(),
+            display.bounds.y.get().to_bits(),
+            display.bounds.width.get().to_bits(),
+            display.bounds.height.get().to_bits(),
+            display.pixels_wide,
+            display.pixels_high,
+            display.points_to_pixels_x.get().to_bits(),
+            display.points_to_pixels_y.get().to_bits(),
+        )
+        .expect("writing to a String cannot fail");
+    }
+    format!("sha256:{:x}", Sha256::digest(canonical.as_bytes()))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SchemaV2PointerSpace {
+    MacosQuartzGlobalPoints,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SchemaV2PointerPosition {
+    pub space: SchemaV2PointerSpace,
+    pub x: FiniteF64,
+    pub y: FiniteF64,
+    pub topology: SchemaV2DisplayTopology,
+}
+
+impl SchemaV2PointerPosition {
+    pub fn macos_quartz_global(
+        x: f64,
+        y: f64,
+        topology: SchemaV2DisplayTopology,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            space: SchemaV2PointerSpace::MacosQuartzGlobalPoints,
+            x: FiniteF64::new(x)?,
+            y: FiniteF64::new(y)?,
+            topology,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SchemaV2PointerMappingStatus {
+    Exact,
+    OutOfBounds,
+    Ambiguous,
+    TopologyChanged,
+}
+
+pub fn classify_macos_pointer_mapping(
+    recorded: &SchemaV2PointerPosition,
+    current: &SchemaV2DisplayTopology,
+) -> SchemaV2PointerMappingStatus {
+    if recorded.topology.fingerprint != current.fingerprint {
+        return SchemaV2PointerMappingStatus::TopologyChanged;
+    }
+    match current
+        .displays
+        .iter()
+        .filter(|display| display.bounds.contains(recorded.x.get(), recorded.y.get()))
+        .count()
+    {
+        0 => SchemaV2PointerMappingStatus::OutOfBounds,
+        1 => SchemaV2PointerMappingStatus::Exact,
+        _ => SchemaV2PointerMappingStatus::Ambiguous,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SchemaV2ScrollAxis {
+    Vertical,
+    Horizontal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SchemaV2ScrollUnit {
+    Line,
+    Pixel,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SchemaV2MomentumPhase {
+    None,
+    Began,
+    Changed,
+    Ended,
+    Cancelled,
+    MayBegin,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SchemaV2ScrollPhase {
+    None,
+    Began,
+    Changed,
+    Ended,
+    Cancelled,
+    MayBegin,
+}
+
+/// Stored support metadata is diagnostic only. A backend must still apply its
+/// current capability and safety gates before dispatch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "status",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum SchemaV2ScrollSupport {
+    Supported,
+    Unverified { reason: String },
+    Unsupported { reason: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SchemaV2ScrollDelta {
+    pub axis: SchemaV2ScrollAxis,
+    pub unit: SchemaV2ScrollUnit,
+    pub delta: FiniteF64,
+    pub precise: bool,
+    pub direction_inverted_from_device: bool,
+    pub phase: SchemaV2ScrollPhase,
+    pub momentum_phase: SchemaV2MomentumPhase,
+    pub support: SchemaV2ScrollSupport,
+}
+
+pub fn classify_stored_schema_v2_pointer(
+    raw: Value,
+) -> StoredSchemaV2Value<SchemaV2PointerPosition> {
+    classify_stored_schema_v2(raw)
+}
+
+pub fn classify_stored_schema_v2_scroll(raw: Value) -> StoredSchemaV2Value<SchemaV2ScrollDelta> {
+    classify_stored_schema_v2(raw)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlatformContractError {
     ForeignMacro {
@@ -448,7 +800,28 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::model::{MacroProfile, CURRENT_MACRO_SCHEMA_VERSION};
+    use crate::model::{InputStep, MacroProfile, CURRENT_MACRO_SCHEMA_VERSION};
+
+    fn display(
+        id: u32,
+        main: bool,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        scale: f64,
+    ) -> SchemaV2DisplaySnapshot {
+        SchemaV2DisplaySnapshot::new(
+            id,
+            main,
+            SchemaV2DisplayBounds::new(x, y, width, height).unwrap(),
+            (width * scale) as u32,
+            (height * scale) as u32,
+            scale,
+            scale,
+        )
+        .unwrap()
+    }
 
     #[test]
     fn v2_origin_requires_an_explicit_known_platform_and_exact_version() {
@@ -704,5 +1077,302 @@ mod tests {
             classify_stored_schema_v2_target(oversized_target.clone()),
             StoredSchemaV2Value::Unsupported { raw, .. } if raw == oversized_target
         ));
+    }
+
+    #[test]
+    fn mixed_display_pointer_fixture_is_canonical_and_exact() {
+        let pointer: SchemaV2PointerPosition = serde_json::from_str(include_str!(
+            "../tests/fixtures/schema-v2-macos-mixed-display-pointer.json"
+        ))
+        .unwrap();
+
+        assert_eq!(pointer.space, SchemaV2PointerSpace::MacosQuartzGlobalPoints);
+        assert_eq!(pointer.topology.displays()[0].display_id, 10);
+        assert_eq!(pointer.topology.displays()[1].display_id, 20);
+        assert_eq!(
+            pointer.topology.fingerprint(),
+            "sha256:e4023db1efb9ee841a17b4f0b1df9acf14af2153f6b91e0236214ee22b08a3e0"
+        );
+        assert_eq!(
+            classify_macos_pointer_mapping(&pointer, &pointer.topology),
+            SchemaV2PointerMappingStatus::Exact
+        );
+    }
+
+    #[test]
+    fn pointer_mapping_distinguishes_unsafe_topology_states() {
+        let base =
+            SchemaV2DisplayTopology::new(vec![display(10, true, 0.0, 0.0, 100.0, 100.0, 2.0)])
+                .unwrap();
+        let out_of_bounds =
+            SchemaV2PointerPosition::macos_quartz_global(150.0, 50.0, base.clone()).unwrap();
+        assert_eq!(
+            classify_macos_pointer_mapping(&out_of_bounds, &base),
+            SchemaV2PointerMappingStatus::OutOfBounds
+        );
+        let upper_edge =
+            SchemaV2PointerPosition::macos_quartz_global(100.0, 50.0, base.clone()).unwrap();
+        let inside_edge =
+            SchemaV2PointerPosition::macos_quartz_global(99.999, 50.0, base.clone()).unwrap();
+        assert_eq!(
+            classify_macos_pointer_mapping(&upper_edge, &base),
+            SchemaV2PointerMappingStatus::OutOfBounds
+        );
+        assert_eq!(
+            classify_macos_pointer_mapping(&inside_edge, &base),
+            SchemaV2PointerMappingStatus::Exact
+        );
+
+        let overlapping = SchemaV2DisplayTopology::new(vec![
+            display(10, true, 0.0, 0.0, 100.0, 100.0, 2.0),
+            display(20, false, 25.0, 25.0, 100.0, 100.0, 1.0),
+        ])
+        .unwrap();
+        let ambiguous =
+            SchemaV2PointerPosition::macos_quartz_global(50.0, 50.0, overlapping.clone()).unwrap();
+        assert_eq!(
+            classify_macos_pointer_mapping(&ambiguous, &overlapping),
+            SchemaV2PointerMappingStatus::Ambiguous
+        );
+
+        let changed =
+            SchemaV2DisplayTopology::new(vec![display(10, true, 0.0, 0.0, 100.0, 100.0, 1.0)])
+                .unwrap();
+        let recorded =
+            SchemaV2PointerPosition::macos_quartz_global(50.0, 50.0, base.clone()).unwrap();
+        assert_eq!(
+            classify_macos_pointer_mapping(&recorded, &changed),
+            SchemaV2PointerMappingStatus::TopologyChanged
+        );
+    }
+
+    #[test]
+    fn topology_rejects_empty_duplicate_and_tampered_snapshots() {
+        assert!(SchemaV2DisplayTopology::new(Vec::new()).is_err());
+        assert!(SchemaV2DisplayBounds::new(f64::MAX, 0.0, f64::MAX, 100.0).is_err());
+        assert!(SchemaV2DisplayBounds::new(0.0, 0.0, 0.0, 100.0).is_err());
+        assert!(SchemaV2DisplaySnapshot::new(
+            10,
+            true,
+            SchemaV2DisplayBounds::new(0.0, 0.0, 100.0, 100.0).unwrap(),
+            0,
+            200,
+            2.0,
+            2.0,
+        )
+        .is_err());
+        assert!(SchemaV2DisplaySnapshot::new(
+            10,
+            true,
+            SchemaV2DisplayBounds::new(0.0, 0.0, 100.0, 100.0).unwrap(),
+            200,
+            200,
+            0.0,
+            2.0,
+        )
+        .is_err());
+        assert!(SchemaV2DisplayTopology::new(vec![display(
+            10, false, 0.0, 0.0, 100.0, 100.0, 2.0,
+        )])
+        .is_err());
+        assert!(SchemaV2DisplayTopology::new(vec![
+            display(10, true, 0.0, 0.0, 100.0, 100.0, 2.0),
+            display(10, false, 100.0, 0.0, 100.0, 100.0, 1.0),
+        ])
+        .is_err());
+
+        let raw = json!({
+            "space": "macosQuartzGlobalPoints",
+            "x": 1,
+            "y": 1,
+            "topology": {
+                "fingerprint": "sha256:not-the-snapshot",
+                "displays": [{
+                    "displayId": 10,
+                    "main": true,
+                    "bounds": { "x": 0, "y": 0, "width": 100, "height": 100 },
+                    "pixelsWide": 200,
+                    "pixelsHigh": 200,
+                    "pointsToPixelsX": 2,
+                    "pointsToPixelsY": 2
+                }]
+            }
+        });
+        assert!(matches!(
+            classify_stored_schema_v2_pointer(raw.clone()),
+            StoredSchemaV2Value::Unsupported { raw: preserved, .. } if preserved == raw
+        ));
+
+        let mut nested_extra = serde_json::from_str::<Value>(include_str!(
+            "../tests/fixtures/schema-v2-macos-mixed-display-pointer.json"
+        ))
+        .unwrap();
+        nested_extra["topology"]["displays"][0]["futureField"] = json!(true);
+        assert!(matches!(
+            classify_stored_schema_v2_pointer(nested_extra.clone()),
+            StoredSchemaV2Value::Unsupported { raw, .. } if raw == nested_extra
+        ));
+    }
+
+    #[test]
+    fn topology_fingerprint_is_stable_across_enumeration_order() {
+        let main = display(10, true, 0.0, 0.0, 1512.0, 982.0, 2.0);
+        let secondary = display(20, false, -1920.0, -200.0, 1920.0, 1080.0, 1.0);
+        let ordered = SchemaV2DisplayTopology::new(vec![main.clone(), secondary.clone()]).unwrap();
+        let reversed = SchemaV2DisplayTopology::new(vec![secondary, main]).unwrap();
+
+        assert_eq!(ordered.fingerprint(), reversed.fingerprint());
+        assert_eq!(ordered.displays(), reversed.displays());
+    }
+
+    #[test]
+    fn unsupported_scroll_fixture_preserves_axis_precision_and_momentum() {
+        let scrolls: Vec<SchemaV2ScrollDelta> = serde_json::from_str(include_str!(
+            "../tests/fixtures/schema-v2-macos-unsupported-scroll.json"
+        ))
+        .unwrap();
+
+        assert_eq!(scrolls[0].axis, SchemaV2ScrollAxis::Horizontal);
+        assert_eq!(scrolls[0].unit, SchemaV2ScrollUnit::Pixel);
+        assert_eq!(scrolls[0].delta.get(), -0.75);
+        assert!(scrolls[0].precise);
+        assert!(scrolls[0].direction_inverted_from_device);
+        assert_eq!(scrolls[0].phase, SchemaV2ScrollPhase::Changed);
+        assert_eq!(scrolls[0].momentum_phase, SchemaV2MomentumPhase::Changed);
+        assert!(matches!(
+            scrolls[0].support,
+            SchemaV2ScrollSupport::Unsupported { .. }
+        ));
+        assert_eq!(scrolls[1].delta.get(), 12.5);
+        assert!(matches!(
+            scrolls[1].support,
+            SchemaV2ScrollSupport::Unverified { .. }
+        ));
+    }
+
+    #[test]
+    fn unknown_pointer_and_scroll_values_remain_exact_raw_values() {
+        let pointer = json!({
+            "space": "futureSpatialCoordinates",
+            "x": 1,
+            "y": 2,
+            "topology": { "fingerprint": "future", "displays": [] }
+        });
+        let scroll = json!({
+            "axis": "vertical",
+            "unit": "degree",
+            "delta": 1.25,
+            "precise": true,
+            "directionInvertedFromDevice": false,
+            "phase": "changed",
+            "momentumPhase": "none",
+            "support": { "status": "unverified", "reason": "future" }
+        });
+
+        assert!(matches!(
+            classify_stored_schema_v2_pointer(pointer.clone()),
+            StoredSchemaV2Value::Unsupported { raw, .. } if raw == pointer
+        ));
+        assert!(matches!(
+            classify_stored_schema_v2_scroll(scroll.clone()),
+            StoredSchemaV2Value::Unsupported { raw, .. } if raw == scroll
+        ));
+
+        for (field, value) in [
+            ("axis", json!("diagonal")),
+            ("phase", json!("futurePhase")),
+            ("momentumPhase", json!("futureMomentum")),
+        ] {
+            let mut extended = json!({
+                "axis": "vertical",
+                "unit": "line",
+                "delta": -3,
+                "precise": false,
+                "directionInvertedFromDevice": false,
+                "phase": "none",
+                "momentumPhase": "none",
+                "support": { "status": "unverified", "reason": "live validation pending" }
+            });
+            extended[field] = value;
+            assert!(matches!(
+                classify_stored_schema_v2_scroll(extended.clone()),
+                StoredSchemaV2Value::Unsupported { raw, .. } if raw == extended
+            ));
+        }
+
+        for extended in [
+            json!({
+                "axis": "vertical",
+                "unit": "line",
+                "delta": -3,
+                "precise": false,
+                "directionInvertedFromDevice": false,
+                "phase": "none",
+                "momentumPhase": "none",
+                "support": { "status": "futureStatus" }
+            }),
+            json!({
+                "axis": "vertical",
+                "unit": "line",
+                "delta": -3,
+                "precise": false,
+                "directionInvertedFromDevice": false,
+                "phase": "none",
+                "momentumPhase": "none",
+                "support": {
+                    "status": "unverified",
+                    "reason": "live validation pending",
+                    "futureField": true
+                }
+            }),
+        ] {
+            assert!(matches!(
+                classify_stored_schema_v2_scroll(extended.clone()),
+                StoredSchemaV2Value::Unsupported { raw, .. } if raw == extended
+            ));
+        }
+    }
+
+    #[test]
+    fn defining_v2_pointer_and_scroll_does_not_rewrite_windows_v1_steps() {
+        let pointer = InputStep::MouseMove {
+            id: "pointer-1".into(),
+            enabled: true,
+            delay_ms: 7,
+            x: -123,
+            y: 456,
+        };
+        let wheel = InputStep::Wheel {
+            id: "wheel-1".into(),
+            enabled: true,
+            delay_ms: 8,
+            delta: -120,
+            x: -123,
+            y: 456,
+        };
+
+        assert_eq!(
+            serde_json::to_value(pointer).unwrap(),
+            json!({
+                "type": "mouseMove",
+                "id": "pointer-1",
+                "enabled": true,
+                "delayMs": 7,
+                "x": -123,
+                "y": 456
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(wheel).unwrap(),
+            json!({
+                "type": "wheel",
+                "id": "wheel-1",
+                "enabled": true,
+                "delayMs": 8,
+                "delta": -120,
+                "x": -123,
+                "y": 456
+            })
+        );
     }
 }
