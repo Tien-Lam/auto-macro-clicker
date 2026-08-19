@@ -251,10 +251,6 @@ impl Recorder {
         Ok(capture)
     }
 
-    pub fn discard(&self) -> Result<(), String> {
-        self.discard_active().map(|_| ())
-    }
-
     pub fn discard_active(&self) -> Result<bool, String> {
         let mut active = self.handle.lock();
         let had_pending_steps = self.pending_steps.take().is_some();
