@@ -1,0 +1,96 @@
+[
+  {
+    "schemaVersion": 1,
+    "id": "windows-v1-boundaries",
+    "name": "Windows v1 native boundaries",
+    "target": {
+      "kind": "window",
+      "hwnd": 9007199254740991,
+      "processId": 4294967295,
+      "exeName": "boundary.exe",
+      "exePath": "C:\\Fixtures\\boundary.exe",
+      "processStartedAt": "133700000000000001",
+      "title": "Boundary target"
+    },
+    "trigger": {
+      "kind": "gamepadButton",
+      "device": null,
+      "button": "DPadRight"
+    },
+    "playback": {
+      "repeatCount": 4294967295,
+      "durationMs": 9007199254740991,
+      "initialDelayMs": 9007199254740991,
+      "repeatDelayMs": 9007199254740991,
+      "timingMode": "fixed",
+      "fixedStepDelayMs": 9007199254740991
+    },
+    "steps": [
+      {
+        "type": "keyDown",
+        "id": "v1-key-min",
+        "enabled": true,
+        "delayMs": 0,
+        "vk": 0,
+        "scanCode": 0,
+        "extended": false,
+        "label": "Minimum native key"
+      },
+      {
+        "type": "keyUp",
+        "id": "v1-key-max",
+        "enabled": true,
+        "delayMs": 9007199254740991,
+        "vk": 65535,
+        "scanCode": 65535,
+        "extended": true,
+        "label": "Maximum native key"
+      },
+      {
+        "type": "mouseMove",
+        "id": "v1-pointer-bounds",
+        "enabled": true,
+        "delayMs": 1,
+        "x": -2147483648,
+        "y": 2147483647
+      },
+      {
+        "type": "mouseDown",
+        "id": "v1-button-down",
+        "enabled": true,
+        "delayMs": 2,
+        "button": "x1",
+        "x": 2147483647,
+        "y": -2147483648
+      },
+      {
+        "type": "mouseUp",
+        "id": "v1-button-up",
+        "enabled": false,
+        "delayMs": 3,
+        "button": "x2",
+        "x": -2147483648,
+        "y": 2147483647
+      },
+      {
+        "type": "wheel",
+        "id": "v1-wheel-bounds",
+        "enabled": true,
+        "delayMs": 4,
+        "delta": -2147483648,
+        "x": 2147483647,
+        "y": -2147483648
+      },
+      {
+        "type": "wait",
+        "id": "v1-wait-max",
+        "enabled": true,
+        "delayMs": 0,
+        "durationMs": 9007199254740991
+      }
+    ],
+    "notes": "Automated compatibility fixture; never dispatch these synthetic boundary values.",
+    "createdAt": "2026-08-19T00:00:00.000000001Z",
+    "updatedAt": "2026-08-19T00:00:00.000000002Z"
+  }
+]

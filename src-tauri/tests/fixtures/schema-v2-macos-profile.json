@@ -1,0 +1,215 @@
+{
+  "schemaVersion": 2,
+  "platform": "macos",
+  "id": "macos-v2-boundaries",
+  "name": "macOS v2 native boundaries",
+  "target": {
+    "kind": "window",
+    "platform": "macos",
+    "windowId": 4294967295,
+    "processId": 4294967295,
+    "bundleId": "com.example.Boundary",
+    "executablePath": "/Applications/Boundary.app/Contents/MacOS/Boundary",
+    "processStartedAt": "2026-08-19T00:00:00.000000001Z",
+    "userSessionId": "fixture-session",
+    "title": "Boundary target"
+  },
+  "trigger": {
+    "kind": "gamepadButton",
+    "device": null,
+    "button": "DPadLeft"
+  },
+  "playback": {
+    "repeatCount": 4294967295,
+    "durationMs": 9007199254740991,
+    "initialDelayMs": 9007199254740991,
+    "repeatDelayMs": 9007199254740991,
+    "timingMode": "fixed",
+    "fixedStepDelayMs": 9007199254740991
+  },
+  "steps": [
+    {
+      "type": "keyDown",
+      "id": "v2-macos-key-min",
+      "enabled": true,
+      "delayMs": 0,
+      "key": {
+        "platform": "macos",
+        "keyCode": 0,
+        "label": "Minimum native key"
+      }
+    },
+    {
+      "type": "keyUp",
+      "id": "v2-macos-key-max",
+      "enabled": false,
+      "delayMs": 9007199254740991,
+      "key": {
+        "platform": "macos",
+        "keyCode": 65535,
+        "label": "Maximum native key"
+      }
+    },
+    {
+      "type": "pointerMove",
+      "id": "v2-macos-pointer",
+      "enabled": true,
+      "delayMs": 1,
+      "position": {
+        "space": "macosQuartzGlobalPoints",
+        "x": -640.5,
+        "y": 300.25,
+        "topology": {
+          "fingerprint": "sha256:e4023db1efb9ee841a17b4f0b1df9acf14af2153f6b91e0236214ee22b08a3e0",
+          "displays": [
+            {
+              "displayId": 20,
+              "main": false,
+              "bounds": { "x": -1920, "y": -200, "width": 1920, "height": 1080 },
+              "pixelsWide": 1920,
+              "pixelsHigh": 1080,
+              "pointsToPixelsX": 1,
+              "pointsToPixelsY": 1
+            },
+            {
+              "displayId": 10,
+              "main": true,
+              "bounds": { "x": 0, "y": 0, "width": 1512, "height": 982 },
+              "pixelsWide": 3024,
+              "pixelsHigh": 1964,
+              "pointsToPixelsX": 2,
+              "pointsToPixelsY": 2
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "buttonDown",
+      "id": "v2-macos-button-down",
+      "enabled": true,
+      "delayMs": 2,
+      "button": "x1",
+      "position": {
+        "space": "macosQuartzGlobalPoints",
+        "x": -640.5,
+        "y": 300.25,
+        "topology": {
+          "fingerprint": "sha256:e4023db1efb9ee841a17b4f0b1df9acf14af2153f6b91e0236214ee22b08a3e0",
+          "displays": [
+            {
+              "displayId": 20,
+              "main": false,
+              "bounds": { "x": -1920, "y": -200, "width": 1920, "height": 1080 },
+              "pixelsWide": 1920,
+              "pixelsHigh": 1080,
+              "pointsToPixelsX": 1,
+              "pointsToPixelsY": 1
+            },
+            {
+              "displayId": 10,
+              "main": true,
+              "bounds": { "x": 0, "y": 0, "width": 1512, "height": 982 },
+              "pixelsWide": 3024,
+              "pixelsHigh": 1964,
+              "pointsToPixelsX": 2,
+              "pointsToPixelsY": 2
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "buttonUp",
+      "id": "v2-macos-button-up",
+      "enabled": true,
+      "delayMs": 3,
+      "button": "x2",
+      "position": {
+        "space": "macosQuartzGlobalPoints",
+        "x": -640.5,
+        "y": 300.25,
+        "topology": {
+          "fingerprint": "sha256:e4023db1efb9ee841a17b4f0b1df9acf14af2153f6b91e0236214ee22b08a3e0",
+          "displays": [
+            {
+              "displayId": 20,
+              "main": false,
+              "bounds": { "x": -1920, "y": -200, "width": 1920, "height": 1080 },
+              "pixelsWide": 1920,
+              "pixelsHigh": 1080,
+              "pointsToPixelsX": 1,
+              "pointsToPixelsY": 1
+            },
+            {
+              "displayId": 10,
+              "main": true,
+              "bounds": { "x": 0, "y": 0, "width": 1512, "height": 982 },
+              "pixelsWide": 3024,
+              "pixelsHigh": 1964,
+              "pointsToPixelsX": 2,
+              "pointsToPixelsY": 2
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "scroll",
+      "id": "v2-macos-scroll",
+      "enabled": true,
+      "delayMs": 4,
+      "position": {
+        "space": "macosQuartzGlobalPoints",
+        "x": -640.5,
+        "y": 300.25,
+        "topology": {
+          "fingerprint": "sha256:e4023db1efb9ee841a17b4f0b1df9acf14af2153f6b91e0236214ee22b08a3e0",
+          "displays": [
+            {
+              "displayId": 20,
+              "main": false,
+              "bounds": { "x": -1920, "y": -200, "width": 1920, "height": 1080 },
+              "pixelsWide": 1920,
+              "pixelsHigh": 1080,
+              "pointsToPixelsX": 1,
+              "pointsToPixelsY": 1
+            },
+            {
+              "displayId": 10,
+              "main": true,
+              "bounds": { "x": 0, "y": 0, "width": 1512, "height": 982 },
+              "pixelsWide": 3024,
+              "pixelsHigh": 1964,
+              "pointsToPixelsX": 2,
+              "pointsToPixelsY": 2
+            }
+          ]
+        }
+      },
+      "scroll": {
+        "axis": "horizontal",
+        "unit": "pixel",
+        "delta": -0.75,
+        "precise": true,
+        "directionInvertedFromDevice": true,
+        "phase": "changed",
+        "momentumPhase": "changed",
+        "support": {
+          "status": "unsupported",
+          "reason": "horizontal momentum scroll is outside the initial macOS support envelope"
+        }
+      }
+    },
+    {
+      "type": "wait",
+      "id": "v2-macos-wait-max",
+      "enabled": true,
+      "delayMs": 9007199254740991,
+      "durationMs": 9007199254740991
+    }
+  ],
+  "notes": "Strict inactive fixture; native boundary values are never dispatched.",
+  "createdAt": "2026-08-19T00:00:00.000000001Z",
+  "updatedAt": "2026-08-19T00:00:00.000000002Z"
+}

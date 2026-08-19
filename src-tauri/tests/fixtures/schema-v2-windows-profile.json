@@ -1,0 +1,67 @@
+{
+  "schemaVersion": 2,
+  "platform": "windows",
+  "id": "windows-v2-boundaries",
+  "name": "Windows v2 native boundaries",
+  "target": {
+    "kind": "window",
+    "platform": "windows",
+    "hwnd": 9007199254740991,
+    "processId": 4294967295,
+    "exeName": "boundary.exe",
+    "exePath": "C:\\Fixtures\\boundary.exe",
+    "processStartedAt": "133700000000000001",
+    "title": "Boundary target"
+  },
+  "trigger": {
+    "kind": "gamepadButton",
+    "device": null,
+    "button": "DPadRight"
+  },
+  "playback": {
+    "repeatCount": 4294967295,
+    "durationMs": 9007199254740991,
+    "initialDelayMs": 9007199254740991,
+    "repeatDelayMs": 9007199254740991,
+    "timingMode": "fixed",
+    "fixedStepDelayMs": 9007199254740991
+  },
+  "steps": [
+    {
+      "type": "keyDown",
+      "id": "v2-windows-key-min",
+      "enabled": true,
+      "delayMs": 0,
+      "key": {
+        "platform": "windows",
+        "vk": 0,
+        "scanCode": 0,
+        "extended": false,
+        "label": "Minimum native key"
+      }
+    },
+    {
+      "type": "keyUp",
+      "id": "v2-windows-key-max",
+      "enabled": false,
+      "delayMs": 9007199254740991,
+      "key": {
+        "platform": "windows",
+        "vk": 65535,
+        "scanCode": 65535,
+        "extended": true,
+        "label": "Maximum native key"
+      }
+    },
+    {
+      "type": "wait",
+      "id": "v2-windows-wait-max",
+      "enabled": true,
+      "delayMs": 9007199254740991,
+      "durationMs": 9007199254740991
+    }
+  ],
+  "notes": "Strict inactive fixture; native boundary values are never dispatched.",
+  "createdAt": "2026-08-19T00:00:00.000000001Z",
+  "updatedAt": "2026-08-19T00:00:00.000000002Z"
+}
