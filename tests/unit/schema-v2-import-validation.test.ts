@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest";
+import macosFixture from "../../src-tauri/tests/fixtures/schema-v2-macos-profile.json";
+import unknownFixture from "../../src-tauri/tests/fixtures/schema-v2-unknown-import.json";
+import windowsFixture from "../../src-tauri/tests/fixtures/schema-v2-windows-profile.json";
 import {
   parseJsonWithoutDuplicateFields,
   validateSchemaV2ImportForMock,
@@ -47,6 +50,27 @@ describe("browser schema v2 import validation", () => {
       name: "Strict Windows v2",
       active: false,
     });
+  });
+
+  it("accepts the same complete platform fixtures as the Rust boundary", async () => {
+    await expect(validateSchemaV2ImportForMock(JSON.stringify(windowsFixture))).resolves.toEqual({
+      platform: "windows",
+      id: "windows-v2-boundaries",
+      name: "Windows v2 native boundaries",
+      active: false,
+    });
+    await expect(validateSchemaV2ImportForMock(JSON.stringify(macosFixture))).resolves.toEqual({
+      platform: "macos",
+      id: "macos-v2-boundaries",
+      name: "macOS v2 native boundaries",
+      active: false,
+    });
+  });
+
+  it("rejects the same unknown-behavior fixture as the Rust boundary", async () => {
+    await expect(validateSchemaV2ImportForMock(JSON.stringify(unknownFixture))).rejects.toThrow(
+      "dispatchMode",
+    );
   });
 
   it("rejects duplicate fields before routing", () => {

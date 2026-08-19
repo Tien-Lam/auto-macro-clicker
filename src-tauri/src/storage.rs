@@ -879,6 +879,68 @@ mod tests {
         }
     }
 
+    fn assert_inactive_v2_fixture_round_trip(
+        raw: &str,
+        host_platform: MacroPlatform,
+        profile_platform: MacroPlatform,
+        expected_id: &str,
+    ) {
+        let raw = raw.trim_end();
+        let path = std::env::temp_dir().join(format!(
+            "auto_macro_clicker_v2_fixture_{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let round_trip_path = std::env::temp_dir().join(format!(
+            "auto_macro_clicker_v2_fixture_round_trip_{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let file = format!("[\n{raw}\n]\n");
+        fs::write(&path, &file).unwrap();
+
+        let store = MacroStore::open_for_platform(&path, Some(host_platform)).unwrap();
+
+        assert!(store.list().is_empty());
+        assert_eq!(fs::read_to_string(&path).unwrap(), file);
+        let summaries = store.list_inactive_schema_v2();
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].platform, profile_platform);
+        assert_eq!(summaries[0].id, expected_id);
+        if host_platform == profile_platform {
+            assert!(summaries[0].reason.contains("not enabled yet"));
+        } else {
+            assert!(summaries[0]
+                .reason
+                .contains(&format!("inactive on this {host_platform} host")));
+        }
+        assert_eq!(
+            store
+                .export_inactive_schema_v2(&summaries[0].storage_key)
+                .unwrap(),
+            raw
+        );
+
+        let exported = store.export_json().unwrap();
+        let exported_entries: Vec<Box<RawValue>> = serde_json::from_str(&exported).unwrap();
+        assert_eq!(exported_entries.len(), 1);
+        assert_eq!(exported_entries[0].get(), raw);
+        fs::write(&round_trip_path, &exported).unwrap();
+
+        let reopened =
+            MacroStore::open_for_platform(&round_trip_path, Some(host_platform)).unwrap();
+        assert!(reopened.list().is_empty());
+        let reopened_summaries = reopened.list_inactive_schema_v2();
+        assert_eq!(reopened_summaries.len(), 1);
+        assert_eq!(
+            reopened
+                .export_inactive_schema_v2(&reopened_summaries[0].storage_key)
+                .unwrap(),
+            raw
+        );
+
+        let _ = fs::remove_file(round_trip_path);
+        let _ = fs::remove_file(path);
+    }
+
     #[test]
     fn save_and_delete_round_trip() {
         let path = std::env::temp_dir().join(format!(
@@ -892,6 +954,227 @@ mod tests {
         assert_eq!(store.get(&saved.id).unwrap().name, "Smoke");
         assert!(store.delete(&saved.id).unwrap());
         assert!(store.list().is_empty());
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn windows_v1_boundary_fixture_loads_and_round_trips_only_on_windows() {
+        let path = std::env::temp_dir().join(format!(
+            "auto_macro_clicker_v1_fixture_{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let round_trip_path = std::env::temp_dir().join(format!(
+            "auto_macro_clicker_v1_fixture_round_trip_{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let fixture = include_str!("../tests/fixtures/schema-v1-windows-boundaries.json");
+        fs::write(&path, fixture).unwrap();
+
+        let windows_store = open_windows_store(&path);
+        assert_eq!(fs::read_to_string(&path).unwrap(), fixture);
+        let profiles = windows_store.list();
+        assert_eq!(profiles.len(), 1);
+        let profile = &profiles[0];
+        assert_eq!(profile.id, "windows-v1-boundaries");
+        assert_eq!(profile.playback.repeat_count, Some(u32::MAX));
+        assert_eq!(profile.playback.duration_ms, Some(9_007_199_254_740_991));
+        assert!(matches!(
+            &profile.target,
+            crate::model::TargetSpec::Window {
+                hwnd: 9_007_199_254_740_991,
+                process_id: u32::MAX,
+                ..
+            }
+        ));
+        assert!(matches!(
+            profile.steps.as_slice(),
+            [
+                InputStep::KeyDown {
+                    vk: 0,
+                    scan_code: 0,
+                    extended: false,
+                    ..
+                },
+                InputStep::KeyUp {
+                    vk: u16::MAX,
+                    scan_code: u16::MAX,
+                    extended: true,
+                    delay_ms: 9_007_199_254_740_991,
+                    ..
+                },
+                InputStep::MouseMove {
+                    x: i32::MIN,
+                    y: i32::MAX,
+                    ..
+                },
+                InputStep::MouseDown {
+                    x: i32::MAX,
+                    y: i32::MIN,
+                    ..
+                },
+                InputStep::MouseUp {
+                    x: i32::MIN,
+                    y: i32::MAX,
+                    ..
+                },
+                InputStep::Wheel {
+                    delta: i32::MIN,
+                    x: i32::MAX,
+                    y: i32::MIN,
+                    ..
+                },
+                InputStep::Wait {
+                    delay_ms: 0,
+                    duration_ms: 9_007_199_254_740_991,
+                    ..
+                }
+            ]
+        ));
+
+        let exported = windows_store.export_json().unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&exported).unwrap(),
+            serde_json::from_str::<Value>(fixture).unwrap()
+        );
+        fs::write(&round_trip_path, &exported).unwrap();
+        let reopened = open_windows_store(&round_trip_path);
+        assert_eq!(reopened.list().len(), 1);
+        assert_eq!(reopened.list()[0].id, profile.id);
+
+        let macos_store = open_macos_store(&path);
+        assert!(macos_store.list().is_empty());
+        assert!(macos_store.get(&profile.id).is_none());
+        assert_eq!(fs::read_to_string(&path).unwrap(), fixture);
+        let fixture_entries: Vec<Box<RawValue>> = serde_json::from_str(fixture).unwrap();
+        let macos_export = macos_store.export_json().unwrap();
+        let macos_entries: Vec<Box<RawValue>> = serde_json::from_str(&macos_export).unwrap();
+        assert_eq!(macos_entries[0].get(), fixture_entries[0].get());
+        assert!(macos_store
+            .save(MacroProfile::empty("macOS must not rewrite v1"))
+            .is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), fixture);
+
+        let _ = fs::remove_file(round_trip_path);
+        let _ = fs::remove_file(path);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn actual_windows_host_detection_activates_v1_and_identifies_windows_v2() {
+        let v1_path = std::env::temp_dir().join(format!(
+            "auto_macro_clicker_actual_windows_v1_{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let v2_path = std::env::temp_dir().join(format!(
+            "auto_macro_clicker_actual_windows_v2_{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let v1 = include_str!("../tests/fixtures/schema-v1-windows-boundaries.json");
+        let v2 = include_str!("../tests/fixtures/schema-v2-windows-profile.json").trim_end();
+        fs::write(&v1_path, v1).unwrap();
+        fs::write(&v2_path, format!("[{v2}]")).unwrap();
+
+        let v1_store = MacroStore::open(&v1_path).unwrap();
+        assert_eq!(v1_store.list().len(), 1);
+        assert_eq!(v1_store.list()[0].id, "windows-v1-boundaries");
+        let v2_store = MacroStore::open(&v2_path).unwrap();
+        assert!(v2_store.list().is_empty());
+        let summaries = v2_store.list_inactive_schema_v2();
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].platform, MacroPlatform::Windows);
+        assert!(summaries[0].reason.contains("not enabled yet"));
+
+        let _ = fs::remove_file(v2_path);
+        let _ = fs::remove_file(v1_path);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn actual_macos_host_detection_preserves_v1_and_identifies_macos_v2() {
+        let v1_path = std::env::temp_dir().join(format!(
+            "auto_macro_clicker_actual_macos_v1_{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let v2_path = std::env::temp_dir().join(format!(
+            "auto_macro_clicker_actual_macos_v2_{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let v1 = include_str!("../tests/fixtures/schema-v1-windows-boundaries.json");
+        let v2 = include_str!("../tests/fixtures/schema-v2-macos-profile.json").trim_end();
+        fs::write(&v1_path, v1).unwrap();
+        fs::write(&v2_path, format!("[{v2}]")).unwrap();
+
+        let v1_store = MacroStore::open(&v1_path).unwrap();
+        assert!(v1_store.list().is_empty());
+        assert_eq!(fs::read_to_string(&v1_path).unwrap(), v1);
+        let v2_store = MacroStore::open(&v2_path).unwrap();
+        assert!(v2_store.list().is_empty());
+        let summaries = v2_store.list_inactive_schema_v2();
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].platform, MacroPlatform::Macos);
+        assert!(summaries[0].reason.contains("not enabled yet"));
+
+        let _ = fs::remove_file(v2_path);
+        let _ = fs::remove_file(v1_path);
+    }
+
+    #[test]
+    fn complete_v2_fixtures_round_trip_exactly_on_owning_and_foreign_hosts() {
+        let windows = include_str!("../tests/fixtures/schema-v2-windows-profile.json");
+        let macos = include_str!("../tests/fixtures/schema-v2-macos-profile.json");
+
+        for host in [MacroPlatform::Windows, MacroPlatform::Macos] {
+            assert_inactive_v2_fixture_round_trip(
+                windows,
+                host,
+                MacroPlatform::Windows,
+                "windows-v2-boundaries",
+            );
+            assert_inactive_v2_fixture_round_trip(
+                macos,
+                host,
+                MacroPlatform::Macos,
+                "macos-v2-boundaries",
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_fixture_import_rejects_without_mutating_memory_or_disk() {
+        let path = std::env::temp_dir().join(format!(
+            "auto_macro_clicker_unknown_fixture_{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let store = open_windows_store(&path);
+        let backup_path = path.with_extension("pre-v2.json");
+        let backup_tmp = backup_path.with_extension("json.tmp");
+        let active_tmp = path.with_extension("json.tmp");
+        store
+            .save(MacroProfile::empty("Before unknown fixture"))
+            .unwrap();
+        let before_export = store.export_json().unwrap();
+        let before_file = fs::read(&path).unwrap();
+        let before_status = store.schema_v2_upgrade_status();
+
+        let error = store
+            .import_schema_v2(include_str!(
+                "../tests/fixtures/schema-v2-unknown-import.json"
+            ))
+            .unwrap_err()
+            .to_string();
+
+        assert!(error.contains("dispatchMode"));
+        assert_eq!(store.export_json().unwrap(), before_export);
+        assert_eq!(fs::read(&path).unwrap(), before_file);
+        assert_eq!(store.schema_v2_upgrade_status(), before_status);
+        assert!(!backup_path.exists());
+        assert!(!backup_tmp.exists());
+        assert!(!active_tmp.exists());
+        assert_eq!(
+            open_windows_store(&path).export_json().unwrap(),
+            before_export
+        );
 
         let _ = fs::remove_file(path);
     }
@@ -1647,26 +1930,26 @@ mod tests {
             "auto_macro_clicker_test_{}.json",
             uuid::Uuid::new_v4()
         ));
-        fs::write(
-            &path,
-            include_str!("../tests/fixtures/schema-v1-u32-scan-code.json"),
-        )
-        .unwrap();
+        let fixture = include_str!("../tests/fixtures/schema-v1-u32-scan-code.json");
+        fs::write(&path, fixture).unwrap();
 
         let store = open_windows_store(&path);
+        assert_eq!(fs::read_to_string(&path).unwrap(), fixture);
         assert_eq!(store.list().len(), 1);
         assert_eq!(store.list()[0].name, "Valid");
         assert!(store.get("parent-u32-scan-code").is_none());
 
         store.save(MacroProfile::empty("New supported")).unwrap();
-        let persisted: Vec<Value> =
-            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-        let preserved = persisted
+        let fixture_entries: Vec<Box<RawValue>> = serde_json::from_str(fixture).unwrap();
+        let persisted_raw = fs::read_to_string(&path).unwrap();
+        let persisted_entries: Vec<Box<RawValue>> = serde_json::from_str(&persisted_raw).unwrap();
+        let preserved = persisted_entries
             .iter()
-            .find(|value| value["id"] == "parent-u32-scan-code")
+            .find(|raw| {
+                serde_json::from_str::<Value>(raw.get()).unwrap()["id"] == "parent-u32-scan-code"
+            })
             .unwrap();
-        assert_eq!(preserved["steps"][0]["scanCode"], u32::MAX);
-        assert_eq!(preserved["steps"][1]["scan_code"], u32::MAX);
+        assert_eq!(preserved.get(), fixture_entries[0].get());
 
         let _ = fs::remove_file(path);
     }
@@ -1742,66 +2025,45 @@ mod tests {
         first.id = "supported-first".into();
         let mut second = MacroProfile::empty("Second supported");
         second.id = "supported-second".into();
-        let foreign = serde_json::json!({
-            "schemaVersion": 2,
-            "platform": "macos",
-            "id": "foreign-macos-v2",
-            "name": "Foreign macOS macro",
-            "target": {
-                "kind": "window",
-                "platform": "macos",
-                "windowId": 77,
-                "processId": 88,
-                "bundleId": "com.example.Foreign",
-                "executablePath": "/Applications/Foreign.app/Contents/MacOS/Foreign",
-                "processStartedAt": "2026-08-17T00:00:00Z",
-                "userSessionId": "session-a",
-                "title": "Foreign"
-            },
-            "steps": [{
-                "type": "keyDown",
-                "platform": "macos",
-                "keyCode": 0,
-                "label": "A",
-                "futureMetadata": { "mustRemain": true }
-            }]
-        });
+        let foreign = include_str!("../tests/fixtures/schema-v2-macos-profile.json").trim_end();
         fs::write(
             &path,
-            serde_json::to_string_pretty(&vec![
-                serde_json::to_value(&first).unwrap(),
-                foreign.clone(),
-                serde_json::to_value(&second).unwrap(),
-            ])
-            .unwrap(),
+            format!(
+                "[{},{foreign},{}]",
+                serde_json::to_string(&first).unwrap(),
+                serde_json::to_string(&second).unwrap()
+            ),
         )
         .unwrap();
 
         let store = open_windows_store(&path);
         assert_eq!(store.list().len(), 2);
-        assert!(store.get("foreign-macos-v2").is_none());
+        assert!(store.get("macos-v2-boundaries").is_none());
 
         first.name = "Edited supported sibling".into();
         store.save(first).unwrap();
         assert!(store.delete("supported-second").unwrap());
 
-        let persisted: Vec<Value> =
-            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let persisted_raw = fs::read_to_string(&path).unwrap();
+        let persisted: Vec<Box<RawValue>> = serde_json::from_str(&persisted_raw).unwrap();
+        let persisted_foreign = persisted
+            .iter()
+            .find(|raw| {
+                serde_json::from_str::<Value>(raw.get()).unwrap()["id"] == "macos-v2-boundaries"
+            })
+            .unwrap();
+        assert_eq!(persisted_foreign.get(), foreign);
         assert_eq!(
             persisted
                 .iter()
-                .find(|value| value["id"] == "foreign-macos-v2"),
-            Some(&foreign)
-        );
-        assert_eq!(
-            persisted
-                .iter()
+                .map(|raw| serde_json::from_str::<Value>(raw.get()).unwrap())
                 .find(|value| value["id"] == "supported-first")
                 .unwrap()["name"],
             "Edited supported sibling"
         );
         assert!(persisted
             .iter()
+            .map(|raw| serde_json::from_str::<Value>(raw.get()).unwrap())
             .all(|value| value["id"] != "supported-second"));
 
         let _ = fs::remove_file(path);

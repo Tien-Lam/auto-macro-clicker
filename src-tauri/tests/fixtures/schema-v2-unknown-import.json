@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 2,
+  "platform": "windows",
+  "id": "windows-v2-unknown-behavior",
+  "name": "Unknown behavior must reject",
+  "target": { "kind": "global", "platform": "windows" },
+  "trigger": { "kind": "manual" },
+  "playback": {
+    "repeatCount": 1,
+    "durationMs": null,
+    "initialDelayMs": 0,
+    "repeatDelayMs": 0,
+    "timingMode": "recorded",
+    "fixedStepDelayMs": 40,
+    "dispatchMode": "background"
+  },
+  "steps": [],
+  "notes": "The unknown behavior is intentional test data.",
+  "createdAt": "2026-08-19T00:00:00Z",
+  "updatedAt": "2026-08-19T00:00:00Z"
+}
