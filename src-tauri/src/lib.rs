@@ -66,7 +66,10 @@ use model::{
 use parking_lot::Mutex;
 use platform::Recorder;
 use playback::PlaybackRuntime;
-use storage::{MacroStore, SchemaV2RestoreResult, SchemaV2UpgradeStatus};
+use schema_v2::{MacroImportInspection, SchemaV2ImportSummary};
+use storage::{
+    InactiveSchemaV2MacroSummary, MacroStore, SchemaV2RestoreResult, SchemaV2UpgradeStatus,
+};
 use tauri::{AppHandle, Emitter, Manager, State};
 use triggers::{TriggerRecoveryBaseline, TriggerRuntime, DEFAULT_EMERGENCY_STOP_HOTKEY};
 
@@ -180,6 +183,46 @@ fn list_macros(state: State<'_, AppState>) -> Result<Vec<MacroProfile>, String> 
 #[tauri::command]
 fn export_stored_macros(state: State<'_, AppState>) -> Result<String, String> {
     state.store.export_json().map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn list_inactive_schema_v2(
+    state: State<'_, AppState>,
+) -> Result<Vec<InactiveSchemaV2MacroSummary>, String> {
+    Ok(state.store.list_inactive_schema_v2())
+}
+
+#[tauri::command]
+fn export_inactive_schema_v2(
+    state: State<'_, AppState>,
+    storage_key: String,
+) -> Result<String, String> {
+    state
+        .store
+        .export_inactive_schema_v2(&storage_key)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn import_schema_v2(
+    state: State<'_, AppState>,
+    raw: String,
+) -> Result<SchemaV2ImportSummary, String> {
+    let _record_play = state.record_play_gate.lock();
+    let _transaction = state.macro_transaction_gate.lock();
+    ensure_recording_allows_action(state.recorder.is_active(), "importing a macro")?;
+    if state.playback.status().state != PlaybackState::Idle {
+        return Err("stop playback before importing a macro".into());
+    }
+    state
+        .store
+        .import_schema_v2(&raw)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn inspect_macro_import(raw: String) -> Result<MacroImportInspection, String> {
+    schema_v2::inspect_macro_import(&raw)
 }
 
 #[tauri::command]
@@ -752,6 +795,10 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             list_macros,
             export_stored_macros,
+            list_inactive_schema_v2,
+            export_inactive_schema_v2,
+            import_schema_v2,
+            inspect_macro_import,
             schema_v2_upgrade_status,
             restore_pre_v2_backup,
             save_macro,

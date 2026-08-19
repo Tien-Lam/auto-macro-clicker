@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     fs,
     fs::OpenOptions,
     io::Write,
@@ -11,6 +12,7 @@ use chrono::Utc;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
+use sha2::{Digest, Sha256};
 
 use crate::model::{MacroProfile, CURRENT_MACRO_SCHEMA_VERSION, UNVERSIONED_LEGACY_SCHEMA_VERSION};
 use crate::schema_v2::{validate_schema_v2_import, MacroPlatform, SchemaV2ImportSummary};
@@ -44,6 +46,17 @@ pub struct SchemaV2RestoreResult {
     pub restored_profiles: usize,
     pub message: String,
     pub trigger_warning: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InactiveSchemaV2MacroSummary {
+    pub storage_key: String,
+    pub schema_version: u32,
+    pub platform: MacroPlatform,
+    pub id: String,
+    pub name: String,
+    pub reason: String,
 }
 
 impl MacroStore {
@@ -148,6 +161,65 @@ impl MacroStore {
 
     pub fn export_json(&self) -> Result<String> {
         serialize_entries(&self.entries.read())
+    }
+
+    /// Return display-only metadata for complete schema-v2 profiles. Arbitrary
+    /// future or malformed raw entries remain export-only and are not exposed
+    /// as profiles to the renderer.
+    pub fn list_inactive_schema_v2(&self) -> Vec<InactiveSchemaV2MacroSummary> {
+        let entries = self.entries.read();
+        let mut digest_occurrences = HashMap::<String, usize>::new();
+        entries
+            .iter()
+            .filter_map(|entry| {
+                let StoredMacroEntry::Unsupported(raw) = entry else {
+                    return None;
+                };
+                let summary = validate_schema_v2_import(raw.get()).ok()?;
+                let digest = inactive_storage_digest(raw.get());
+                let occurrence = digest_occurrences.entry(digest.clone()).or_default();
+                let storage_key = inactive_storage_key(*occurrence, &digest);
+                *occurrence += 1;
+                let reason = match self.host_platform {
+                    Some(host) if host != summary.platform => format!(
+                        "Created for {}; inactive on this {} host",
+                        summary.platform, host
+                    ),
+                    Some(_) => "Schema v2 playback and editing are not enabled yet".into(),
+                    None => "Schema v2 playback and editing are not enabled on this host".into(),
+                };
+                Some(InactiveSchemaV2MacroSummary {
+                    storage_key,
+                    schema_version: 2,
+                    platform: summary.platform,
+                    id: summary.id,
+                    name: summary.name,
+                    reason,
+                })
+            })
+            .collect()
+    }
+
+    /// Export exactly one displayable inactive entry. The index and digest are
+    /// both verified so a stale renderer key can fail safely after a store
+    /// mutation instead of selecting a different raw profile.
+    pub fn export_inactive_schema_v2(&self, storage_key: &str) -> Result<String> {
+        let (occurrence, expected_digest) = parse_inactive_storage_key(storage_key)?;
+        let entries = self.entries.read();
+        let raw = entries
+            .iter()
+            .filter_map(|entry| match entry {
+                StoredMacroEntry::Unsupported(raw)
+                    if inactive_storage_digest(raw.get()) == expected_digest =>
+                {
+                    Some(raw)
+                }
+                StoredMacroEntry::Supported(_) | StoredMacroEntry::Unsupported(_) => None,
+            })
+            .nth(occurrence)
+            .context("inactive macro selection is stale; reload the library")?;
+        validate_schema_v2_import(raw.get()).map_err(anyhow::Error::msg)?;
+        Ok(raw.get().to_owned())
     }
 
     /// Validate a single schema-v2 profile before appending its exact JSON to
@@ -310,6 +382,27 @@ impl MacroStore {
     fn persist_locked(&self, entries: &[StoredMacroEntry]) -> Result<()> {
         persist_entries(&self.path, entries)
     }
+}
+
+fn inactive_storage_digest(raw: &str) -> String {
+    format!("sha256:{:x}", Sha256::digest(raw.as_bytes()))
+}
+
+fn inactive_storage_key(occurrence: usize, digest: &str) -> String {
+    format!("{occurrence}:{digest}")
+}
+
+fn parse_inactive_storage_key(storage_key: &str) -> Result<(usize, String)> {
+    let (occurrence, digest) = storage_key
+        .split_once(':')
+        .context("inactive macro storage key is invalid")?;
+    let occurrence = occurrence
+        .parse::<usize>()
+        .context("inactive macro storage key is invalid")?;
+    if !digest.starts_with("sha256:") || digest.len() != "sha256:".len() + 64 {
+        bail!("inactive macro storage key is invalid");
+    }
+    Ok((occurrence, digest.to_owned()))
 }
 
 fn stored_entry_id(entry: &StoredMacroEntry) -> Option<String> {
@@ -873,6 +966,59 @@ mod tests {
     }
 
     #[test]
+    fn inactive_v2_summaries_are_read_only_and_export_exact_raw_bytes() {
+        let path = std::env::temp_dir().join(format!(
+            "auto_macro_clicker_v2_summary_{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let backup_path = path.with_extension("pre-v2.json");
+        let store = open_windows_store(&path);
+        let supported = store
+            .save(MacroProfile::empty("Editable neighbor"))
+            .unwrap();
+        let mut profile = valid_schema_v2_profile();
+        profile["name"] = serde_json::json!("Foreign macOS profile");
+        let raw = serde_json::to_string(&profile).unwrap().replacen(
+            "\"delta\":-0.75",
+            "\"delta\":-7.5e-1",
+            1,
+        );
+        store.import_schema_v2(&raw).unwrap();
+
+        let summaries = store.list_inactive_schema_v2();
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].schema_version, 2);
+        assert_eq!(summaries[0].platform, MacroPlatform::Macos);
+        assert_eq!(summaries[0].name, "Foreign macOS profile");
+        assert!(summaries[0]
+            .reason
+            .contains("inactive on this windows host"));
+        assert_eq!(
+            store
+                .export_inactive_schema_v2(&summaries[0].storage_key)
+                .unwrap(),
+            raw
+        );
+
+        store.delete(&supported.id).unwrap();
+        assert_eq!(
+            store
+                .export_inactive_schema_v2(&summaries[0].storage_key)
+                .unwrap(),
+            raw
+        );
+        assert!(store
+            .export_inactive_schema_v2(&format!("1:{}", inactive_storage_digest(&raw)))
+            .unwrap_err()
+            .to_string()
+            .contains("stale"));
+        assert_eq!(store.list_inactive_schema_v2().len(), 1);
+
+        let _ = fs::remove_file(backup_path);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
     fn failed_backup_blocks_the_first_v2_write_without_mutating_the_store() {
         let path = std::env::temp_dir().join(format!(
             "auto_macro_clicker_v2_backup_failure_{}.json",
@@ -1273,6 +1419,28 @@ mod tests {
         assert_eq!(store.export_json().unwrap(), before_export);
         assert_eq!(fs::read(&path).unwrap(), before_file);
 
+        let mut missing_duration = valid_schema_v2_profile();
+        missing_duration["playback"]
+            .as_object_mut()
+            .unwrap()
+            .remove("durationMs");
+        assert!(store
+            .import_schema_v2(&serde_json::to_string(&missing_duration).unwrap())
+            .is_err());
+        assert_eq!(store.export_json().unwrap(), before_export);
+        assert_eq!(fs::read(&path).unwrap(), before_file);
+
+        let mut missing_gamepad_device = valid_schema_v2_profile();
+        missing_gamepad_device["trigger"] = serde_json::json!({
+            "kind": "gamepadButton",
+            "button": "South"
+        });
+        assert!(store
+            .import_schema_v2(&serde_json::to_string(&missing_gamepad_device).unwrap())
+            .is_err());
+        assert_eq!(store.export_json().unwrap(), before_export);
+        assert_eq!(fs::read(&path).unwrap(), before_file);
+
         for malformed in ["{", "[]", "null"] {
             assert!(store.import_schema_v2(malformed).is_err());
             assert_eq!(store.export_json().unwrap(), before_export);
@@ -1296,6 +1464,24 @@ mod tests {
                 "\"unit\":\"degree\",\"unit\":\"pixel\"",
                 1,
             ),
+            valid_raw.replacen("\"schemaVersion\":2", "\"schemaVersion\":2.0", 1),
+            valid_raw.replacen("\"repeatCount\":1", "\"repeatCount\":1e0", 1),
+            valid_raw.replacen(
+                "\"initialDelayMs\":0",
+                "\"initialDelayMs\":9007199254740990.5",
+                1,
+            ),
+            valid_raw
+                .replacen(
+                    "\"createdAt\":\"2026-08-19T00:00:00Z\"",
+                    "\"createdAt\":\"2026-08-19T00:00:00.0009Z\"",
+                    1,
+                )
+                .replacen(
+                    "\"updatedAt\":\"2026-08-19T00:00:00Z\"",
+                    "\"updatedAt\":\"2026-08-19T00:00:00.0008Z\"",
+                    1,
+                ),
         ] {
             assert!(store.import_schema_v2(&duplicate).is_err());
             assert_eq!(store.export_json().unwrap(), before_export);

@@ -27,14 +27,21 @@ import {
   X,
 } from "lucide-react";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { invoke, listen } from "./ipc";
+import {
+  exportInactiveSchemaV2,
+  importSchemaV2,
+  inspectMacroImport,
+  invoke,
+  listen,
+  listInactiveSchemaV2,
+} from "./ipc";
 import {
   createEmptyMacro,
   createInputStep,
   indexesAreContiguous,
   insertInputSteps,
   moveSelectedInputSteps,
-  parseImportedMacroJson,
+  classifyImportedMacroJson,
   selectedStepIndexes,
   stepMatchesFilter,
   SUPPORTED_GAMEPAD_BUTTONS,
@@ -50,6 +57,7 @@ import type {
   EmergencyStopStatus,
   GamepadStatus,
   HotkeyRegistrationStatus,
+  InactiveSchemaV2MacroSummary,
   InputStep,
   MacroProfile,
   PlaybackConfig,
@@ -152,6 +160,8 @@ type StepEditorContext =
 export default function App() {
   const [macros, setMacros] = useState<MacroProfile[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [inactiveSchemaV2, setInactiveSchemaV2] = useState<InactiveSchemaV2MacroSummary[]>([]);
+  const [selectedInactiveKey, setSelectedInactiveKey] = useState<string | null>(null);
   const [targets, setTargets] = useState<TargetWindow[]>([]);
   const [gamepadStatus, setGamepadStatus] = useState<GamepadStatus>({
     revision: 0,
@@ -246,10 +256,14 @@ export default function App() {
     setStatusKind("error");
   }, []);
 
-  const selected = useMemo(
-    () => macros.find((item) => item.id === selectedId) ?? macros[0] ?? null,
-    [macros, selectedId],
+  const selectedInactive = useMemo(
+    () => inactiveSchemaV2.find((item) => item.storageKey === selectedInactiveKey) ?? null,
+    [inactiveSchemaV2, selectedInactiveKey],
   );
+  const selected = useMemo(() => {
+    if (selectedInactive) return null;
+    return macros.find((item) => item.id === selectedId) ?? macros[0] ?? null;
+  }, [macros, selectedId, selectedInactive]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -286,12 +300,21 @@ export default function App() {
     });
   }, [macros, query]);
 
+  const filteredInactiveSchemaV2 = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    if (!needle) return inactiveSchemaV2;
+    return inactiveSchemaV2.filter((macro) =>
+      `${macro.name} ${macro.platform} ${macro.reason}`.toLowerCase().includes(needle),
+    );
+  }, [inactiveSchemaV2, query]);
+
   const setSelectedMacro = useCallback((next: MacroProfile) => {
     setMacros((items) => {
       const exists = items.some((item) => item.id === next.id);
       if (!exists) return [next, ...items];
       return items.map((item) => (item.id === next.id ? next : item));
     });
+    setSelectedInactiveKey(null);
     setSelectedId(next.id);
   }, []);
 
@@ -320,6 +343,7 @@ export default function App() {
     const emergencyVersionBeforeLoad = emergencyEventVersion.current;
     const [
       loadedMacros,
+      loadedInactiveSchemaV2,
       loadedTargets,
       loadedGamepadStatus,
       loadedHotkeyStatuses,
@@ -330,6 +354,7 @@ export default function App() {
       loadedSchemaV2Upgrade,
     ] = await Promise.all([
       invoke<MacroProfile[]>("list_macros"),
+      listInactiveSchemaV2(),
       invoke<TargetWindow[]>("list_targets"),
       invoke<GamepadStatus>("gamepad_status"),
       invoke<HotkeyRegistrationStatus[]>("list_hotkey_statuses"),
@@ -352,6 +377,14 @@ export default function App() {
         : [recordingMacro, ...loadedMacros]
       : loadedMacros;
     setMacros(hydratedMacros);
+    setInactiveSchemaV2(loadedInactiveSchemaV2);
+    setSelectedInactiveKey((current) =>
+      current && loadedInactiveSchemaV2.some((macro) => macro.storageKey === current)
+        ? current
+        : hydratedMacros.length === 0
+          ? (loadedInactiveSchemaV2[0]?.storageKey ?? null)
+          : null,
+    );
     setSelectedId(
       (current) =>
         recordingMacro?.id ??
@@ -405,6 +438,7 @@ export default function App() {
         showError(unavailableHotkeysMessage(loadedHotkeyStatuses));
       }
     }
+    return { inactiveSchemaV2: loadedInactiveSchemaV2 };
   }, [showError, showStatus]);
 
   useEffect(() => {
@@ -555,6 +589,7 @@ export default function App() {
 
   const createMacro = async () => {
     const saved = await persistMacro(createEmptyMacro(`Macro ${macros.length + 1}`));
+    setSelectedInactiveKey(null);
     setSelectedId(saved.id);
   };
 
@@ -911,12 +946,22 @@ export default function App() {
     }).catch(showError);
   };
 
-  const exportSelected = () => {
-    if (!selected) return;
-    downloadJson(
-      JSON.stringify(selected, null, 2),
-      `${selected.name.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}.macro.json`,
-    );
+  const exportSelected = async () => {
+    if (selectedInactive) {
+      const raw = await exportInactiveSchemaV2(selectedInactive.storageKey);
+      downloadJson(
+        raw,
+        `${selectedInactive.name.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}.macro.json`,
+      );
+      showStatus("Inactive schema v2 macro exported without rewriting it");
+      return;
+    }
+    if (selected) {
+      downloadJson(
+        JSON.stringify(selected, null, 2),
+        `${selected.name.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}.macro.json`,
+      );
+    }
   };
 
   const exportAllStored = async () => {
@@ -927,8 +972,34 @@ export default function App() {
 
   const importMacro = async (file: File) => {
     const raw = await file.text();
-    const imported = parseImportedMacroJson(raw);
-    const saved = await persistMacro(imported);
+    let inspection;
+    try {
+      inspection = await inspectMacroImport(raw);
+    } catch (error) {
+      try {
+        JSON.parse(raw);
+      } catch {
+        throw new Error("Import failed: the selected file is not valid JSON.");
+      }
+      throw error;
+    }
+    if (inspection.schemaVersion === 2) {
+      const summary = await importSchemaV2(raw);
+      const loaded = await load();
+      const inactive = loaded.inactiveSchemaV2.find((macro) => macro.id === summary.id);
+      setSelectedId(null);
+      setSelectedInactiveKey(inactive?.storageKey ?? null);
+      showStatus(
+        `${summary.name} imported as inactive schema v2 data; playback and editing remain disabled`,
+      );
+      return;
+    }
+    const imported = classifyImportedMacroJson(raw);
+    if (imported.kind === "schemaV2") {
+      throw new Error("Import classification changed while processing schema v2 JSON.");
+    }
+    const saved = await persistMacro(imported.profile);
+    setSelectedInactiveKey(null);
     setSelectedId(saved.id);
   };
 
@@ -1016,7 +1087,10 @@ export default function App() {
             <button
               key={macro.id}
               className={`macro-item ${macro.id === selected?.id ? "selected" : ""}`}
-              onClick={() => setSelectedId(macro.id)}
+              onClick={() => {
+                setSelectedInactiveKey(null);
+                setSelectedId(macro.id);
+              }}
               disabled={macroEditingLocked}
             >
               <span className="macro-name">{macro.name}</span>
@@ -1025,7 +1099,26 @@ export default function App() {
               </span>
             </button>
           ))}
-          {filteredMacros.length === 0 && (
+          {filteredInactiveSchemaV2.map((macro) => (
+            <button
+              key={macro.storageKey}
+              className={`macro-item inactive ${
+                macro.storageKey === selectedInactive?.storageKey ? "selected" : ""
+              }`}
+              onClick={() => {
+                setSelectedId(null);
+                setSelectedInactiveKey(macro.storageKey);
+              }}
+              disabled={macroEditingLocked || playback.state !== "idle"}
+              aria-label={`${macro.name}, inactive schema v2 ${macro.platform} macro`}
+            >
+              <span className="macro-name">{macro.name}</span>
+              <span className="macro-meta">
+                Inactive · schema v2 · {macro.platform}
+              </span>
+            </button>
+          ))}
+          {filteredMacros.length === 0 && filteredInactiveSchemaV2.length === 0 && (
             <div className="empty-state">No macros match the current search.</div>
           )}
         </div>
@@ -1034,12 +1127,16 @@ export default function App() {
           <button
             className="secondary-button"
             onClick={() => fileInputRef.current?.click()}
-            disabled={macroEditingLocked}
+            disabled={macroEditingLocked || playback.state !== "idle"}
           >
             <Upload size={16} />
             Import
           </button>
-          <button className="secondary-button" onClick={exportSelected} disabled={!selected}>
+          <button
+            className="secondary-button"
+            onClick={() => exportSelected().catch(showError)}
+            disabled={!selected && !selectedInactive}
+          >
             <Download size={16} />
             Export
           </button>
@@ -1055,7 +1152,7 @@ export default function App() {
             className="hidden-input"
             type="file"
             accept="application/json,.json"
-            disabled={macroEditingLocked}
+            disabled={macroEditingLocked || playback.state !== "idle"}
             onChange={(event) => {
               const file = event.target.files?.[0];
               if (file) importMacro(file).catch(showError);
@@ -1092,6 +1189,60 @@ export default function App() {
       </aside>
 
       <main className="workspace">
+        {selectedInactive ? (
+          <section
+            className="inactive-workspace"
+            aria-labelledby="inactive-macro-heading"
+          >
+            <div className="inactive-workspace-header">
+              <div>
+                <span className="inactive-badge">Inactive schema v2</span>
+                <h2 id="inactive-macro-heading">{selectedInactive.name}</h2>
+                <p>{selectedInactive.reason}</p>
+              </div>
+              <button
+                className="secondary-button"
+                onClick={() => exportSelected().catch(showError)}
+              >
+                <Download size={16} />
+                Export unchanged
+              </button>
+            </div>
+
+            <div className="inactive-safety-note" role="status">
+              <Ban size={20} />
+              <div>
+                <strong>Native actions are disabled</strong>
+                <p>
+                  This profile is visible for identification and exact export only. Its target,
+                  trigger, native key codes, and steps are not loaded into the editable runtime.
+                </p>
+              </div>
+            </div>
+
+            <dl className="inactive-metadata">
+              <div><dt>Platform</dt><dd>{selectedInactive.platform}</dd></div>
+              <div><dt>Schema</dt><dd>Version {selectedInactive.schemaVersion}</dd></div>
+              <div><dt>Profile ID</dt><dd>{selectedInactive.id}</dd></div>
+            </dl>
+
+            <div className="inactive-transport" aria-label="Inactive macro actions">
+              <button className="record-button" disabled><Circle size={16} /> Record</button>
+              <button className="primary-button" disabled><Play size={16} /> Run</button>
+              <button className="secondary-button" disabled><Edit3 size={16} /> Edit native data</button>
+              <button
+                className="icon-button danger"
+                onClick={stopPlayback}
+                disabled={!["running", "paused"].includes(playback.state)}
+                title="Stop playback"
+                aria-label="Stop playback"
+              >
+                <Square size={16} />
+              </button>
+            </div>
+          </section>
+        ) : (
+          <>
         <section className="main-panel">
           <div className="toolbar">
             <div className="target-control">
@@ -1355,13 +1506,18 @@ export default function App() {
           onBindTrigger={bindTrigger}
           onUnbindTrigger={unbindTrigger}
         />
+          </>
+        )}
       </main>
 
       <footer className="status-bar">
         <span>Playback: {playback.state}</span>
         <span>Recording: {recording ? "active" : "idle"}</span>
-        <span className="status-target" title={selected ? targetLabel(selected.target) : "None"}>
-          Target: {selected ? targetLabel(selected.target) : "None"}
+        <span
+          className="status-target"
+          title={selectedInactive?.reason ?? (selected ? targetLabel(selected.target) : "None")}
+        >
+          Target: {selectedInactive ? `Inactive (${selectedInactive.platform})` : selected ? targetLabel(selected.target) : "None"}
         </span>
         <span title={emergencyHotkey.error ?? undefined}>
           Stop: {emergencyHotkey.registered ? emergencyHotkey.hotkey : "unavailable"}

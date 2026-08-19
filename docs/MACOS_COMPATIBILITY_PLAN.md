@@ -1047,7 +1047,6 @@ Record these in the implementing Linear issue or an architecture decision when
 their implementation or release gate starts, not in a duplicate roadmap:
 
 - final schema v2 pointer, topology, and scroll representation;
-- whether unsupported foreign profiles are visible read-only or only exportable;
 - exact TCC split for the chosen focus, window inspection, recording, and posting
   implementation;
 - whether the global-shortcut plugin meets emergency latency and refresh guarantees;

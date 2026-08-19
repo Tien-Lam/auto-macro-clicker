@@ -667,6 +667,7 @@ pub enum SchemaV2TriggerSpec {
         combo: String,
     },
     GamepadButton {
+        #[serde(deserialize_with = "deserialize_required_option")]
         device: Option<String>,
         button: SchemaV2GamepadButton,
     },
@@ -700,11 +701,20 @@ pub enum SchemaV2GamepadButton {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SchemaV2PlaybackConfig {
     pub repeat_count: u32,
+    #[serde(deserialize_with = "deserialize_required_option")]
     pub duration_ms: Option<JsonSafeU64>,
     pub initial_delay_ms: JsonSafeU64,
     pub repeat_delay_ms: JsonSafeU64,
     pub timing_mode: SchemaV2TimingMode,
     pub fixed_step_delay_ms: JsonSafeU64,
+}
+
+fn deserialize_required_option<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -822,6 +832,12 @@ pub struct SchemaV2ImportSummary {
     pub active: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MacroImportInspection {
+    pub schema_version: u32,
+}
+
 impl SchemaV2MacroProfile {
     fn validate(&self) -> Result<(), String> {
         require_nonempty(&self.id, "macro id")?;
@@ -894,6 +910,24 @@ pub fn validate_schema_v2_import(raw: &str) -> Result<SchemaV2ImportSummary, Str
         .map_err(|error| format!("schema v2 import is invalid: {error}"))?;
     profile.validate()?;
     Ok(profile.summary())
+}
+
+/// Classify raw import JSON before the renderer selects its legacy or v2 path.
+/// Duplicate fields are rejected first so conflicting schemaVersion members can
+/// never bypass the strict v2 boundary.
+pub fn inspect_macro_import(raw: &str) -> Result<MacroImportInspection, String> {
+    reject_duplicate_json_fields(raw)?;
+    let value: Value =
+        serde_json::from_str(raw).map_err(|error| format!("import is not valid JSON: {error}"))?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| "import must contain one macro profile object".to_owned())?;
+    let schema_version = match object.get("schemaVersion") {
+        None | Some(Value::Null) => 1,
+        Some(value) => serde_json::from_value::<u32>(value.clone())
+            .map_err(|_| "import schemaVersion must be an unsigned 32-bit integer".to_owned())?,
+    };
+    Ok(MacroImportInspection { schema_version })
 }
 
 /// Serde's ordinary struct deserializers reject duplicate declared fields, but
@@ -1219,6 +1253,23 @@ mod tests {
 
     use super::*;
     use crate::model::{InputStep, MacroProfile, CURRENT_MACRO_SCHEMA_VERSION};
+
+    #[test]
+    fn raw_import_inspection_rejects_conflicting_schema_fields_before_routing() {
+        assert_eq!(
+            inspect_macro_import(r#"{"name":"Legacy"}"#).unwrap(),
+            MacroImportInspection { schema_version: 1 }
+        );
+        assert_eq!(
+            inspect_macro_import(r#"{"schemaVersion":2}"#).unwrap(),
+            MacroImportInspection { schema_version: 2 }
+        );
+        assert!(
+            inspect_macro_import(r#"{"schemaVersion":2,"schemaVersion":1}"#)
+                .unwrap_err()
+                .contains("duplicate")
+        );
+    }
 
     fn display(
         id: u32,

@@ -4,13 +4,19 @@ import {
   CURRENT_MACRO_SCHEMA_VERSION,
   SUPPORTED_GAMEPAD_BUTTONS,
 } from "./macro-utils";
+import {
+  parseJsonWithMetadata,
+  validateSchemaV2ImportForMock,
+} from "./schema-v2-import-validation";
 import type {
   EmergencyStopHotkeyStatus,
   EmergencyStopStatus,
   GamepadInfo,
   GamepadStatus,
   HotkeyRegistrationStatus,
+  InactiveSchemaV2MacroSummary,
   InputStep,
+  MacroImportInspection,
   MacroProfile,
   PlaybackStatus,
   RecordingEvent,
@@ -119,10 +125,71 @@ if (new URLSearchParams(window.location.search).has("mockHotkeyLimit")) {
 const mockSchemaV2UpgradeEnabled = new URLSearchParams(window.location.search).has(
   "mockSchemaV2Upgrade",
 );
-const mockPreV2Macros = mockSchemaV2UpgradeEnabled ? structuredClone(mockMacros) : null;
+let mockPreV2Macros = mockSchemaV2UpgradeEnabled ? structuredClone(mockMacros) : null;
 if (mockSchemaV2UpgradeEnabled) {
   mockMacros.unshift(createEmptyMacro("Post-upgrade local macro"));
 }
+const mockForeignSchemaV2Raw = JSON.stringify({
+  schemaVersion: 2,
+  platform: "macos",
+  id: "mock-foreign-macos-v2",
+  name: "MacBook editing macro",
+  target: {
+    kind: "window",
+    platform: "macos",
+    windowId: 42,
+    processId: 1234,
+    bundleId: "com.example.Editor",
+    executablePath: "/Applications/Editor.app/Contents/MacOS/Editor",
+    processStartedAt: "2026-08-19T00:00:00Z",
+    userSessionId: "501",
+    title: "Draft",
+  },
+  trigger: { kind: "manual" },
+  playback: {
+    repeatCount: 1,
+    durationMs: null,
+    initialDelayMs: 0,
+    repeatDelayMs: 0,
+    timingMode: "recorded",
+    fixedStepDelayMs: 40,
+  },
+  steps: [
+    {
+      type: "keyDown",
+      id: "key-down",
+      enabled: true,
+      delayMs: 0,
+      key: { platform: "macos", keyCode: 0, label: "A" },
+    },
+    {
+      type: "keyUp",
+      id: "key-up",
+      enabled: true,
+      delayMs: 10,
+      key: { platform: "macos", keyCode: 0, label: "A" },
+    },
+  ],
+  notes: "Read-only on Windows",
+  createdAt: "2026-08-19T00:00:00Z",
+  updatedAt: "2026-08-19T00:00:00Z",
+});
+type MockInactiveSchemaV2 = InactiveSchemaV2MacroSummary & { raw: string };
+let mockInactiveSchemaV2: MockInactiveSchemaV2[] = new URLSearchParams(
+  window.location.search,
+).has("mockForeignSchemaV2")
+  ? [
+      {
+        storageKey: "mock:mock-foreign-macos-v2",
+        schemaVersion: 2,
+        platform: "macos",
+        id: "mock-foreign-macos-v2",
+        name: "MacBook editing macro",
+        reason: "Created for macos; inactive on this windows host",
+        raw: mockForeignSchemaV2Raw,
+      },
+    ]
+  : [];
 let mockRecording = false;
 let mockRecordingMacroId: string | null = null;
 let mockRecordingProfile: MacroProfile | null = null;
@@ -159,7 +226,9 @@ let mockDelayedTriggerScheduled = false;
 let mockPlayback: PlaybackStatus = { state: "idle", macroId: null };
 let mockStoreUsesV2 =
   mockSchemaV2UpgradeEnabled ||
-  new URLSearchParams(window.location.search).has("mockSchemaV2NoBackup");
+  new URLSearchParams(window.location.search).has("mockSchemaV2NoBackup") ||
+  mockInactiveSchemaV2.length > 0;
+let mockBackupAvailable = mockSchemaV2UpgradeEnabled;
 let mockPlaybackRunId = 0;
 let mockPlaybackIdleTimer: number | null = null;
 const mockListeners = new Map<string, Set<EventCallback<unknown>>>();
@@ -234,18 +303,90 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       return structuredClone(mockMacros) as T;
     case "export_stored_macros": {
       const supported = JSON.stringify(mockMacros, null, 2);
-      if (!new URLSearchParams(window.location.search).has("mockUnsupportedStoredMacro")) {
-        return supported as T;
-      }
-      const unsupported =
-        '{"schemaVersion":99,"id":"future-raw","huge":18446744073709551616}';
       const supportedBody = supported.slice(1, -1).trim();
-      return supportedBody
-        ? `[\n${supportedBody},\n${unsupported}\n]` as T
-        : `[\n${unsupported}\n]` as T;
+      const rawEntries = mockInactiveSchemaV2.map((entry) => entry.raw);
+      if (new URLSearchParams(window.location.search).has("mockUnsupportedStoredMacro")) {
+        rawEntries.push(
+          '{"schemaVersion":99,"id":"future-raw","huge":18446744073709551616}',
+        );
+      }
+      const entries = [supportedBody, ...rawEntries].filter(Boolean);
+      return `[\n${entries.join(",\n")}\n]` as T;
+    }
+    case "list_inactive_schema_v2":
+      return mockInactiveSchemaV2.map(({ raw: _raw, ...summary }) =>
+        structuredClone(summary)
+      ) as T;
+    case "export_inactive_schema_v2": {
+      const storageKey = args?.storageKey as string;
+      const entry = mockInactiveSchemaV2.find((item) => item.storageKey === storageKey);
+      if (!entry) throw new Error("inactive macro selection is stale; reload the library");
+      return entry.raw as T;
+    }
+    case "inspect_macro_import": {
+      const raw = args?.raw as string;
+      let value: unknown;
+      let schemaVersionLexeme: string | undefined;
+      try {
+        const parsed = parseJsonWithMetadata(raw);
+        value = parsed.value;
+        schemaVersionLexeme = parsed.numberLexemes.find(
+          (number) => number.path.length === 1 && number.path[0] === "schemaVersion",
+        )?.raw;
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
+        throw new Error("import is not valid JSON");
+      }
+      if (!isMockRecord(value)) throw new Error("import must contain one macro profile object");
+      const schemaVersion = value.schemaVersion == null ? 1 : value.schemaVersion;
+      if (
+        (schemaVersionLexeme !== undefined && !/^(?:0|[1-9]\d*)$/.test(schemaVersionLexeme)) ||
+        !Number.isInteger(schemaVersion) ||
+        (schemaVersion as number) < 0 ||
+        (schemaVersion as number) > 4_294_967_295
+      ) {
+        throw new Error("import schemaVersion must be an unsigned 32-bit integer");
+      }
+      return {
+        schemaVersion: schemaVersion as number,
+      } satisfies MacroImportInspection as T;
+    }
+    case "import_schema_v2": {
+      if (mockRecording) throw new Error("stop or discard the active recording before importing a macro");
+      if (mockPlayback.state !== "idle") {
+        throw new Error("stop playback before importing a macro");
+      }
+      const raw = args?.raw as string;
+      const summary = await validateSchemaV2ImportForMock(raw);
+      if (
+        mockMacros.some((macro) => macro.id === summary.id) ||
+        mockInactiveSchemaV2.some((macro) => macro.id === summary.id)
+      ) {
+        throw new Error(`a stored macro already uses id '${summary.id}'`);
+      }
+      if (mockStoreUsesV2 && !mockBackupAvailable) {
+        throw new Error(
+          "the active store already contains schema v2 data but no protected pre-v2 backup; export the current store because a recovery backup cannot be reconstructed after the upgrade boundary",
+        );
+      }
+      if (!mockStoreUsesV2) {
+        mockPreV2Macros = structuredClone(mockMacros);
+        mockBackupAvailable = true;
+      }
+      mockInactiveSchemaV2.push({
+        ...summary,
+        schemaVersion: 2,
+        storageKey: `mock:${summary.id}`,
+        reason: summary.platform === "windows"
+          ? "Schema v2 playback and editing are not enabled yet"
+          : "Created for macos; inactive on this windows host",
+        raw,
+      });
+      mockStoreUsesV2 = true;
+      return summary as T;
     }
     case "schema_v2_upgrade_status": {
-      const backupAvailable = mockSchemaV2UpgradeEnabled;
+      const backupAvailable = mockBackupAvailable;
       return {
         backupAvailable,
         storeUsesV2: mockStoreUsesV2,
@@ -267,6 +408,7 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
         throw new Error("protected pre-v2 backup is unavailable; the active store is unchanged");
       }
       mockMacros = structuredClone(mockPreV2Macros);
+      mockInactiveSchemaV2 = [];
       mockStoreUsesV2 = false;
       return {
         restoredProfiles: mockPreV2Macros.length,
@@ -1088,6 +1230,10 @@ function hotkeyFingerprint(combo: string): string {
   }
 
   return `${["ctrl", "alt", "shift", "win"].filter((item) => modifiers.has(item)).join("+")}+${key}`;
+}
+
+function isMockRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function mockRecordedSteps(): InputStep[] {
