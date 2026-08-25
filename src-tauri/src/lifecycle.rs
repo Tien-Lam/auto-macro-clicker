@@ -25,7 +25,7 @@ pub(crate) trait MainThreadScheduler {
 }
 
 #[derive(Clone)]
-#[allow(dead_code)] // Used by the real macOS backend introduced after the fail-closed stub.
+#[allow(dead_code)] // Used as AppKit operations are added to the macOS backend.
 pub(crate) struct MainThreadCommitGate {
     state: Arc<Mutex<MainThreadOperationState>>,
     cancelled: CancellationProbe,
@@ -39,7 +39,7 @@ enum MainThreadOperationState {
     Committed,
 }
 
-#[allow(dead_code)] // Used by the real macOS backend introduced after the fail-closed stub.
+#[allow(dead_code)] // Used as AppKit operations are added to the macOS backend.
 impl MainThreadCommitGate {
     pub(crate) fn is_cancelled(&self) -> bool {
         (self.cancelled)()
@@ -70,7 +70,7 @@ impl MainThreadCommitGate {
 }
 
 #[derive(Debug)]
-#[allow(dead_code)] // Pending is consumed by the real macOS backend after the fail-closed stub.
+#[allow(dead_code)] // Pending is consumed as AppKit operations are enabled.
 pub(crate) enum MainThreadBridgeOutcome<T> {
     Completed(T),
     /// The commit crossed its gate before cancellation/deadline. The caller
@@ -83,7 +83,7 @@ pub(crate) struct PendingMainThreadOperation<T> {
     result_rx: Receiver<Result<T, String>>,
 }
 
-#[allow(dead_code)] // Used by the real macOS backend introduced after the fail-closed stub.
+#[allow(dead_code)] // Used as AppKit operations are added to the macOS backend.
 impl<T> PendingMainThreadOperation<T> {
     pub(crate) fn wait(&self, timeout: Duration) -> Result<T, String> {
         if timeout.is_zero() || timeout > MAX_MAIN_THREAD_OPERATION_TIMEOUT {
@@ -115,7 +115,7 @@ impl MainThreadScheduler for AppHandle {
 /// before committing native state through `MainThreadCommitGate::commit`.
 /// Timing, retries, and lifecycle policy stay in shared Rust rather than moving
 /// into the main-thread callback.
-#[allow(dead_code)] // Used by the real macOS backend introduced after the fail-closed stub.
+#[allow(dead_code)] // Used as AppKit operations are added to the macOS backend.
 pub(crate) fn run_on_main_thread_bounded<S, T, F>(
     scheduler: &S,
     timeout: Duration,

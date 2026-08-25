@@ -118,7 +118,7 @@ pub(crate) trait HotkeyBackend {
 mod selected;
 
 #[cfg(target_os = "macos")]
-#[path = "macos_stub.rs"]
+#[path = "macos_impl.rs"]
 mod selected;
 
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -127,7 +127,7 @@ mod selected;
 
 #[cfg(all(test, not(target_os = "macos")))]
 #[allow(dead_code)]
-#[path = "macos_stub.rs"]
+#[path = "macos_impl.rs"]
 mod macos_contract_for_test;
 
 #[cfg(all(test, target_os = "macos"))]
@@ -348,7 +348,7 @@ pub(crate) fn secure_input_capability() -> SecureInputCapability {
 pub(crate) fn secure_input_capability() -> SecureInputCapability {
     SecureInputCapability::new(
         SecureInputState::Unknown,
-        Some("Secure Input state is unavailable until the macOS backend is implemented".into()),
+        Some("Secure Input state is not enabled in this macOS compatibility phase".into()),
     )
 }
 
@@ -369,7 +369,7 @@ pub(crate) fn user_session_capability() -> UserSessionCapability {
 pub(crate) fn user_session_capability() -> UserSessionCapability {
     UserSessionCapability::new(
         UserSessionState::Unknown,
-        Some("user session state is unavailable until the macOS backend is implemented".into()),
+        Some("user session state is not enabled in this macOS compatibility phase".into()),
     )
 }
 
@@ -714,7 +714,7 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn macos_stub_capabilities_are_explicit_and_fail_closed() {
+    fn macos_scaffolding_capabilities_are_explicit_and_fail_closed() {
         assert_eq!(
             capability_status(CapabilityRequestKind::Recording).state,
             PermissionCapabilityState::Error
