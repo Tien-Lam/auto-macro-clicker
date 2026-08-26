@@ -67,6 +67,42 @@ describe("browser schema v2 import validation", () => {
     });
   });
 
+  it("validates hotkey modifiers against the profile platform", async () => {
+    const windowsHotkey = {
+      ...windowsFixture,
+      trigger: { kind: "hotkey", combo: "Win+Shift+P" },
+    };
+    const macosHotkey = {
+      ...macosFixture,
+      trigger: { kind: "hotkey", combo: "Command+Option+P" },
+    };
+
+    await expect(validateSchemaV2ImportForMock(JSON.stringify(windowsHotkey))).resolves.toMatchObject({
+      platform: "windows",
+      active: false,
+    });
+    await expect(validateSchemaV2ImportForMock(JSON.stringify(macosHotkey))).resolves.toMatchObject({
+      platform: "macos",
+      active: false,
+    });
+    await expect(validateSchemaV2ImportForMock(JSON.stringify({
+      ...macosHotkey,
+      trigger: { kind: "hotkey", combo: "Function+F1" },
+    }))).resolves.toMatchObject({ platform: "macos", active: false });
+    await expect(validateSchemaV2ImportForMock(JSON.stringify({
+      ...macosHotkey,
+      trigger: { kind: "hotkey", combo: "Control+Option+Escape" },
+    }))).resolves.toMatchObject({ platform: "macos", active: false });
+    await expect(validateSchemaV2ImportForMock(JSON.stringify({
+      ...windowsHotkey,
+      trigger: { kind: "hotkey", combo: "Command+P" },
+    }))).rejects.toThrow("not supported on Windows");
+    await expect(validateSchemaV2ImportForMock(JSON.stringify({
+      ...macosHotkey,
+      trigger: { kind: "hotkey", combo: "Win+P" },
+    }))).rejects.toThrow("not supported on macOS");
+  });
+
   it("rejects the same unknown-behavior fixture as the Rust boundary", async () => {
     await expect(validateSchemaV2ImportForMock(JSON.stringify(unknownFixture))).rejects.toThrow(
       "dispatchMode",

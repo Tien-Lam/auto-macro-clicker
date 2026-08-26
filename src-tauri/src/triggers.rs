@@ -24,8 +24,18 @@ use crate::model::{
 };
 use crate::platform::{hotkey_health, refresh_hotkeys, shutdown_hotkeys, HotkeyBackend};
 use crate::playback::PlaybackRuntime;
+#[cfg(target_os = "macos")]
+use crate::shortcut::emergency_stop_display;
+#[cfg(windows)]
+use crate::shortcut::ShortcutModifier;
+#[cfg(any(windows, target_os = "macos"))]
+use crate::shortcut::ShortcutPlatform;
+use crate::shortcut::{
+    current_platform as current_shortcut_platform, parse_shortcut, validate_registration,
+    EMERGENCY_STOP_STORAGE,
+};
 
-pub const DEFAULT_EMERGENCY_STOP_HOTKEY: &str = "Ctrl+Alt+Esc";
+pub const DEFAULT_EMERGENCY_STOP_HOTKEY: &str = EMERGENCY_STOP_STORAGE;
 const MAX_HOTKEY_BINDINGS: usize = 256;
 const SUPPORTED_GAMEPAD_BUTTONS: &[&str] = &[
     "South",
@@ -363,10 +373,11 @@ impl TriggerRuntime {
 }
 
 fn hotkey_status_identity(status: &HotkeyRegistrationStatus) -> (String, String) {
-    (
-        status.macro_id.clone(),
-        status.combo.trim().to_ascii_lowercase(),
-    )
+    let combo = current_shortcut_platform()
+        .and_then(|platform| parse_shortcut(&status.combo, platform).ok())
+        .map(|shortcut| shortcut.storage_combo())
+        .unwrap_or_else(|| status.combo.trim().to_ascii_lowercase());
+    (status.macro_id.clone(), combo)
 }
 
 fn unavailable_hotkey_bindings(statuses: &[HotkeyRegistrationStatus]) -> HashSet<(String, String)> {
@@ -915,8 +926,12 @@ impl HotkeyRuntime {
     }
 
     fn emergency_stop_hotkey_status(&self) -> EmergencyStopHotkeyStatus {
+        #[cfg(target_os = "macos")]
+        let hotkey = emergency_stop_display(ShortcutPlatform::Macos);
+        #[cfg(not(target_os = "macos"))]
+        let hotkey = DEFAULT_EMERGENCY_STOP_HOTKEY.to_string();
         EmergencyStopHotkeyStatus {
-            hotkey: DEFAULT_EMERGENCY_STOP_HOTKEY.to_string(),
+            hotkey,
             generation: 0,
             registered: false,
             error: Some("global emergency stop is only implemented on Windows in v1".into()),
@@ -1258,35 +1273,10 @@ impl PartialEq for ParsedHotkey {
 #[cfg(windows)]
 impl Eq for ParsedHotkey {}
 
-#[cfg(windows)]
-fn is_reserved_emergency_stop_hotkey(combo: &str) -> Result<bool, String> {
-    Ok(parse_hotkey(combo)? == parse_hotkey(DEFAULT_EMERGENCY_STOP_HOTKEY)?)
-}
-
-#[cfg(windows)]
 fn validate_hotkey_combo(combo: &str) -> Result<(), String> {
-    if is_reserved_emergency_stop_hotkey(combo)? {
-        return Err(format!(
-            "{} is reserved for emergency stop",
-            DEFAULT_EMERGENCY_STOP_HOTKEY
-        ));
-    }
-
-    parse_hotkey(combo).map(|_| ())
-}
-
-#[cfg(not(windows))]
-fn validate_hotkey_combo(combo: &str) -> Result<(), String> {
-    if combo
-        .trim()
-        .eq_ignore_ascii_case(DEFAULT_EMERGENCY_STOP_HOTKEY)
-    {
-        Err(format!(
-            "{DEFAULT_EMERGENCY_STOP_HOTKEY} is reserved for emergency stop"
-        ))
-    } else {
-        Ok(())
-    }
+    let platform = current_shortcut_platform()
+        .ok_or_else(|| "global hotkeys are unsupported on this operating system".to_string())?;
+    validate_registration(combo, platform).map(|_| ())
 }
 
 #[cfg(windows)]
@@ -1294,29 +1284,19 @@ fn parse_hotkey(combo: &str) -> Result<ParsedHotkey, String> {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 
     let mut modifiers = MOD_NOREPEAT;
-    let mut key = None;
-
-    for part in combo
-        .split('+')
-        .map(|part| part.trim())
-        .filter(|part| !part.is_empty())
-    {
-        match part.to_ascii_lowercase().as_str() {
-            "ctrl" | "control" => modifiers |= MOD_CONTROL,
-            "alt" | "option" => modifiers |= MOD_ALT,
-            "shift" => modifiers |= MOD_SHIFT,
-            "win" | "windows" | "meta" | "cmd" | "command" => modifiers |= MOD_WIN,
-            other => {
-                if key.replace(parse_vk(other)?).is_some() {
-                    return Err("hotkey must contain only one non-modifier key".into());
-                }
+    let shortcut = parse_shortcut(combo, ShortcutPlatform::Windows)?;
+    for modifier in shortcut.modifiers() {
+        match modifier {
+            ShortcutModifier::Control => modifiers |= MOD_CONTROL,
+            ShortcutModifier::AltOption => modifiers |= MOD_ALT,
+            ShortcutModifier::Shift => modifiers |= MOD_SHIFT,
+            ShortcutModifier::Windows => modifiers |= MOD_WIN,
+            ShortcutModifier::Command | ShortcutModifier::Function => {
+                return Err("unsupported Windows hotkey modifier".into())
             }
         }
     }
-
-    let Some(vk) = key else {
-        return Err("hotkey must include a key".into());
-    };
+    let vk = parse_vk(&shortcut.key().to_ascii_lowercase())?;
 
     Ok(ParsedHotkey { modifiers, vk })
 }
@@ -1418,6 +1398,17 @@ mod tests {
         let parsed = parse_hotkey("Ctrl+Alt+P").unwrap();
         assert_eq!(parsed.vk, 'P' as u32);
         assert_ne!(parsed.modifiers, 0);
+    }
+
+    #[test]
+    fn windows_registration_keeps_win_and_rejects_macos_modifiers() {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::MOD_WIN;
+
+        let parsed = parse_hotkey("Win+P").unwrap();
+        assert_ne!(parsed.modifiers & MOD_WIN, 0);
+        assert!(parse_hotkey("Command+P").is_err());
+        assert!(parse_hotkey("Option+P").is_err());
+        assert!(parse_hotkey("Function+F1").is_err());
     }
 
     #[test]
@@ -1717,8 +1708,14 @@ mod tests {
 
     #[test]
     fn reserves_emergency_stop_hotkey_for_system_use() {
-        assert!(is_reserved_emergency_stop_hotkey("Ctrl+Alt+Esc").unwrap());
-        assert!(!is_reserved_emergency_stop_hotkey("Ctrl+Alt+P").unwrap());
+        assert!(validate_hotkey_combo("Ctrl+Alt+Esc")
+            .unwrap_err()
+            .contains("reserved for emergency stop"));
+        assert!(validate_hotkey_combo("Control+Alt+Escape")
+            .unwrap_err()
+            .contains("reserved for emergency stop"));
+        assert!(validate_hotkey_combo("Ctrl+Alt+P").is_ok());
+        assert!(validate_hotkey_combo("Ctrl+Alt+Shift+Esc").is_ok());
     }
 
     #[test]

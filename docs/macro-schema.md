@@ -364,6 +364,19 @@ trigger payloads. Duplicate object fields are rejected recursively before any
 discriminator is interpreted, so a later key cannot hide an unknown earlier
 value.
 
+Hotkey storage uses the platform-neutral tokens `Ctrl`, `Alt`, `Shift`, `Cmd`,
+`Win`, and `Fn`. On macOS, `Control`/`Ctrl`, `Option`/`Alt`,
+`Command`/`Cmd`, `Shift`, and `Function`/`Fn` retain distinct identities; on
+Windows, `Control`/`Ctrl`, `Alt`, `Shift`, and `Windows`/`Win` retain their
+existing meanings. `Meta` means Command on macOS and Win on Windows. Foreign
+modifier names are rejected rather than coerced. The emergency shortcut has the
+single canonical storage identity `Ctrl+Alt+Esc`, displays as
+`Control+Option+Escape` on macOS, and matches only with exactly Control and
+Option/Alt—extra or missing modifiers are ordinary shortcuts. A parsed shortcut
+may still fail registration when the platform backend cannot safely register its
+modifier combination; that failure remains visible instead of changing the
+stored shortcut.
+
 Schema version 2 is still runtime-inactive. A strictly valid known v2 import,
 whether native or foreign to the current host, is appended as an exact raw entry
 with `active: false`; it is excluded from editing, playback, recording, and

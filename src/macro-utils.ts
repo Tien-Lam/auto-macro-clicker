@@ -6,6 +6,7 @@ import type {
   TargetSpec,
   TriggerSpec,
 } from "./types";
+import { parseShortcut } from "./shortcut";
 
 export const CURRENT_MACRO_SCHEMA_VERSION = 1;
 export const UNVERSIONED_LEGACY_SCHEMA_VERSION = 1;
@@ -471,60 +472,12 @@ function normalizeMouseButton(value: unknown): MouseButton {
 }
 
 function isSupportedHotkeyCombo(combo: string): boolean {
-  let keyCount = 0;
-
-  for (const rawPart of combo.split("+")) {
-    const part = rawPart.trim().toLowerCase();
-    if (!part) continue;
-    if (
-      ["ctrl", "control", "alt", "option", "shift", "win", "windows", "meta", "cmd", "command"]
-        .includes(part)
-    ) {
-      continue;
-    }
-
-    if (!isSupportedHotkeyKey(part)) {
-      return false;
-    }
-    keyCount += 1;
-  }
-
-  return keyCount === 1;
-}
-
-function isSupportedHotkeyKey(key: string): boolean {
-  if (/^[a-z0-9]$/.test(key)) {
+  try {
+    parseShortcut(combo, "windows");
     return true;
+  } catch {
+    return false;
   }
-
-  if (/^f\d{1,2}$/.test(key)) {
-    const number = Number(key.slice(1));
-    return number >= 1 && number <= 24;
-  }
-
-  return [
-    "escape",
-    "esc",
-    "space",
-    "enter",
-    "return",
-    "tab",
-    "backspace",
-    "delete",
-    "del",
-    "insert",
-    "ins",
-    "home",
-    "end",
-    "pageup",
-    "pgup",
-    "pagedown",
-    "pgdn",
-    "left",
-    "right",
-    "up",
-    "down",
-  ].includes(key);
 }
 
 function isSupportedGamepadButton(button: string): boolean {

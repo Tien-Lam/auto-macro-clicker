@@ -7,6 +7,7 @@ import {
   type MacroPlatform,
   type SchemaV2ImportSummary,
 } from "./types";
+import { parseShortcut } from "./shortcut";
 
 const TOP_LEVEL_FIELDS = [
   "schemaVersion", "platform", "id", "name", "target", "trigger", "playback",
@@ -60,7 +61,7 @@ async function validateSchemaV2Import(raw: string): Promise<SchemaV2ImportSummar
   const id = nonemptyString(profile.id, "macro id");
   const name = nonemptyString(profile.name, "macro name");
   validateTarget(profile.target, platform);
-  validateTrigger(profile.trigger);
+  validateTrigger(profile.trigger, platform);
   validatePlayback(profile.playback);
   if (!Array.isArray(profile.steps)) fail("steps must be an array");
   const stepIds = new Set<string>();
@@ -112,14 +113,15 @@ function validateTarget(value: unknown, platform: MacroPlatform): void {
   stringValue(target.title, "target title");
 }
 
-function validateTrigger(value: unknown): void {
+function validateTrigger(value: unknown, platform: MacroPlatform): void {
   const trigger = record(value, "trigger");
   const kind = stringValue(trigger.kind, "trigger kind");
   if (kind === "manual") {
     exactFields(trigger, ["kind"], "manual trigger");
   } else if (kind === "hotkey") {
     exactFields(trigger, ["kind", "combo"], "hotkey trigger");
-    nonemptyString(trigger.combo, "hotkey combo");
+    const combo = nonemptyString(trigger.combo, "hotkey combo");
+    parseShortcut(combo, platform);
   } else if (kind === "gamepadButton") {
     exactFields(trigger, ["kind", "device", "button"], "gamepad trigger");
     if (trigger.device !== null) nonemptyString(trigger.device, "gamepad device");

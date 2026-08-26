@@ -1575,6 +1575,39 @@ mod tests {
     }
 
     #[test]
+    fn parsed_but_unregistrable_macos_hotkey_is_preserved_exactly_while_inactive() {
+        let path = std::env::temp_dir().join(format!(
+            "auto_macro_clicker_inactive_function_hotkey_{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let backup_path = path.with_extension("pre-v2.json");
+        let store = open_macos_store(&path);
+        let mut profile = valid_schema_v2_profile();
+        profile["id"] = serde_json::json!("inactive-function-hotkey");
+        profile["trigger"] = serde_json::json!({
+            "kind": "hotkey",
+            "combo": "Function+F1"
+        });
+        let raw = serde_json::to_string(&profile).unwrap();
+
+        let summary = store.import_schema_v2(&raw).unwrap();
+
+        assert_eq!(summary.platform, MacroPlatform::Macos);
+        assert!(!summary.active);
+        assert!(store.list().is_empty());
+        let inactive = store.list_inactive_schema_v2();
+        assert_eq!(inactive.len(), 1);
+        assert_eq!(
+            store
+                .export_inactive_schema_v2(&inactive[0].storage_key)
+                .unwrap(),
+            raw
+        );
+        let _ = fs::remove_file(path);
+        let _ = fs::remove_file(backup_path);
+    }
+
+    #[test]
     fn every_rejected_v2_import_leaves_memory_and_disk_unchanged() {
         let path = std::env::temp_dir().join(format!(
             "auto_macro_clicker_rejected_v2_import_{}.json",

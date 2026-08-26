@@ -3,6 +3,7 @@ pub mod model;
 mod platform;
 mod playback;
 pub mod schema_v2;
+mod shortcut;
 mod storage;
 mod triggers;
 

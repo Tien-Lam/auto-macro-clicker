@@ -7,6 +7,8 @@ use serde::{
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::shortcut::{parse_shortcut, ShortcutPlatform};
+
 pub const MACRO_SCHEMA_VERSION_V2: u32 = 2;
 pub const JSON_SAFE_UNSIGNED_INTEGER_MAX: u64 = 9_007_199_254_740_991;
 
@@ -866,7 +868,7 @@ impl SchemaV2MacroProfile {
                 self.target.platform()
             ));
         }
-        validate_trigger(&self.trigger)?;
+        validate_trigger(&self.trigger, self.platform)?;
         if self.playback.repeat_count == 0 {
             return Err("playback repeatCount must be at least 1".into());
         }
@@ -1080,10 +1082,17 @@ fn validate_target_identity(target: &SchemaV2TargetSpec) -> Result<(), String> {
     }
 }
 
-fn validate_trigger(trigger: &SchemaV2TriggerSpec) -> Result<(), String> {
+fn validate_trigger(trigger: &SchemaV2TriggerSpec, platform: MacroPlatform) -> Result<(), String> {
     match trigger {
         SchemaV2TriggerSpec::Manual => Ok(()),
-        SchemaV2TriggerSpec::Hotkey { combo } => require_nonempty(combo, "hotkey combo"),
+        SchemaV2TriggerSpec::Hotkey { combo } => {
+            require_nonempty(combo, "hotkey combo")?;
+            let platform = match platform {
+                MacroPlatform::Windows => ShortcutPlatform::Windows,
+                MacroPlatform::Macos => ShortcutPlatform::Macos,
+            };
+            parse_shortcut(combo, platform).map(|_| ())
+        }
         SchemaV2TriggerSpec::GamepadButton { device, .. } => {
             if device.as_ref().is_some_and(|value| value.trim().is_empty()) {
                 return Err("gamepad device must be nonempty when present".into());
@@ -1327,6 +1336,43 @@ mod tests {
             json!({ "platform": "windows", "schemaVersion": 1 })
         )
         .is_err());
+    }
+
+    #[test]
+    fn hotkey_validation_uses_the_owning_platform_without_collapsing_command_to_win() {
+        let mut windows: SchemaV2MacroProfile = serde_json::from_str(include_str!(
+            "../tests/fixtures/schema-v2-windows-profile.json"
+        ))
+        .unwrap();
+        windows.trigger = SchemaV2TriggerSpec::Hotkey {
+            combo: "Win+Shift+P".into(),
+        };
+        assert!(windows.validate().is_ok());
+        windows.trigger = SchemaV2TriggerSpec::Hotkey {
+            combo: "Command+P".into(),
+        };
+        assert!(windows.validate().unwrap_err().contains("Windows"));
+
+        let mut macos: SchemaV2MacroProfile = serde_json::from_str(include_str!(
+            "../tests/fixtures/schema-v2-macos-profile.json"
+        ))
+        .unwrap();
+        macos.trigger = SchemaV2TriggerSpec::Hotkey {
+            combo: "Command+Option+P".into(),
+        };
+        assert!(macos.validate().is_ok());
+        macos.trigger = SchemaV2TriggerSpec::Hotkey {
+            combo: "Function+F1".into(),
+        };
+        assert!(macos.validate().is_ok());
+        macos.trigger = SchemaV2TriggerSpec::Hotkey {
+            combo: "Control+Option+Escape".into(),
+        };
+        assert!(macos.validate().is_ok());
+        macos.trigger = SchemaV2TriggerSpec::Hotkey {
+            combo: "Win+P".into(),
+        };
+        assert!(macos.validate().unwrap_err().contains("macOS"));
     }
 
     #[test]
