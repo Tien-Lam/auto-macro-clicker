@@ -120,8 +120,10 @@ jobs:
           tool_versions: |
             rust 1.88.0
 
-      - name: Install Apple architecture compile targets
-        run: mise exec rust@1.88.0 -- rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Install Rust components and Apple architecture compile targets
+        run: |
+          mise exec rust@1.88.0 -- rustup component add clippy
+          mise exec rust@1.88.0 -- rustup target add aarch64-apple-darwin x86_64-apple-darwin
 
       - name: Cache Rust dependencies and build output
         uses: Swatinem/rust-cache@v2
