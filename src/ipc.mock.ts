@@ -9,6 +9,7 @@ import {
   validateSchemaV2ImportForMock,
 } from "./schema-v2-import-validation";
 import { playbackAvailability, recordingAvailability } from "./capability-policy";
+import { parseShortcut, shortcutIdentity } from "./shortcut";
 import type {
   CapabilityRequestKind,
   EmergencyStopHotkeyStatus,
@@ -1228,58 +1229,7 @@ function assertTriggerIsAllowed(trigger: TriggerSpec): void {
 }
 
 function validateMockHotkey(combo: string): void {
-  const keys = combo
-    .split("+")
-    .map((part) => part.trim().toLowerCase())
-    .filter(Boolean)
-    .filter(
-      (part) =>
-        ![
-          "ctrl",
-          "control",
-          "alt",
-          "option",
-          "shift",
-          "win",
-          "windows",
-          "meta",
-          "cmd",
-          "command",
-        ].includes(part),
-    );
-  if (keys.length === 0) throw new Error("hotkey must include a key");
-  if (keys.length > 1) {
-    throw new Error("hotkey must contain only one non-modifier key");
-  }
-
-  const key = keys[0];
-  const functionKey = /^f([1-9]|1\d|2[0-4])$/.test(key);
-  const namedKey = [
-    "escape",
-    "esc",
-    "space",
-    "enter",
-    "return",
-    "tab",
-    "backspace",
-    "delete",
-    "del",
-    "insert",
-    "ins",
-    "home",
-    "end",
-    "pageup",
-    "pgup",
-    "pagedown",
-    "pgdn",
-    "left",
-    "right",
-    "up",
-    "down",
-  ].includes(key);
-  if (!/^[a-z0-9]$/.test(key) && !functionKey && !namedKey) {
-    throw new Error(`unsupported hotkey key '${key}'`);
-  }
+  parseShortcut(combo, "windows");
 }
 
 function sameHotkey(left: string, right: string): boolean {
@@ -1287,20 +1237,7 @@ function sameHotkey(left: string, right: string): boolean {
 }
 
 function hotkeyFingerprint(combo: string): string {
-  const modifiers = new Set<string>();
-  let key = "";
-
-  for (const rawPart of combo.split("+")) {
-    const part = rawPart.trim().toLowerCase();
-    if (!part) continue;
-    if (["ctrl", "control"].includes(part)) modifiers.add("ctrl");
-    else if (["alt", "option"].includes(part)) modifiers.add("alt");
-    else if (part === "shift") modifiers.add("shift");
-    else if (["win", "windows", "meta", "cmd", "command"].includes(part)) modifiers.add("win");
-    else key = part === "escape" ? "esc" : part;
-  }
-
-  return `${["ctrl", "alt", "shift", "win"].filter((item) => modifiers.has(item)).join("+")}+${key}`;
+  return shortcutIdentity(combo, "windows");
 }
 
 function isMockRecord(value: unknown): value is Record<string, unknown> {
