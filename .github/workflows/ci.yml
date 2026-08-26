@@ -120,6 +120,11 @@ jobs:
           tool_versions: |
             rust 1.88.0
 
+      - name: Install Rust components and Apple architecture compile targets
+        run: |
+          mise exec rust@1.88.0 -- rustup component add clippy
+          mise exec rust@1.88.0 -- rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
       - name: Cache Rust dependencies and build output
         uses: Swatinem/rust-cache@v2
         with:
@@ -127,7 +132,12 @@ jobs:
           workspaces: src-tauri -> target
 
       - name: Compile and test on a real macOS host
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "14.0"
         run: |
+          mise exec rust@1.88.0 -- cargo check --locked --manifest-path src-tauri/Cargo.toml --all-targets --all-features --target aarch64-apple-darwin
+          mise exec rust@1.88.0 -- cargo check --locked --manifest-path src-tauri/Cargo.toml --all-targets --all-features --target x86_64-apple-darwin
+          mise exec rust@1.88.0 -- cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets --all-features -- -D warnings
           mise exec rust@1.88.0 -- cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
           mise exec rust@1.88.0 -- cargo test --locked --manifest-path src-tauri/Cargo.toml --test integration
 

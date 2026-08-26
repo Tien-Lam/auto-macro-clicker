@@ -892,7 +892,7 @@ impl HotkeyRuntime {
 
     fn refresh(&self, bindings: Vec<HotkeyBinding>) -> Result<HotkeyRefreshOutcome, String> {
         #[cfg(target_os = "macos")]
-        let unavailable = "global hotkeys are unavailable until the macOS backend is implemented";
+        let unavailable = "global hotkeys are not enabled in this macOS compatibility phase";
         #[cfg(not(any(windows, target_os = "macos")))]
         let unavailable = "global hotkeys are unsupported on this operating system";
         let statuses = bindings

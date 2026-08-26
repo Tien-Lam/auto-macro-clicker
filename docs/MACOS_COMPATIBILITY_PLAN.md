@@ -207,7 +207,7 @@ but the current native and persisted contracts are Windows-shaped.
 
 | Area | Current state | macOS implication |
 | --- | --- | --- |
-| Platform backend | `platform.rs` routes Windows to `windows_impl.rs`; every non-Windows native method is a stub. | Add a real `macos_impl.rs`; retain fallback only for platforms other than Windows and macOS. |
+| Platform backend | `platform.rs` routes macOS to a dedicated `macos_impl.rs` with pinned bindings and inert main-thread/run-loop scaffolding; native capabilities remain fail-closed. | Enable each macOS native capability only after its own safety and validation gates pass; retain fallback only for other platforms. |
 | Emergency stop | The non-Windows hotkey runtime reports the stop shortcut unavailable, so recording and playback fail their safety preflight. | Add a macOS hotkey runtime that registers emergency stop first and preserves the existing epoch/revision rules. |
 | Window target | `TargetSpec::Window` stores HWND, PID, executable path/name, and Windows process start identity. | Define a macOS target variant. Never place a `CGWindowID` in `hwnd` or treat PID alone as durable identity. |
 | Keyboard step | Version 1 stores Windows `vk`, `scanCode`, and `extended`. | Define a platform-tagged keyboard payload. Never cast a Windows numeric code to `CGKeyCode`. |
@@ -215,7 +215,7 @@ but the current native and persisted contracts are Windows-shaped.
 | Scroll step | A single Windows-style integer delta is stored. | Define the supported macOS unit/axis behavior and reject unsupported precision rather than silently altering it. |
 | Trigger parsing | Renderer aliases Command/Meta/Win together; production hotkeys use Win32 registration. | Give Command and Control distinct canonical meanings on macOS while retaining strict emergency-stop matching. |
 | Packaging | Tauri bundle target is NSIS and the icon set has no `.icns`. | Split platform configuration and add app/DMG, icon, signing, hardened runtime, and notarization settings. |
-| CI | Every blocking build job runs on Windows. | Add a blocking macOS build/test job and separate platform-neutral checks from PowerShell-only lint. |
+| CI | Required CI includes macOS Rust tests, strict Clippy, and macOS 14 compile checks for both Apple architectures; frontend and Windows-native gates remain on Windows. | Extend the macOS job with bundle, signing-policy, and native-harness checks as those surfaces land. |
 | Native validation | The interactive harness creates real Win32 windows and uses Win32 hooks. | Add a signed macOS target helper and an opt-in GUI-session harness with equivalent safety assertions. |
 
 Relevant implementation surfaces include `src-tauri/src/model.rs`,
