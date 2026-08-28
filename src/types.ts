@@ -531,7 +531,7 @@ export interface PlatformCapabilitySnapshot {
 export interface GamepadInfo {
   id: string;
   name: string;
-  power?: string | null;
+  power: string | null;
 }
 
 export type GamepadAvailability = "initializing" | "available" | "unavailable";
@@ -570,16 +570,16 @@ export type PlaybackState = "idle" | "running" | "paused" | "stopping";
 
 export interface PlaybackStatus {
   state: PlaybackState;
-  macroId?: string | null;
+  macroId: string | null;
 }
 
 export interface RecordingStatus {
   active: boolean;
-  macroId?: string | null;
-  macroProfile?: MacroProfile | null;
-  sessionId?: string | null;
-  steps?: InputStep[];
-  edit?: RecordingEdit | null;
+  macroId: string | null;
+  macroProfile: MacroProfile | null;
+  sessionId: string | null;
+  steps: InputStep[];
+  edit?: RecordingEdit;
 }
 
 export type RecordingEdit =
@@ -611,7 +611,7 @@ export interface EmergencyStopHotkeyStatus {
   hotkey: string;
   generation: number;
   registered: boolean;
-  error?: string | null;
+  error: string | null;
 }
 
 export interface SchemaV2UpgradeStatus {

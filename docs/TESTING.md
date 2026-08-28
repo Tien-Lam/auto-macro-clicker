@@ -18,6 +18,20 @@ Browser E2E does not exercise Tauri, Windows hooks, `SendInput`, real hotkey reg
 
 Compatibility fixtures in `src-tauri/tests/fixtures/` are durable schema test data. The automated storage matrix loads the Windows v1 boundary fixture only on Windows, preserves it unchanged on macOS, round-trips complete Windows and macOS v2 profiles as inactive raw data on owning and foreign hosts, rejects unknown imported behavior without mutation, and retains unsupported siblings through later writes. Required CI runs the Rust suite on both Windows and macOS so real host detection and platform-specific storage code stay covered; the TypeScript validator consumes the same complete v2 fixtures. Keep these fixtures synchronized with the canonical contracts in `docs/macro-schema.md`; they are not native-input scripts and must never be dispatched.
 
+`ipc-v1-windows-status-contract.json` and the Windows v1 boundary fixture form
+the shared Rust/TypeScript field/value and omission-shape lock for v1 command
+results and emitted status/event payloads. The status fixture covers every
+public status/event wrapper, target/trigger/timing variant, and enum spelling;
+the boundary fixture covers native numeric extremes and every v1 input-step
+variant. JSON whitespace and object-key ordering are intentionally not API
+contracts. The boundary
+fixture also runs through the renderer import normalizer:
+native target, trigger, timing, coordinate, and key payloads remain unchanged,
+while the documented fresh profile/step IDs and import timestamps are asserted
+separately. The unit tier additionally verifies the checked-in PNG/ICO headers,
+dimensions, and NSIS bundle references. An actual installer build and lifecycle
+remain the responsibility of the disposable hosted installer smoke workflow.
+
 ## Interactive Windows harness
 
 The ignored harness in `src-tauri/tests/windows_native_input.rs` creates disposable Win32 windows and sends real keyboard/mouse input. Run it only in an interactive Windows session where brief focus and pointer changes are acceptable.
@@ -31,6 +45,12 @@ Remove-Item Env:\AMC_NATIVE_INTEGRATION
 ```
 
 The harness covers replay routing, cancellation, held-input cleanup, and foreground-loss protection. It supplements normal Rust integration tests; it is never enabled by `bun run test` or hosted CI.
+
+Do not treat those ignored tests as evidence that recording hooks, global
+emergency registration, or end-user stop timing passed on a particular machine.
+Shared Rust tests cover emergency epochs, stale trigger rejection, cancellation,
+and shutdown ordering without dispatching native input; live recording and
+emergency-hotkey behavior still require the manual checklist below.
 
 ## Required safety contracts
 
