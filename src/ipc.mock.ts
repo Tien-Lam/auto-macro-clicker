@@ -580,10 +580,9 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
         macroProfile: null,
         sessionId: null,
         steps: [],
-        edit: null,
       } as RecordingStatus as T;
-    case "recording_status":
-      return {
+    case "recording_status": {
+      const status = {
         active: mockRecording || mockRecordingActiveHydrationEnabled(),
         macroId:
           mockRecordingMacroId ??
@@ -597,8 +596,10 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
           mockRecordingSessionId ??
           (mockRecordingActiveHydrationEnabled() ? "mock-hydrated-recording" : null),
         steps: structuredClone(mockRecordingPreview),
-        edit: mockRecordingEdit,
-      } as RecordingStatus as T;
+        ...(mockRecordingEdit === null ? {} : { edit: mockRecordingEdit }),
+      } satisfies RecordingStatus;
+      return status as T;
+    }
     case "play_macro": {
       const capability = playbackAvailability(mockPlatformCapabilities());
       if (!capability.available) throw new Error(capability.reason ?? "Playback is unavailable.");

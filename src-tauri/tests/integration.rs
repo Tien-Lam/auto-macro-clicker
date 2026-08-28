@@ -1,10 +1,11 @@
 use auto_macro_clicker_lib::model::{
     CapabilityRequestAttempts, CapabilityRequestKind, CapabilityStatus, EmergencyStopHotkeyStatus,
-    EmergencyStopStatus, GamepadAvailability, GamepadRegistrationStatus, GamepadStatus,
-    HotkeyCapabilityState, HotkeyRegistrationStatus, InputStep, MacroProfile, MouseButton,
-    PermissionCapabilityState, PlatformCapabilitySnapshot, PlaybackConfig, PlaybackState,
-    PlaybackStatus, RecordingEvent, RecordingStatus, SecureInputState, TargetSpec, TimingMode,
-    TriggerFired, TriggerHealthStatus, UserSessionState, UNVERSIONED_LEGACY_SCHEMA_VERSION,
+    EmergencyStopStatus, GamepadAvailability, GamepadInfo, GamepadRegistrationStatus,
+    GamepadStatus, HotkeyCapabilityState, HotkeyRegistrationStatus, InputStep, MacroProfile,
+    MouseButton, PermissionCapabilityState, PlatformCapabilitySnapshot, PlaybackConfig,
+    PlaybackState, PlaybackStatus, RecordingEdit, RecordingEvent, RecordingStatus,
+    SecureInputState, TargetSpec, TargetWindow, TimingMode, TriggerFired, TriggerHealthStatus,
+    TriggerSpec, UserSessionState, UNVERSIONED_LEGACY_SCHEMA_VERSION,
 };
 
 #[test]
@@ -438,4 +439,270 @@ fn trigger_health_serializes_fail_closed_state() {
     assert!(raw.contains("\"revision\":13"));
     assert!(raw.contains("\"dispatchEnabled\":false"));
     assert!(raw.contains("persisted trigger restoration failed"));
+}
+
+#[test]
+fn windows_v1_ipc_status_and_event_shapes_match_the_shared_exact_fixture() {
+    let boundary_profiles: Vec<MacroProfile> =
+        serde_json::from_str(include_str!("fixtures/schema-v1-windows-boundaries.json"))
+            .expect("parse shared Windows v1 profile boundary fixture");
+    let boundary_profile = boundary_profiles
+        .first()
+        .expect("Windows v1 profile boundary fixture is non-empty")
+        .clone();
+    let expected_boundary_profiles: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/schema-v1-windows-boundaries.json"))
+            .expect("parse shared Windows v1 profile boundary JSON");
+    assert_eq!(
+        serde_json::to_value(&boundary_profiles).expect("serialize Windows v1 boundary profiles"),
+        expected_boundary_profiles,
+        "the complete v1 profile, target, trigger, playback, and step wire shapes drifted"
+    );
+
+    let target_window = TargetWindow {
+        hwnd: 4242,
+        process_id: 31_337,
+        exe_name: "notepad.exe".into(),
+        exe_path: r"C:\Windows\System32\notepad.exe".into(),
+        process_started_at: "133700000000000001".into(),
+        title: "Compatibility target".into(),
+    };
+    let recording_statuses = [
+        RecordingStatus {
+            active: true,
+            macro_id: Some("macro-1".into()),
+            macro_profile: None,
+            session_id: Some("recording-session-1".into()),
+            steps: vec![InputStep::Wait {
+                id: "preview-wait".into(),
+                enabled: true,
+                delay_ms: 0,
+                duration_ms: 25,
+            }],
+            edit: Some(RecordingEdit::ReplaceRange { start: 1, end: 2 }),
+        },
+        RecordingStatus {
+            active: false,
+            macro_id: None,
+            macro_profile: Some(boundary_profile.clone()),
+            session_id: None,
+            steps: Vec::new(),
+            edit: None,
+        },
+    ];
+    let recording_events = boundary_profile
+        .steps
+        .iter()
+        .cloned()
+        .enumerate()
+        .map(|(index, step)| RecordingEvent {
+            session_id: format!("recording-session-{index}"),
+            step,
+        })
+        .collect::<Vec<_>>();
+    let playback_statuses = [
+        PlaybackStatus {
+            state: PlaybackState::Idle,
+            macro_id: None,
+        },
+        PlaybackStatus {
+            state: PlaybackState::Running,
+            macro_id: Some("macro-1".into()),
+        },
+        PlaybackStatus {
+            state: PlaybackState::Paused,
+            macro_id: Some("macro-1".into()),
+        },
+        PlaybackStatus {
+            state: PlaybackState::Stopping,
+            macro_id: Some("macro-1".into()),
+        },
+    ];
+    let trigger_fired = TriggerFired {
+        macro_id: "macro-1".into(),
+        source: "hotkey:Ctrl+Alt+P".into(),
+        generation: 7,
+        trigger_revision: 12,
+    };
+    let emergency_stop_status = EmergencyStopStatus {
+        hotkey: "Ctrl+Alt+Esc".into(),
+        generation: 8,
+        recording_stopped: true,
+        trigger_restoration_error: None,
+        playback: PlaybackStatus {
+            state: PlaybackState::Stopping,
+            macro_id: Some("macro-1".into()),
+        },
+    };
+    let emergency_stop_hotkey_statuses = [
+        EmergencyStopHotkeyStatus {
+            hotkey: "Ctrl+Alt+Esc".into(),
+            generation: 7,
+            registered: true,
+            error: None,
+        },
+        EmergencyStopHotkeyStatus {
+            hotkey: "Ctrl+Alt+Esc".into(),
+            generation: 8,
+            registered: false,
+            error: Some("already registered by another process".into()),
+        },
+    ];
+    let hotkey_registration_statuses = [
+        HotkeyRegistrationStatus {
+            macro_id: "macro-1".into(),
+            combo: "Ctrl+Alt+P".into(),
+            registered: true,
+            error: None,
+        },
+        HotkeyRegistrationStatus {
+            macro_id: "macro-2".into(),
+            combo: "Shift+Win+F12".into(),
+            registered: false,
+            error: Some("already registered".into()),
+        },
+    ];
+    let gamepad_status = GamepadStatus {
+        revision: 4,
+        availability: GamepadAvailability::Available,
+        error: None,
+        restart_required: false,
+        devices: vec![GamepadInfo {
+            id: "GamepadId(0)".into(),
+            name: "Compatibility controller".into(),
+            power: None,
+        }],
+        registrations: vec![GamepadRegistrationStatus {
+            macro_id: "macro-3".into(),
+            device: None,
+            button: "South".into(),
+            registered: true,
+            error: None,
+        }],
+    };
+    let trigger_health_statuses = [
+        TriggerHealthStatus {
+            revision: 12,
+            dispatch_enabled: true,
+            error: None,
+        },
+        TriggerHealthStatus {
+            revision: 13,
+            dispatch_enabled: false,
+            error: Some("persisted trigger restoration failed".into()),
+        },
+    ];
+    let platform_capabilities = PlatformCapabilitySnapshot {
+        revision: 9,
+        recording: CapabilityStatus::new(PermissionCapabilityState::Available, None),
+        input_posting: CapabilityStatus::new(PermissionCapabilityState::Available, None),
+        target_control: CapabilityStatus::new(PermissionCapabilityState::Available, None),
+        hotkeys: CapabilityStatus::new(
+            HotkeyCapabilityState::Unavailable,
+            Some("reserved shortcut unavailable".into()),
+        ),
+        secure_input: CapabilityStatus::new(SecureInputState::Clear, None),
+        user_session: CapabilityStatus::new(UserSessionState::Active, None),
+        request_attempts: CapabilityRequestAttempts {
+            recording: false,
+            input_posting: true,
+            target_control: false,
+        },
+    };
+    let triggers = [
+        TriggerSpec::Manual,
+        TriggerSpec::Hotkey {
+            combo: "Ctrl+Alt+P".into(),
+        },
+        TriggerSpec::GamepadButton {
+            device: None,
+            button: "South".into(),
+        },
+    ];
+    let targets = [
+        TargetSpec::Global,
+        TargetSpec::Window {
+            hwnd: 4242,
+            process_id: 31_337,
+            exe_name: "notepad.exe".into(),
+            exe_path: r"C:\Windows\System32\notepad.exe".into(),
+            process_started_at: "133700000000000001".into(),
+            title: "Compatibility target".into(),
+        },
+    ];
+    let playback_configs = [PlaybackConfig::default(), boundary_profile.playback.clone()];
+    let recording_edits = [
+        RecordingEdit::ReplaceAll,
+        RecordingEdit::Insert { index: 3 },
+        RecordingEdit::ReplaceRange { start: 1, end: 2 },
+    ];
+    let mouse_buttons = [
+        MouseButton::Left,
+        MouseButton::Right,
+        MouseButton::Middle,
+        MouseButton::X1,
+        MouseButton::X2,
+    ];
+    let permission_capability_states = [
+        PermissionCapabilityState::Available,
+        PermissionCapabilityState::NotGranted,
+        PermissionCapabilityState::Error,
+    ];
+    let hotkey_capability_states = [
+        HotkeyCapabilityState::Available,
+        HotkeyCapabilityState::Unavailable,
+        HotkeyCapabilityState::Error,
+    ];
+    let secure_input_states = [
+        SecureInputState::Clear,
+        SecureInputState::Active,
+        SecureInputState::Unknown,
+        SecureInputState::Error,
+    ];
+    let user_session_states = [
+        UserSessionState::Active,
+        UserSessionState::Inactive,
+        UserSessionState::Unknown,
+        UserSessionState::Error,
+    ];
+    let capability_request_kinds = [
+        CapabilityRequestKind::Recording,
+        CapabilityRequestKind::InputPosting,
+        CapabilityRequestKind::TargetControl,
+    ];
+    let gamepad_availabilities = [
+        GamepadAvailability::Initializing,
+        GamepadAvailability::Available,
+        GamepadAvailability::Unavailable,
+    ];
+
+    let actual = serde_json::json!({
+        "targetWindow": target_window,
+        "recordingStatuses": recording_statuses,
+        "recordingEvents": recording_events,
+        "playbackStatuses": playback_statuses,
+        "triggerFired": trigger_fired,
+        "emergencyStopStatus": emergency_stop_status,
+        "emergencyStopHotkeyStatuses": emergency_stop_hotkey_statuses,
+        "hotkeyRegistrationStatuses": hotkey_registration_statuses,
+        "gamepadStatus": gamepad_status,
+        "triggerHealthStatuses": trigger_health_statuses,
+        "platformCapabilities": platform_capabilities,
+        "triggers": triggers,
+        "targets": targets,
+        "playbackConfigs": playback_configs,
+        "recordingEdits": recording_edits,
+        "mouseButtons": mouse_buttons,
+        "permissionCapabilityStates": permission_capability_states,
+        "hotkeyCapabilityStates": hotkey_capability_states,
+        "secureInputStates": secure_input_states,
+        "userSessionStates": user_session_states,
+        "capabilityRequestKinds": capability_request_kinds,
+        "gamepadAvailabilities": gamepad_availabilities,
+    });
+    let expected: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/ipc-v1-windows-status-contract.json"))
+            .expect("parse shared Windows v1 IPC contract fixture");
+
+    assert_eq!(actual, expected);
 }
