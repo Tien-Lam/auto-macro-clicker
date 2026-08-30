@@ -230,14 +230,6 @@ impl PlaybackRuntime {
         self.status()
     }
 
-    #[cfg_attr(not(windows), allow(dead_code))]
-    pub fn request_cancel(&self) {
-        let cancel = self.inner.lock().cancel.clone();
-        if let Some(cancel) = cancel {
-            cancel.request();
-        }
-    }
-
     pub fn cancel_and_wait(&self) -> Result<(), String> {
         let (cancel, completion) = {
             let inner = self.inner.lock();
