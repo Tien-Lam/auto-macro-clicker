@@ -1,10 +1,28 @@
+use std::sync::Arc;
+
+#[cfg(not(target_os = "macos"))]
+use std::sync::atomic::AtomicU64;
+
 use crate::lifecycle::CallbackIngress;
 use crate::model::{
     CapabilityRequestKind, InputStep, PermissionCapability, PermissionCapabilityState,
-    SecureInputCapability, SecureInputState, TargetSpec, TargetWindow, UserSessionCapability,
-    UserSessionState,
+    SecureInputCapability, TargetSpec, TargetWindow, UserSessionCapability,
 };
 use crate::schema_v2::SchemaV2PlatformPayload;
+#[cfg(not(target_os = "macos"))]
+use tauri::AppHandle;
+
+#[cfg(not(target_os = "macos"))]
+use crate::model::{SecureInputState, UserSessionState};
+
+pub(crate) type UnsafeTransitionHandler = Arc<dyn Fn(String) + Send + Sync>;
+pub(crate) type CapabilityChangedHandler = Arc<dyn Fn() + Send + Sync>;
+
+pub(crate) struct EnvironmentCapabilitySnapshot {
+    pub(crate) revision: u64,
+    pub(crate) secure_input: SecureInputCapability,
+    pub(crate) user_session: UserSessionCapability,
+}
 
 /// Permission mechanics deliberately keep their backend-native request and
 /// status payloads. Capability policy maps them into the shared IPC model.
@@ -143,6 +161,28 @@ use selected as unsupported_contract_for_test;
 
 pub use selected::Recorder;
 pub(crate) use selected::{NativePermission, NativePermissionStatus};
+
+#[cfg(target_os = "macos")]
+pub(crate) use selected::Environment;
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) struct Environment;
+
+#[cfg(not(target_os = "macos"))]
+impl Environment {
+    pub(crate) fn new(
+        _app: AppHandle,
+        _revision: Arc<AtomicU64>,
+        _unsafe_transition: UnsafeTransitionHandler,
+        _capability_changed: CapabilityChangedHandler,
+    ) -> Self {
+        Self
+    }
+
+    pub(crate) fn shutdown(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
 
 fn backend() -> selected::Backend {
     selected::Backend
@@ -339,46 +379,42 @@ pub(crate) fn request_capability(capability: CapabilityRequestKind) -> Permissio
         .unwrap_or_else(permission_error)
 }
 
-#[cfg(windows)]
-pub(crate) fn secure_input_capability() -> SecureInputCapability {
-    SecureInputCapability::new(SecureInputState::Clear, None)
-}
-
 #[cfg(target_os = "macos")]
-pub(crate) fn secure_input_capability() -> SecureInputCapability {
-    SecureInputCapability::new(
-        SecureInputState::Unknown,
-        Some("Secure Input state is not enabled in this macOS compatibility phase".into()),
-    )
-}
-
-#[cfg(not(any(windows, target_os = "macos")))]
-pub(crate) fn secure_input_capability() -> SecureInputCapability {
-    SecureInputCapability::new(
-        SecureInputState::Error,
-        Some("Secure Input state is unsupported on this operating system".into()),
-    )
+pub(crate) fn environment_capabilities(
+    environment: &Environment,
+    _fallback_revision: u64,
+) -> EnvironmentCapabilitySnapshot {
+    environment.capability_snapshot()
 }
 
 #[cfg(windows)]
-pub(crate) fn user_session_capability() -> UserSessionCapability {
-    UserSessionCapability::new(UserSessionState::Active, None)
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) fn user_session_capability() -> UserSessionCapability {
-    UserSessionCapability::new(
-        UserSessionState::Unknown,
-        Some("user session state is not enabled in this macOS compatibility phase".into()),
-    )
+pub(crate) fn environment_capabilities(
+    _environment: &Environment,
+    fallback_revision: u64,
+) -> EnvironmentCapabilitySnapshot {
+    EnvironmentCapabilitySnapshot {
+        revision: fallback_revision,
+        secure_input: SecureInputCapability::new(SecureInputState::Clear, None),
+        user_session: UserSessionCapability::new(UserSessionState::Active, None),
+    }
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-pub(crate) fn user_session_capability() -> UserSessionCapability {
-    UserSessionCapability::new(
-        UserSessionState::Error,
-        Some("user session state is unsupported on this operating system".into()),
-    )
+pub(crate) fn environment_capabilities(
+    _environment: &Environment,
+    fallback_revision: u64,
+) -> EnvironmentCapabilitySnapshot {
+    EnvironmentCapabilitySnapshot {
+        revision: fallback_revision,
+        secure_input: SecureInputCapability::new(
+            SecureInputState::Error,
+            Some("Secure Input state is unsupported on this operating system".into()),
+        ),
+        user_session: UserSessionCapability::new(
+            UserSessionState::Error,
+            Some("user session state is unsupported on this operating system".into()),
+        ),
+    }
 }
 
 pub fn list_targets() -> Result<Vec<TargetWindow>, String> {
@@ -704,34 +740,46 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_maps_existing_native_behavior_to_available_capabilities() {
+        let environment = Environment;
         assert_eq!(
             capability_status(CapabilityRequestKind::Recording).state,
             PermissionCapabilityState::Available
         );
-        assert_eq!(secure_input_capability().state, SecureInputState::Clear);
-        assert_eq!(user_session_capability().state, UserSessionState::Active);
+        assert_eq!(
+            environment_capabilities(&environment, 7).secure_input.state,
+            SecureInputState::Clear
+        );
+        assert_eq!(
+            environment_capabilities(&environment, 7).user_session.state,
+            UserSessionState::Active
+        );
     }
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn macos_scaffolding_capabilities_are_explicit_and_fail_closed() {
+    fn macos_native_permissions_remain_explicit_and_fail_closed() {
         assert_eq!(
             capability_status(CapabilityRequestKind::Recording).state,
             PermissionCapabilityState::Error
         );
-        assert_eq!(secure_input_capability().state, SecureInputState::Unknown);
-        assert_eq!(user_session_capability().state, UserSessionState::Unknown);
     }
 
     #[cfg(not(any(windows, target_os = "macos")))]
     #[test]
     fn unsupported_host_capabilities_are_explicit_errors() {
+        let environment = Environment;
         assert_eq!(
             capability_status(CapabilityRequestKind::Recording).state,
             PermissionCapabilityState::Error
         );
-        assert_eq!(secure_input_capability().state, SecureInputState::Error);
-        assert_eq!(user_session_capability().state, UserSessionState::Error);
+        assert_eq!(
+            environment_capabilities(&environment, 7).secure_input.state,
+            SecureInputState::Error
+        );
+        assert_eq!(
+            environment_capabilities(&environment, 7).user_session.state,
+            UserSessionState::Error
+        );
     }
 
     #[cfg(target_os = "macos")]

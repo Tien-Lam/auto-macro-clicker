@@ -73,6 +73,7 @@ import type {
   PlaybackConfig,
   PlaybackStatus,
   PlatformCapabilitySnapshot,
+  PlatformSafetyStopStatus,
   RecordingEvent,
   RecordingEdit,
   RecordingStatus,
@@ -584,6 +585,32 @@ export default function App() {
           );
           emergencyStatusActive.current = true;
         }
+      }),
+      listen<PlatformSafetyStopStatus>("platform-safety-stop:fired", (event) => {
+        emergencyEventVersion.current += 1;
+        emergencyGeneration.current = Math.max(
+          emergencyGeneration.current,
+          event.payload.generation,
+        );
+        playbackEventVersion.current += 1;
+        playbackStartVersion.current += 1;
+        recordingMutationVersion.current += 1;
+        setPlayback(event.payload.playback);
+        setPlaybackPending(false);
+        setRecordingPending(false);
+        if (event.payload.recordingStopped) {
+          setRecording(false);
+          recordingMacroRef.current = null;
+          recordingSessionRef.current = null;
+          recordingPreviewBuffer.current.clear();
+          setRecordedPreview([]);
+        }
+        emergencyStatusActive.current = false;
+        showError(
+          event.payload.triggerRestorationError
+            ? `Native safety stop: ${event.payload.reason}. ${event.payload.triggerRestorationError}`
+            : `Native safety stop: ${event.payload.reason}`,
+        );
       }),
       listen<EmergencyStopHotkeyStatus>("emergency-stop:status", (event) => {
         emergencyGeneration.current = Math.max(

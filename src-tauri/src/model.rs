@@ -578,6 +578,16 @@ pub struct EmergencyStopStatus {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PlatformSafetyStopStatus {
+    pub reason: String,
+    pub generation: u64,
+    pub recording_stopped: bool,
+    pub trigger_restoration_error: Option<String>,
+    pub playback: PlaybackStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct EmergencyStopHotkeyStatus {
     pub hotkey: String,
     pub generation: u64,

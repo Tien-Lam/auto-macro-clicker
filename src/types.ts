@@ -607,6 +607,14 @@ export interface EmergencyStopStatus {
   playback: PlaybackStatus;
 }
 
+export interface PlatformSafetyStopStatus {
+  reason: string;
+  generation: number;
+  recordingStopped: boolean;
+  triggerRestorationError: string | null;
+  playback: PlaybackStatus;
+}
+
 export interface EmergencyStopHotkeyStatus {
   hotkey: string;
   generation: number;

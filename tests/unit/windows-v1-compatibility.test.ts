@@ -17,6 +17,7 @@ import type {
   MouseButton,
   PermissionCapabilityState,
   PlatformCapabilitySnapshot,
+  PlatformSafetyStopStatus,
   PlaybackConfig,
   PlaybackStatus,
   RecordingEdit,
@@ -38,6 +39,7 @@ interface WindowsV1IpcStatusContract {
   playbackStatuses: PlaybackStatus[];
   triggerFired: TriggerFired;
   emergencyStopStatus: EmergencyStopStatus;
+  platformSafetyStopStatus: PlatformSafetyStopStatus;
   emergencyStopHotkeyStatuses: EmergencyStopHotkeyStatus[];
   hotkeyRegistrationStatuses: HotkeyRegistrationStatus[];
   gamepadStatus: GamepadStatus;
@@ -202,6 +204,13 @@ const typedStatusContract = {
   emergencyStopStatus: {
     hotkey: "Ctrl+Alt+Esc",
     generation: 8,
+    recordingStopped: true,
+    triggerRestorationError: null,
+    playback: { state: "stopping", macroId: "macro-1" },
+  },
+  platformSafetyStopStatus: {
+    reason: "the active GUI session resigned",
+    generation: 9,
     recordingStopped: true,
     triggerRestorationError: null,
     playback: { state: "stopping", macroId: "macro-1" },

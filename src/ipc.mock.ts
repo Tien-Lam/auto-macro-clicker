@@ -23,6 +23,7 @@ import type {
   MacroProfile,
   PlaybackStatus,
   PlatformCapabilitySnapshot,
+  PlatformSafetyStopStatus,
   RecordingEvent,
   RecordingEdit,
   RecordingStatus,
@@ -234,8 +235,10 @@ let mockStoreUsesV2 =
   mockInactiveSchemaV2.length > 0;
 let mockBackupAvailable = mockSchemaV2UpgradeEnabled;
 let mockPlaybackRunId = 0;
+let mockPlatformSafetyStopTriggered = false;
 let mockPlaybackIdleTimer: number | null = null;
 let mockCapabilityRevision = 0;
+let mockPlatformSessionInactive = false;
 const mockCapabilityRequestAttempts = {
   recording: false,
   inputPosting: false,
@@ -261,7 +264,7 @@ function mockPlatformCapabilities(): PlatformCapabilitySnapshot {
     secureInput: query.has("mockSecureInputActive")
       ? { state: "active", detail: "Protected input is active." }
       : { state: "clear", detail: null },
-    userSession: query.has("mockUserSessionInactive")
+    userSession: query.has("mockUserSessionInactive") || mockPlatformSessionInactive
       ? { state: "inactive", detail: "The user session is inactive." }
       : { state: "active", detail: null },
     requestAttempts: { ...mockCapabilityRequestAttempts },
@@ -522,6 +525,9 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       persistMockRecordingProfile();
       emitMockTriggerStatuses(false);
       scheduleMockRecordingPreview(mockRecordingSessionId);
+      if (mockPlatformSafetyStopDuringRecordingEnabled()) {
+        window.setTimeout(() => emitMockPlatformSafetyStop(), 200);
+      }
       return {
         active: true,
         macroId,
@@ -613,6 +619,18 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       const runId = mockPlaybackRunId;
       mockPlayback = { state: "running", macroId: args?.id as string };
       emitMock("playback:state", mockPlayback);
+
+      if (
+        mockPlatformSafetyStopDuringPlaybackEnabled() &&
+        !mockPlatformSafetyStopTriggered
+      ) {
+        mockPlatformSafetyStopTriggered = true;
+        window.setTimeout(() => {
+          if (runId !== mockPlaybackRunId) return;
+          emitMockPlatformSafetyStop();
+        }, 200);
+        return mockPlayback as T;
+      }
 
       if (mockEmergencyStopDuringPlaybackRunEnabled()) {
         window.setTimeout(() => {
@@ -839,6 +857,18 @@ function mockEmergencyStopDuringPlaybackSaveEnabled(): boolean {
 
 function mockEmergencyStopDuringPlaybackRunEnabled(): boolean {
   return new URLSearchParams(window.location.search).has("mockEmergencyStopDuringPlaybackRun");
+}
+
+function mockPlatformSafetyStopDuringRecordingEnabled(): boolean {
+  return new URLSearchParams(window.location.search).has(
+    "mockPlatformSafetyStopDuringRecording",
+  );
+}
+
+function mockPlatformSafetyStopDuringPlaybackEnabled(): boolean {
+  return new URLSearchParams(window.location.search).has(
+    "mockPlatformSafetyStopDuringPlayback",
+  );
 }
 
 function mockDelayedPreStopTriggerEnabled(): boolean {
@@ -1098,6 +1128,40 @@ function emitMockEmergencyStop(
     playback,
   } satisfies EmergencyStopStatus);
   mockEmergencyStopPending = false;
+}
+
+function emitMockPlatformSafetyStop(): void {
+  const recordingStopped = mockRecording;
+  mockEmergencyStopPending = true;
+  mockEmergencyGeneration += 1;
+  clearMockPlaybackIdleTimer();
+  mockPlaybackRunId += 1;
+  mockPlayback = { state: "idle", macroId: null };
+  emitMock("playback:state", mockPlayback);
+  mockRecording = false;
+  mockRecordingMacroId = null;
+  mockRecordingProfile = null;
+  mockRecordingSessionId = null;
+  mockRecordingPreview = [];
+  mockRecordingEdit = null;
+  persistMockRecordingProfile();
+  publishMockTriggerHealth(true, null);
+  mockPlatformSessionInactive = true;
+  mockCapabilityRevision += 1;
+  emitMock("platform-safety-stop:fired", {
+    reason: "the active GUI session resigned",
+    generation: mockEmergencyGeneration,
+    recordingStopped,
+    triggerRestorationError: null,
+    playback: mockPlayback,
+  } satisfies PlatformSafetyStopStatus);
+  emitMock("platform-capabilities:changed", mockPlatformCapabilities());
+  mockEmergencyStopPending = false;
+  window.setTimeout(() => {
+    mockPlatformSessionInactive = false;
+    mockCapabilityRevision += 1;
+    emitMock("platform-capabilities:changed", mockPlatformCapabilities());
+  }, 40);
 }
 
 function schedulePostSignalTriggerDuringEmergencyStop(): void {

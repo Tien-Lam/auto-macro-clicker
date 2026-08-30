@@ -233,6 +233,13 @@
     "triggerRestorationError": null,
     "playback": { "state": "stopping", "macroId": "macro-1" }
   },
+  "platformSafetyStopStatus": {
+    "reason": "the active GUI session resigned",
+    "generation": 9,
+    "recordingStopped": true,
+    "triggerRestorationError": null,
+    "playback": { "state": "stopping", "macroId": "macro-1" }
+  },
   "emergencyStopHotkeyStatuses": [
     {
       "hotkey": "Ctrl+Alt+Esc",
