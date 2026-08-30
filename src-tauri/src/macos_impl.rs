@@ -267,6 +267,8 @@ mod native_scaffolding {
         initialization_error: RwLock<Option<String>>,
         revision: Arc<AtomicU64>,
         lifecycle_unsafe: AtomicBool,
+        lifecycle_observation_epoch: AtomicU64,
+        lifecycle_classified_epoch: AtomicU64,
         unsafe_transition: UnsafeTransitionHandler,
         capability_changed: CapabilityChangedHandler,
     }
@@ -294,18 +296,13 @@ mod native_scaffolding {
         }
 
         fn update_session(&self, next: UserSessionCapability) {
-            let changed = {
+            {
                 let mut capabilities = self.capabilities.write();
                 if capabilities.user_session == next {
-                    false
-                } else {
-                    capabilities.user_session = next;
-                    self.revision.fetch_add(1, Ordering::SeqCst);
-                    true
+                    return;
                 }
-            };
-            if changed {
-                (self.capability_changed)();
+                capabilities.user_session = next;
+                self.revision.fetch_add(1, Ordering::SeqCst);
             }
         }
 
@@ -330,7 +327,10 @@ mod native_scaffolding {
             (self.capability_changed)();
         }
 
-        fn handle_event(&self, event: EnvironmentEvent) {
+        fn handle_event(&self, event: EnvironmentEvent, observation_epoch: u64) {
+            if observation_epoch <= self.lifecycle_classified_epoch.load(Ordering::SeqCst) {
+                return;
+            }
             match event {
                 EnvironmentEvent::SessionResigned => {
                     self.update_session(UserSessionCapability::new(
@@ -354,9 +354,16 @@ mod native_scaffolding {
                 | EnvironmentEvent::Woke
                 | EnvironmentEvent::ScreensWoke => self.revalidate_after_return(),
             }
+            self.lifecycle_classified_epoch
+                .fetch_max(observation_epoch, Ordering::SeqCst);
+            (self.capability_changed)();
         }
 
-        fn signal_event(&self, event: EnvironmentEvent) {
+        fn signal_event(&self, event: EnvironmentEvent) -> u64 {
+            let observation_epoch = self
+                .lifecycle_observation_epoch
+                .fetch_add(1, Ordering::SeqCst)
+                + 1;
             let (reason, always_signal) = match event {
                 EnvironmentEvent::SessionResigned => ("the active GUI session resigned", false),
                 EnvironmentEvent::WillSleep => ("the system is preparing to sleep", false),
@@ -373,11 +380,18 @@ mod native_scaffolding {
                     true,
                 ),
             };
-            if always_signal || !self.lifecycle_unsafe.swap(true, Ordering::SeqCst) {
+            let should_signal = if always_signal {
+                self.lifecycle_unsafe.store(true, Ordering::SeqCst);
+                true
+            } else {
+                !self.lifecycle_unsafe.swap(true, Ordering::SeqCst)
+            };
+            if should_signal {
                 // Production wiring only advances an atomic epoch and enqueues cleanup.
                 // It must remain safe to call inline from an AppKit notification block.
                 (self.unsafe_transition)(reason.into());
             }
+            observation_epoch
         }
 
         fn revalidate_after_return(&self) {
@@ -385,6 +399,18 @@ mod native_scaffolding {
             self.lifecycle_unsafe
                 .store(next.state != UserSessionState::Active, Ordering::SeqCst);
             self.update_session(next);
+        }
+
+        fn user_session_snapshot(&self) -> UserSessionCapability {
+            if self.lifecycle_classified_epoch.load(Ordering::SeqCst)
+                < self.lifecycle_observation_epoch.load(Ordering::SeqCst)
+            {
+                return UserSessionCapability::new(
+                    UserSessionState::Unknown,
+                    Some("a macOS session lifecycle transition is awaiting revalidation".into()),
+                );
+            }
+            self.capabilities.read().user_session.clone()
         }
     }
 
@@ -400,7 +426,10 @@ mod native_scaffolding {
     }
 
     enum EnvironmentEventCommand {
-        Observe(EnvironmentEvent),
+        Observe {
+            event: EnvironmentEvent,
+            observation_epoch: u64,
+        },
         Stop(mpsc::SyncSender<()>),
     }
 
@@ -482,7 +511,10 @@ mod native_scaffolding {
     ) -> Result<(), String> {
         loop {
             match commands.recv() {
-                Ok(EnvironmentEventCommand::Observe(event)) => state.handle_event(event),
+                Ok(EnvironmentEventCommand::Observe {
+                    event,
+                    observation_epoch,
+                }) => state.handle_event(event, observation_epoch),
                 Ok(EnvironmentEventCommand::Stop(stopped)) => {
                     let _ = stopped.try_send(());
                     return Ok(());
@@ -659,6 +691,8 @@ mod native_scaffolding {
                 initialization_error: RwLock::new(None),
                 revision,
                 lifecycle_unsafe: AtomicBool::new(false),
+                lifecycle_observation_epoch: AtomicU64::new(0),
+                lifecycle_classified_epoch: AtomicU64::new(0),
                 unsafe_transition,
                 capability_changed,
             });
@@ -708,16 +742,22 @@ mod native_scaffolding {
             }
             let capability = query_secure_input();
             self.state.observe_secure_input(capability);
-            let capabilities = self.state.capabilities.read();
-            EnvironmentCapabilitySnapshot {
-                revision: self.state.revision.load(Ordering::SeqCst),
-                secure_input: capabilities.secure_input.clone().unwrap_or_else(|| {
+            let secure_input = self
+                .state
+                .capabilities
+                .read()
+                .secure_input
+                .clone()
+                .unwrap_or_else(|| {
                     SecureInputCapability::new(
                         SecureInputState::Unknown,
                         Some("Secure Input has not been observed".into()),
                     )
-                }),
-                user_session: capabilities.user_session.clone(),
+                });
+            EnvironmentCapabilitySnapshot {
+                revision: self.state.revision.load(Ordering::SeqCst),
+                secure_input,
+                user_session: self.state.user_session_snapshot(),
             }
         }
 
@@ -912,8 +952,11 @@ mod native_scaffolding {
                 let event_sender = event_sender.clone();
                 let state = state.clone();
                 let block = RcBlock::new(move |_: NonNull<NSNotification>| {
-                    state.signal_event(event);
-                    let _ = event_sender.send(EnvironmentEventCommand::Observe(event));
+                    let observation_epoch = state.signal_event(event);
+                    let _ = event_sender.send(EnvironmentEventCommand::Observe {
+                        event,
+                        observation_epoch,
+                    });
                 });
                 let token = unsafe {
                     center.addObserverForName_object_queue_usingBlock(
@@ -1197,6 +1240,8 @@ mod native_scaffolding {
                 initialization_error: RwLock::new(None),
                 revision: Arc::new(AtomicU64::new(0)),
                 lifecycle_unsafe: AtomicBool::new(false),
+                lifecycle_observation_epoch: AtomicU64::new(0),
+                lifecycle_classified_epoch: AtomicU64::new(0),
                 unsafe_transition: Arc::new(|_| {}),
                 capability_changed: Arc::new(|| {}),
             });
@@ -1241,14 +1286,16 @@ mod native_scaffolding {
                 initialization_error: RwLock::new(None),
                 revision: revision.clone(),
                 lifecycle_unsafe: AtomicBool::new(false),
+                lifecycle_observation_epoch: AtomicU64::new(0),
+                lifecycle_classified_epoch: AtomicU64::new(0),
                 unsafe_transition: Arc::new(move |reason| captured.lock().push(reason)),
                 capability_changed: Arc::new(|| {}),
             };
 
-            state.signal_event(EnvironmentEvent::WillSleep);
-            state.handle_event(EnvironmentEvent::WillSleep);
-            state.signal_event(EnvironmentEvent::WillSleep);
-            state.handle_event(EnvironmentEvent::WillSleep);
+            let observation = state.signal_event(EnvironmentEvent::WillSleep);
+            state.handle_event(EnvironmentEvent::WillSleep, observation);
+            let observation = state.signal_event(EnvironmentEvent::WillSleep);
+            state.handle_event(EnvironmentEvent::WillSleep, observation);
             assert_eq!(
                 state.capabilities.read().user_session.state,
                 UserSessionState::Inactive
@@ -1256,10 +1303,81 @@ mod native_scaffolding {
             assert_eq!(stops.lock().len(), 1);
             assert_eq!(revision.load(Ordering::SeqCst), 1);
 
-            state.signal_event(EnvironmentEvent::Woke);
-            state.handle_event(EnvironmentEvent::Woke);
+            let observation = state.signal_event(EnvironmentEvent::Woke);
+            state.handle_event(EnvironmentEvent::Woke, observation);
             assert_eq!(stops.lock().len(), 2);
             assert_eq!(revision.load(Ordering::SeqCst), 2);
+        }
+
+        #[test]
+        fn newer_lifecycle_observation_stays_pending_after_earlier_classification() {
+            let state = EnvironmentState {
+                capabilities: RwLock::new(EnvironmentCapabilityState {
+                    secure_input: None,
+                    user_session: UserSessionCapability::new(UserSessionState::Active, None),
+                }),
+                initialization_error: RwLock::new(None),
+                revision: Arc::new(AtomicU64::new(0)),
+                lifecycle_unsafe: AtomicBool::new(false),
+                lifecycle_observation_epoch: AtomicU64::new(0),
+                lifecycle_classified_epoch: AtomicU64::new(0),
+                unsafe_transition: Arc::new(|_| {}),
+                capability_changed: Arc::new(|| {}),
+            };
+
+            let sleep_observation = state.signal_event(EnvironmentEvent::WillSleep);
+            let wake_observation = state.signal_event(EnvironmentEvent::Woke);
+            state.handle_event(EnvironmentEvent::WillSleep, sleep_observation);
+
+            assert_eq!(
+                state.user_session_snapshot().state,
+                UserSessionState::Unknown
+            );
+            assert_eq!(
+                state.lifecycle_classified_epoch.load(Ordering::SeqCst),
+                sleep_observation
+            );
+            assert_eq!(
+                state.lifecycle_observation_epoch.load(Ordering::SeqCst),
+                wake_observation
+            );
+
+            state.handle_event(EnvironmentEvent::Woke, wake_observation);
+            assert_eq!(
+                state.lifecycle_classified_epoch.load(Ordering::SeqCst),
+                wake_observation
+            );
+        }
+
+        #[test]
+        fn older_out_of_order_lifecycle_delivery_cannot_overwrite_newer_state() {
+            let state = EnvironmentState {
+                capabilities: RwLock::new(EnvironmentCapabilityState {
+                    secure_input: None,
+                    user_session: UserSessionCapability::new(UserSessionState::Active, None),
+                }),
+                initialization_error: RwLock::new(None),
+                revision: Arc::new(AtomicU64::new(0)),
+                lifecycle_unsafe: AtomicBool::new(false),
+                lifecycle_observation_epoch: AtomicU64::new(0),
+                lifecycle_classified_epoch: AtomicU64::new(0),
+                unsafe_transition: Arc::new(|_| {}),
+                capability_changed: Arc::new(|| {}),
+            };
+
+            let sleep_observation = state.signal_event(EnvironmentEvent::WillSleep);
+            let power_off_observation = state.signal_event(EnvironmentEvent::WillPowerOff);
+            state.handle_event(EnvironmentEvent::WillPowerOff, power_off_observation);
+            state.handle_event(EnvironmentEvent::WillSleep, sleep_observation);
+
+            assert_eq!(
+                state.capabilities.read().user_session.detail.as_deref(),
+                Some("the user session is preparing to log out or power off")
+            );
+            assert_eq!(
+                state.lifecycle_classified_epoch.load(Ordering::SeqCst),
+                power_off_observation
+            );
         }
 
         #[test]
@@ -1274,27 +1392,30 @@ mod native_scaffolding {
                 initialization_error: RwLock::new(None),
                 revision: Arc::new(AtomicU64::new(0)),
                 lifecycle_unsafe: AtomicBool::new(false),
+                lifecycle_observation_epoch: AtomicU64::new(0),
+                lifecycle_classified_epoch: AtomicU64::new(0),
                 unsafe_transition: Arc::new(move |reason| captured.lock().push(reason)),
                 capability_changed: Arc::new(|| {}),
             });
             let runtime = EnvironmentEventRuntime::default();
 
             runtime.start(state.clone()).unwrap();
-            state.signal_event(EnvironmentEvent::WillSleep);
+            let observation_epoch = state.signal_event(EnvironmentEvent::WillSleep);
             assert_eq!(
                 stops.lock().as_slice(),
                 ["the system is preparing to sleep"]
             );
             assert_eq!(
-                state.capabilities.read().user_session.state,
-                UserSessionState::Active
+                state.user_session_snapshot().state,
+                UserSessionState::Unknown
             );
             runtime
                 .sender()
                 .unwrap()
-                .send(EnvironmentEventCommand::Observe(
-                    EnvironmentEvent::WillSleep,
-                ))
+                .send(EnvironmentEventCommand::Observe {
+                    event: EnvironmentEvent::WillSleep,
+                    observation_epoch,
+                })
                 .unwrap();
             runtime.shutdown().unwrap();
             runtime.shutdown().unwrap();
@@ -1302,6 +1423,10 @@ mod native_scaffolding {
             assert_eq!(
                 stops.lock().as_slice(),
                 ["the system is preparing to sleep"]
+            );
+            assert_eq!(
+                state.user_session_snapshot().state,
+                UserSessionState::Inactive
             );
         }
 
@@ -1318,6 +1443,8 @@ mod native_scaffolding {
                 initialization_error: RwLock::new(None),
                 revision: revision.clone(),
                 lifecycle_unsafe: AtomicBool::new(false),
+                lifecycle_observation_epoch: AtomicU64::new(0),
+                lifecycle_classified_epoch: AtomicU64::new(0),
                 unsafe_transition: Arc::new(move |reason| captured.lock().push(reason)),
                 capability_changed: Arc::new(|| {}),
             };
