@@ -85,6 +85,16 @@ pub(crate) struct PendingMainThreadOperation<T> {
 
 #[allow(dead_code)] // Used as AppKit operations are added to the macOS backend.
 impl<T> PendingMainThreadOperation<T> {
+    pub(crate) fn try_result(&self) -> Result<Option<T>, String> {
+        match self.result_rx.try_recv() {
+            Ok(result) => result.map(Some),
+            Err(mpsc::TryRecvError::Empty) => Ok(None),
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Err("pending main-thread operation ended without a result".into())
+            }
+        }
+    }
+
     pub(crate) fn wait(&self, timeout: Duration) -> Result<T, String> {
         if timeout.is_zero() || timeout > MAX_MAIN_THREAD_OPERATION_TIMEOUT {
             return Err("pending main-thread wait must be between zero and two seconds".into());
@@ -504,6 +514,7 @@ mod tests {
             .wait(Duration::from_millis(5))
             .unwrap_err()
             .contains("has not completed"));
+        assert_eq!(pending.try_result().unwrap(), None);
         finish_commit.wait();
         assert_eq!(pending.wait(Duration::from_secs(1)).unwrap(), 42);
     }

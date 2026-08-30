@@ -45,13 +45,29 @@ windows-sys = { version = "0.59", features = [
 ] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+block2 = "=0.6.2"
+dispatch2 = "=0.3.1"
 objc2 = { version = "=0.6.4", default-features = false, features = ["std"] }
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = [
   "std",
-  "NSApplication"
+  "NSApplication",
+  "NSWorkspace"
 ] }
 objc2-core-foundation = { version = "=0.3.2", default-features = false, features = [
   "std",
   "CFDate",
-  "CFRunLoop"
+  "CFDictionary",
+  "CFRunLoop",
+  "CFString"
+] }
+objc2-core-graphics = { version = "=0.3.2", default-features = false, features = [
+  "std",
+  "CGSession"
+] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = [
+  "std",
+  "block2",
+  "NSNotification",
+  "NSOperation",
+  "NSString"
 ] }

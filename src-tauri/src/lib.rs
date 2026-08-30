@@ -13,6 +13,7 @@ use std::{
         mpsc, Arc,
     },
     thread,
+    time::Duration,
 };
 
 #[cfg(feature = "native-test-harness")]
@@ -64,8 +65,8 @@ use lifecycle::RecordingPreviewRuntime;
 use model::{
     CapabilityRequestAttempts, CapabilityRequestKind, CapabilityStatus, EmergencyStopHotkeyStatus,
     EmergencyStopStatus, GamepadStatus, HotkeyCapabilityState, HotkeyRegistrationStatus,
-    MacroProfile, PermissionCapabilityState, PlatformCapabilitySnapshot, PlaybackState,
-    PlaybackStatus, RecordingEdit, RecordingStatus, SecureInputState, TargetWindow,
+    MacroProfile, PermissionCapabilityState, PlatformCapabilitySnapshot, PlatformSafetyStopStatus,
+    PlaybackState, PlaybackStatus, RecordingEdit, RecordingStatus, SecureInputState, TargetWindow,
     TriggerHealthStatus, TriggerSpec, UserSessionState,
 };
 use parking_lot::Mutex;
@@ -76,7 +77,10 @@ use storage::{
     InactiveSchemaV2MacroSummary, MacroStore, SchemaV2RestoreResult, SchemaV2UpgradeStatus,
 };
 use tauri::{AppHandle, Emitter, Manager, State};
-use triggers::{TriggerRecoveryBaseline, TriggerRuntime, DEFAULT_EMERGENCY_STOP_HOTKEY};
+use triggers::{
+    SafetyStopCause, SafetyStopRequest, SafetyStopSignal, TriggerRecoveryBaseline, TriggerRuntime,
+    DEFAULT_EMERGENCY_STOP_HOTKEY,
+};
 
 pub struct AppState {
     store: MacroStore,
@@ -84,6 +88,8 @@ pub struct AppState {
     recording_previews: RecordingPreviewRuntime,
     playback: PlaybackRuntime,
     triggers: TriggerRuntime,
+    environment: platform::Environment,
+    capability_events: CapabilityEventRuntime,
     recording_profile: Arc<Mutex<Option<MacroProfile>>>,
     recording_edit: Arc<Mutex<Option<RecordingEdit>>>,
     recording_trigger_baseline: Arc<Mutex<Option<TriggerRecoveryBaseline>>>,
@@ -93,7 +99,7 @@ pub struct AppState {
     emergency_generation: Arc<AtomicU64>,
     emergency_stop_pending: Arc<AtomicBool>,
     emergency_commit_gate: Arc<Mutex<()>>,
-    capability_revision: AtomicU64,
+    capability_revision: Arc<AtomicU64>,
     capability_request_attempts: Mutex<CapabilityRequestAttempts>,
     shutting_down: AtomicBool,
 }
@@ -110,8 +116,104 @@ struct RecordingRuntime {
     transaction_gate: Arc<Mutex<()>>,
 }
 
+struct SafetyStopRuntime {
+    playback: PlaybackRuntime,
+    record_play_gate: Arc<Mutex<()>>,
+    generation: Arc<AtomicU64>,
+    pending: Arc<AtomicBool>,
+    commit_gate: Arc<Mutex<()>>,
+}
+
+enum CapabilityEventCommand {
+    Changed,
+    Shutdown(mpsc::SyncSender<()>),
+}
+
+struct CapabilityEventRuntime {
+    tx: mpsc::Sender<CapabilityEventCommand>,
+    join: Mutex<Option<thread::JoinHandle<()>>>,
+}
+
+impl CapabilityEventRuntime {
+    fn new(app: AppHandle) -> Result<Self, String> {
+        let (tx, rx) = mpsc::channel();
+        let join = thread::Builder::new()
+            .name("amc-capability-events".into())
+            .spawn(move || capability_event_worker(app, rx))
+            .map_err(|error| format!("failed to start capability event worker: {error}"))?;
+        Ok(Self {
+            tx,
+            join: Mutex::new(Some(join)),
+        })
+    }
+
+    fn changed_handler(&self) -> platform::CapabilityChangedHandler {
+        let tx = self.tx.clone();
+        Arc::new(move || {
+            let _ = tx.send(CapabilityEventCommand::Changed);
+        })
+    }
+
+    fn shutdown(&self) -> Result<(), String> {
+        self.shutdown_with_timeout(Duration::from_secs(2))
+    }
+
+    fn shutdown_with_timeout(&self, timeout: Duration) -> Result<(), String> {
+        let mut join = self.join.lock();
+        let Some(worker) = join.as_ref() else {
+            return Ok(());
+        };
+        if worker.is_finished() {
+            return join_capability_event_worker(&mut join);
+        }
+        let (stopped_tx, stopped_rx) = mpsc::sync_channel(1);
+        if let Err(error) = self.tx.send(CapabilityEventCommand::Shutdown(stopped_tx)) {
+            if join.as_ref().is_some_and(thread::JoinHandle::is_finished) {
+                return join_capability_event_worker(&mut join);
+            }
+            return Err(format!("failed to stop capability event worker: {error}"));
+        }
+        match stopped_rx.recv_timeout(timeout) {
+            Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                join_capability_event_worker(&mut join)
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if join.as_ref().is_some_and(thread::JoinHandle::is_finished) {
+                    join_capability_event_worker(&mut join)
+                } else {
+                    Err("capability event worker shutdown timed out; retry is required".into())
+                }
+            }
+        }
+    }
+}
+
+fn join_capability_event_worker(join: &mut Option<thread::JoinHandle<()>>) -> Result<(), String> {
+    join.take()
+        .expect("worker was present")
+        .join()
+        .map_err(|_| "capability event worker panicked during shutdown".to_string())
+}
+
+fn capability_event_worker(app: AppHandle, rx: mpsc::Receiver<CapabilityEventCommand>) {
+    while let Ok(command) = rx.recv() {
+        match command {
+            CapabilityEventCommand::Changed => {
+                if let Some(state) = app.try_state::<AppState>() {
+                    let snapshot = state.platform_capability_snapshot();
+                    let _ = app.emit("platform-capabilities:changed", snapshot);
+                }
+            }
+            CapabilityEventCommand::Shutdown(stopped) => {
+                let _ = stopped.try_send(());
+                return;
+            }
+        }
+    }
+}
+
 impl AppState {
-    fn new(store: MacroStore, app: AppHandle) -> Self {
+    fn new(store: MacroStore, app: AppHandle) -> Result<Self, String> {
         let recorder = Recorder::new();
         let recording_previews = RecordingPreviewRuntime::default();
         let playback = PlaybackRuntime::new();
@@ -121,18 +223,31 @@ impl AppState {
         let emergency_generation = Arc::new(AtomicU64::new(0));
         let emergency_stop_pending = Arc::new(AtomicBool::new(false));
         let emergency_commit_gate = Arc::new(Mutex::new(()));
+        let capability_revision = Arc::new(AtomicU64::new(0));
         let recording_profile = Arc::new(Mutex::new(None));
         let recording_edit = Arc::new(Mutex::new(None));
         let recording_trigger_baseline = Arc::new(Mutex::new(None));
-        let (emergency_stop_tx, emergency_stop_rx) = mpsc::channel();
+        let capability_events = CapabilityEventRuntime::new(app.clone())?;
+        let (safety_stop_tx, safety_stop_rx) = mpsc::channel();
+        let safety_stop = SafetyStopSignal::new(
+            safety_stop_tx,
+            emergency_signal_epoch.clone(),
+            emergency_stop_pending.clone(),
+        );
         let triggers = TriggerRuntime::new(
             app.clone(),
-            emergency_stop_tx,
-            emergency_signal_epoch.clone(),
+            safety_stop.clone(),
             emergency_generation.clone(),
-            emergency_stop_pending.clone(),
-            emergency_commit_gate.clone(),
-            playback.clone(),
+        );
+        let environment = platform::Environment::new(
+            app.clone(),
+            capability_revision.clone(),
+            Arc::new(move |reason| {
+                if let Err(error) = safety_stop.signal_platform_transition(reason) {
+                    eprintln!("failed to queue macOS lifecycle safety stop: {error}");
+                }
+            }),
+            capability_events.changed_handler(),
         );
         let recording_runtime = RecordingRuntime {
             recorder: recorder.clone(),
@@ -144,21 +259,27 @@ impl AppState {
             trigger_baseline: recording_trigger_baseline.clone(),
             transaction_gate: macro_transaction_gate.clone(),
         };
-        spawn_emergency_stop_thread(
+        spawn_safety_stop_thread(
             app.clone(),
-            playback.clone(),
             recording_runtime,
-            record_play_gate.clone(),
-            emergency_stop_pending.clone(),
-            emergency_stop_rx,
+            SafetyStopRuntime {
+                playback: playback.clone(),
+                record_play_gate: record_play_gate.clone(),
+                generation: emergency_generation.clone(),
+                pending: emergency_stop_pending.clone(),
+                commit_gate: emergency_commit_gate.clone(),
+            },
+            safety_stop_rx,
         );
 
-        Self {
+        Ok(Self {
             store,
             recorder,
             recording_previews,
             playback: playback.clone(),
             triggers,
+            environment,
+            capability_events,
             recording_profile,
             recording_edit,
             recording_trigger_baseline,
@@ -168,14 +289,18 @@ impl AppState {
             emergency_generation,
             emergency_stop_pending,
             emergency_commit_gate,
-            capability_revision: AtomicU64::new(0),
+            capability_revision,
             capability_request_attempts: Mutex::new(CapabilityRequestAttempts::default()),
             shutting_down: AtomicBool::new(false),
-        }
+        })
     }
 
     fn platform_capability_snapshot(&self) -> PlatformCapabilitySnapshot {
         let emergency = self.triggers.emergency_stop_hotkey_status();
+        let environment = platform::environment_capabilities(
+            &self.environment,
+            self.capability_revision.load(Ordering::SeqCst),
+        );
         let hotkeys = if emergency.registered {
             CapabilityStatus::new(HotkeyCapabilityState::Available, None)
         } else if let Some(error) = emergency.error {
@@ -188,33 +313,43 @@ impl AppState {
         };
 
         PlatformCapabilitySnapshot {
-            revision: self.capability_revision.load(Ordering::SeqCst),
+            revision: environment.revision,
             recording: platform::capability_status(CapabilityRequestKind::Recording),
             input_posting: platform::capability_status(CapabilityRequestKind::InputPosting),
             target_control: platform::capability_status(CapabilityRequestKind::TargetControl),
             hotkeys,
-            secure_input: platform::secure_input_capability(),
-            user_session: platform::user_session_capability(),
+            secure_input: environment.secure_input,
+            user_session: environment.user_session,
             request_attempts: self.capability_request_attempts.lock().clone(),
         }
     }
 
     fn shutdown(&self) -> Result<(), String> {
         self.shutting_down.store(true, Ordering::SeqCst);
+        advance_shutdown_safety_generation(
+            &self.emergency_signal_epoch,
+            &self.emergency_generation,
+            &self.emergency_stop_pending,
+            &self.emergency_commit_gate,
+        );
 
         let _gate = self.record_play_gate.lock();
         let playback_result = self.playback.cancel_and_wait();
         let recorder_result = platform::shutdown_recorder(&self.recorder);
         let preview_result = self.recording_previews.stop_and_wait();
         let hotkey_result = self.triggers.shutdown();
+        let environment_result = self.environment.shutdown();
+        let capability_event_result = self.capability_events.shutdown();
         *self.recording_profile.lock() = None;
         *self.recording_edit.lock() = None;
         *self.recording_trigger_baseline.lock() = None;
         combine_cleanup_results([
+            environment_result,
             playback_result,
             recorder_result,
             preview_result,
             hotkey_result,
+            capability_event_result,
         ])
     }
 }
@@ -775,19 +910,23 @@ fn macro_list_after_save(
     next
 }
 
-fn spawn_emergency_stop_thread(
+fn spawn_safety_stop_thread(
     app: AppHandle,
-    playback: PlaybackRuntime,
     recording: RecordingRuntime,
-    record_play_gate: Arc<Mutex<()>>,
-    emergency_stop_pending: Arc<AtomicBool>,
-    rx: mpsc::Receiver<u64>,
+    safety: SafetyStopRuntime,
+    rx: mpsc::Receiver<SafetyStopRequest>,
 ) {
     thread::spawn(move || {
-        while let Ok(generation) = rx.recv() {
-            let _gate = record_play_gate.lock();
+        while let Ok(request) = rx.recv() {
+            {
+                let _commit = safety.commit_gate.lock();
+                safety
+                    .generation
+                    .fetch_max(request.generation, Ordering::SeqCst);
+            }
+            let _gate = safety.record_play_gate.lock();
             let _transaction = recording.transaction_gate.lock();
-            let playback_status = playback.stop(&app);
+            let playback_status = safety.playback.stop(&app);
             let shared_recording_owned = recording.profile.lock().is_some();
             let (recording_stopped, preview_cleanup_error) =
                 match platform::discard_recording(&recording.recorder) {
@@ -817,7 +956,7 @@ fn spawn_emergency_stop_thread(
                     });
                 if let Err(error) = restoration {
                     let message = format!(
-                        "recording was discarded by emergency stop, but persisted triggers could not be restored: {error}"
+                        "recording was discarded by a native safety stop, but persisted triggers could not be restored: {error}"
                     );
                     recording.triggers.mark_restoration_failure(message.clone());
                     let _ = app.emit("error", message.clone());
@@ -829,19 +968,48 @@ fn spawn_emergency_stop_thread(
                 None
             };
 
-            let _ = app.emit(
-                "emergency-stop:fired",
-                EmergencyStopStatus {
-                    hotkey: DEFAULT_EMERGENCY_STOP_HOTKEY.to_string(),
-                    generation,
-                    recording_stopped,
-                    trigger_restoration_error,
-                    playback: playback_status,
-                },
-            );
-            emergency_stop_pending.store(false, Ordering::SeqCst);
+            match request.cause {
+                SafetyStopCause::EmergencyHotkey => {
+                    let _ = app.emit(
+                        "emergency-stop:fired",
+                        EmergencyStopStatus {
+                            hotkey: DEFAULT_EMERGENCY_STOP_HOTKEY.to_string(),
+                            generation: request.generation,
+                            recording_stopped,
+                            trigger_restoration_error,
+                            playback: playback_status,
+                        },
+                    );
+                }
+                SafetyStopCause::PlatformTransition(reason) => {
+                    let _ = app.emit(
+                        "platform-safety-stop:fired",
+                        PlatformSafetyStopStatus {
+                            reason,
+                            generation: request.generation,
+                            recording_stopped,
+                            trigger_restoration_error,
+                            playback: playback_status,
+                        },
+                    );
+                }
+            }
+            safety.pending.store(false, Ordering::SeqCst);
         }
     });
+}
+
+fn advance_shutdown_safety_generation(
+    signal_epoch: &AtomicU64,
+    committed_generation: &AtomicU64,
+    pending: &AtomicBool,
+    commit_gate: &Mutex<()>,
+) -> u64 {
+    pending.store(true, Ordering::SeqCst);
+    let generation = signal_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+    let _commit = commit_gate.lock();
+    committed_generation.fetch_max(generation, Ordering::SeqCst);
+    generation
 }
 
 fn restore_trigger_snapshot_after_recording_error(
@@ -995,7 +1163,8 @@ pub fn run() {
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             let store = MacroStore::open(data_dir.join("macros.json"))?;
-            let state = AppState::new(store, app.handle().clone());
+            let state =
+                AppState::new(store, app.handle().clone()).map_err(std::io::Error::other)?;
             if let Err(error) = state.triggers.restore(&state.store.list()) {
                 let _ = app.emit("error", error);
             }
@@ -1056,6 +1225,52 @@ mod tests {
         assert!(!emergency_command_is_current(0, 1, 1, true));
         assert!(!emergency_command_is_current(1, 1, 1, true));
         assert!(emergency_command_is_current(1, 1, 1, false));
+    }
+
+    #[test]
+    fn shutdown_advances_and_commits_safety_generation_before_cleanup() {
+        let signal_epoch = AtomicU64::new(3);
+        let committed_generation = AtomicU64::new(3);
+        let pending = AtomicBool::new(false);
+        let commit_gate = Mutex::new(());
+
+        let generation = advance_shutdown_safety_generation(
+            &signal_epoch,
+            &committed_generation,
+            &pending,
+            &commit_gate,
+        );
+
+        assert_eq!(generation, 4);
+        assert_eq!(signal_epoch.load(Ordering::SeqCst), 4);
+        assert_eq!(committed_generation.load(Ordering::SeqCst), 4);
+        assert!(pending.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn capability_event_shutdown_timeout_retains_worker_for_retry() {
+        let (tx, rx) = mpsc::channel();
+        let join = thread::spawn(move || {
+            let CapabilityEventCommand::Shutdown(stopped) = rx.recv().unwrap() else {
+                panic!("expected shutdown command");
+            };
+            thread::sleep(Duration::from_millis(25));
+            let _ = stopped.try_send(());
+        });
+        let runtime = CapabilityEventRuntime {
+            tx,
+            join: Mutex::new(Some(join)),
+        };
+
+        assert!(runtime
+            .shutdown_with_timeout(Duration::from_millis(5))
+            .unwrap_err()
+            .contains("timed out"));
+        thread::sleep(Duration::from_millis(30));
+        runtime
+            .shutdown_with_timeout(Duration::from_millis(5))
+            .unwrap();
+        assert!(runtime.join.lock().is_none());
     }
 
     #[test]

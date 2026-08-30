@@ -14,7 +14,9 @@ use std::collections::HashMap;
 use std::sync::atomic::AtomicU8;
 
 use gilrs::{EventType, Gilrs};
-use parking_lot::{Mutex, RwLock};
+#[cfg(windows)]
+use parking_lot::Mutex;
+use parking_lot::RwLock;
 use tauri::{AppHandle, Emitter};
 
 use crate::model::{
@@ -23,7 +25,6 @@ use crate::model::{
     TriggerSpec,
 };
 use crate::platform::{hotkey_health, refresh_hotkeys, shutdown_hotkeys, HotkeyBackend};
-use crate::playback::PlaybackRuntime;
 #[cfg(target_os = "macos")]
 use crate::shortcut::emergency_stop_display;
 #[cfg(windows)]
@@ -209,26 +210,19 @@ pub(crate) struct TriggerRecoveryBaseline {
 impl TriggerRuntime {
     pub fn new(
         app: AppHandle,
-        emergency_stop_tx: mpsc::Sender<u64>,
-        emergency_signal_epoch: Arc<AtomicU64>,
+        safety_stop: SafetyStopSignal,
         emergency_generation: Arc<AtomicU64>,
-        emergency_stop_pending: Arc<AtomicBool>,
-        emergency_commit_gate: Arc<Mutex<()>>,
-        playback: PlaybackRuntime,
     ) -> Self {
-        let gamepad_emergency_epoch = emergency_signal_epoch.clone();
-        let gamepad_emergency_pending = emergency_stop_pending.clone();
+        let gamepad_emergency_epoch = safety_stop.signal_epoch.clone();
+        let gamepad_emergency_pending = safety_stop.pending.clone();
         let dispatch = TriggerDispatch::new(app.clone());
-        let emergency_stop = EmergencyStopSignal {
-            tx: emergency_stop_tx,
-            signal_epoch: emergency_signal_epoch,
-            generation: emergency_generation,
-            pending: emergency_stop_pending,
-            commit_gate: emergency_commit_gate,
-            playback,
-        };
         Self {
-            hotkeys: HotkeyRuntime::new(app.clone(), emergency_stop, dispatch.clone()),
+            hotkeys: HotkeyRuntime::new(
+                app.clone(),
+                safety_stop,
+                emergency_generation,
+                dispatch.clone(),
+            ),
             gamepads: GamepadRuntime::new(
                 app,
                 gamepad_emergency_epoch,
@@ -724,22 +718,65 @@ const REFRESH_PROCESSING: u8 = 1;
 #[cfg(windows)]
 const REFRESH_CANCELLED: u8 = 2;
 
+pub(crate) enum SafetyStopCause {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    EmergencyHotkey,
+    PlatformTransition(String),
+}
+
+pub(crate) struct SafetyStopRequest {
+    pub(crate) generation: u64,
+    pub(crate) cause: SafetyStopCause,
+}
+
 #[derive(Clone)]
-#[cfg_attr(not(windows), allow(dead_code))]
-struct EmergencyStopSignal {
-    tx: mpsc::Sender<u64>,
+pub(crate) struct SafetyStopSignal {
+    tx: mpsc::Sender<SafetyStopRequest>,
     signal_epoch: Arc<AtomicU64>,
-    generation: Arc<AtomicU64>,
     pending: Arc<AtomicBool>,
-    commit_gate: Arc<Mutex<()>>,
-    playback: PlaybackRuntime,
+}
+
+impl SafetyStopSignal {
+    pub(crate) fn new(
+        tx: mpsc::Sender<SafetyStopRequest>,
+        signal_epoch: Arc<AtomicU64>,
+        pending: Arc<AtomicBool>,
+    ) -> Self {
+        Self {
+            tx,
+            signal_epoch,
+            pending,
+        }
+    }
+
+    pub(crate) fn signal_platform_transition(&self, reason: String) -> Result<(), String> {
+        self.signal(SafetyStopCause::PlatformTransition(reason))
+    }
+
+    #[cfg(windows)]
+    fn signal_emergency(&self) -> Result<(), String> {
+        self.signal(SafetyStopCause::EmergencyHotkey)
+    }
+
+    fn signal(&self, cause: SafetyStopCause) -> Result<(), String> {
+        if self.pending.swap(true, Ordering::SeqCst) {
+            return Ok(());
+        }
+        let generation = self.signal_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        if let Err(error) = self.tx.send(SafetyStopRequest { generation, cause }) {
+            self.pending.store(false, Ordering::SeqCst);
+            return Err(format!("failed to queue native safety stop: {error}"));
+        }
+        Ok(())
+    }
 }
 
 #[cfg(windows)]
 impl HotkeyRuntime {
     fn new(
         app: AppHandle,
-        emergency_stop: EmergencyStopSignal,
+        emergency_stop: SafetyStopSignal,
+        emergency_generation: Arc<AtomicU64>,
         trigger_dispatch: TriggerDispatch,
     ) -> Self {
         let (tx, rx) = mpsc::channel();
@@ -751,7 +788,6 @@ impl HotkeyRuntime {
             error: Some("emergency stop hotkey has not been registered yet".into()),
         }));
         let registration_statuses = Arc::new(RwLock::new(Vec::new()));
-        let emergency_generation = emergency_stop.generation.clone();
         let join = thread::spawn({
             let status = emergency_stop_status.clone();
             let registration_statuses = registration_statuses.clone();
@@ -875,6 +911,7 @@ impl HotkeyBackend for HotkeyRuntime {
 #[derive(Clone)]
 struct MacosHotkeyRuntime {
     registration_statuses: Arc<RwLock<Vec<HotkeyRegistrationStatus>>>,
+    emergency_generation: Arc<AtomicU64>,
 }
 
 #[cfg(target_os = "macos")]
@@ -884,6 +921,7 @@ type HotkeyRuntime = MacosHotkeyRuntime;
 #[derive(Clone)]
 struct UnsupportedHotkeyRuntime {
     registration_statuses: Arc<RwLock<Vec<HotkeyRegistrationStatus>>>,
+    emergency_generation: Arc<AtomicU64>,
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -893,11 +931,13 @@ type HotkeyRuntime = UnsupportedHotkeyRuntime;
 impl HotkeyRuntime {
     fn new(
         _app: AppHandle,
-        _emergency_stop: EmergencyStopSignal,
+        _emergency_stop: SafetyStopSignal,
+        emergency_generation: Arc<AtomicU64>,
         _trigger_dispatch: TriggerDispatch,
     ) -> Self {
         Self {
             registration_statuses: Arc::new(RwLock::new(Vec::new())),
+            emergency_generation,
         }
     }
 
@@ -932,7 +972,7 @@ impl HotkeyRuntime {
         let hotkey = DEFAULT_EMERGENCY_STOP_HOTKEY.to_string();
         EmergencyStopHotkeyStatus {
             hotkey,
-            generation: 0,
+            generation: self.emergency_generation.load(Ordering::SeqCst),
             registered: false,
             error: Some("global emergency stop is only implemented on Windows in v1".into()),
         }
@@ -969,7 +1009,7 @@ impl HotkeyBackend for HotkeyRuntime {
 fn hotkey_thread(
     app: AppHandle,
     rx: mpsc::Receiver<HotkeyCommand>,
-    emergency_stop: EmergencyStopSignal,
+    emergency_stop: SafetyStopSignal,
     emergency_stop_status: Arc<RwLock<EmergencyStopHotkeyStatus>>,
     registration_statuses: Arc<RwLock<Vec<HotkeyRegistrationStatus>>>,
     ready_tx: mpsc::Sender<()>,
@@ -1175,7 +1215,7 @@ fn process_hotkey_messages(
     app: &AppHandle,
     registered: &HashMap<i32, HotkeyBinding>,
     emergency_stop_registered: bool,
-    emergency_stop: &EmergencyStopSignal,
+    emergency_stop: &SafetyStopSignal,
     emergency_stop_id: i32,
     trigger_dispatch: &TriggerDispatch,
 ) {
@@ -1190,7 +1230,7 @@ fn process_hotkey_messages(
             if msg.message == WM_HOTKEY {
                 let id = msg.wParam as i32;
                 if id == emergency_stop_id && emergency_stop_registered {
-                    let _ = signal_emergency_stop(emergency_stop);
+                    let _ = emergency_stop.signal_emergency();
                 } else if let (Some(binding), Some((generation, trigger_revision))) = (
                     registered.get(&id),
                     trigger_event_snapshot(
@@ -1236,25 +1276,6 @@ fn trigger_event_generation(
     }
     let generation = emergency_epoch.load(Ordering::SeqCst);
     (!emergency_stop_pending.load(Ordering::SeqCst)).then_some(generation)
-}
-
-#[cfg(windows)]
-fn signal_emergency_stop(emergency_stop: &EmergencyStopSignal) -> Result<(), String> {
-    if emergency_stop.pending.swap(true, Ordering::SeqCst) {
-        emergency_stop.playback.request_cancel();
-        return Ok(());
-    }
-    let generation = emergency_stop.signal_epoch.fetch_add(1, Ordering::SeqCst) + 1;
-    emergency_stop.playback.request_cancel();
-    let _gate = emergency_stop.commit_gate.lock();
-    emergency_stop
-        .generation
-        .store(generation, Ordering::SeqCst);
-    if let Err(error) = emergency_stop.tx.send(generation) {
-        emergency_stop.pending.store(false, Ordering::SeqCst);
-        return Err(format!("failed to queue emergency stop: {error}"));
-    }
-    Ok(())
 }
 
 #[cfg(windows)]
@@ -1338,6 +1359,59 @@ fn parse_vk(key: &str) -> Result<u32, String> {
         "up" => Ok(VK_UP as u32),
         "down" => Ok(VK_DOWN as u32),
         _ => Err(format!("unsupported hotkey key '{key}'")),
+    }
+}
+
+#[cfg(test)]
+mod safety_stop_tests {
+    use std::sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc, Arc,
+    };
+
+    use super::{SafetyStopCause, SafetyStopSignal};
+
+    #[cfg(not(windows))]
+    use super::HotkeyRuntime;
+    #[cfg(not(windows))]
+    use parking_lot::RwLock;
+
+    #[test]
+    fn platform_transition_advances_generation_and_preserves_its_reason() {
+        let (tx, rx) = mpsc::channel();
+        let safety_stop = SafetyStopSignal {
+            tx,
+            signal_epoch: Arc::new(AtomicU64::new(4)),
+            pending: Arc::new(AtomicBool::new(false)),
+        };
+
+        safety_stop
+            .signal_platform_transition("the active GUI session resigned".into())
+            .unwrap();
+
+        assert_eq!(safety_stop.signal_epoch.load(Ordering::SeqCst), 5);
+        assert!(safety_stop.pending.load(Ordering::SeqCst));
+        let queued = rx.try_recv().expect("platform stop should be queued");
+        assert_eq!(queued.generation, 5);
+        assert!(matches!(
+            queued.cause,
+            SafetyStopCause::PlatformTransition(reason)
+                if reason == "the active GUI session resigned"
+        ));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn non_windows_hotkey_health_reports_the_committed_safety_generation() {
+        let generation = Arc::new(AtomicU64::new(11));
+        let runtime = HotkeyRuntime {
+            registration_statuses: Arc::new(RwLock::new(Vec::new())),
+            emergency_generation: generation.clone(),
+        };
+
+        assert_eq!(runtime.emergency_stop_hotkey_status().generation, 11);
+        generation.store(12, Ordering::SeqCst);
+        assert_eq!(runtime.emergency_stop_hotkey_status().generation, 12);
     }
 }
 
@@ -1767,31 +1841,26 @@ mod tests {
     #[test]
     fn emergency_epoch_advances_before_stop_is_queued() {
         let epoch = AtomicU64::new(7);
-        let generation = AtomicU64::new(7);
-        let commit_gate = Mutex::new(());
-        let playback = PlaybackRuntime::new();
         let (tx, rx) = mpsc::channel();
-        let emergency_stop = EmergencyStopSignal {
+        let emergency_stop = SafetyStopSignal {
             tx,
             signal_epoch: Arc::new(epoch),
-            generation: Arc::new(generation),
             pending: Arc::new(AtomicBool::new(false)),
-            commit_gate: Arc::new(commit_gate),
-            playback,
         };
 
-        signal_emergency_stop(&emergency_stop).unwrap();
+        emergency_stop.signal_emergency().unwrap();
 
         assert_eq!(emergency_stop.signal_epoch.load(Ordering::SeqCst), 8);
-        assert_eq!(emergency_stop.generation.load(Ordering::SeqCst), 8);
         assert!(emergency_stop.pending.load(Ordering::SeqCst));
-        assert_eq!(rx.try_recv().expect("emergency stop should be queued"), 8);
+        let queued = rx.try_recv().expect("emergency stop should be queued");
+        assert_eq!(queued.generation, 8);
+        assert!(matches!(queued.cause, SafetyStopCause::EmergencyHotkey));
         assert_eq!(
             trigger_event_generation(&emergency_stop.pending, &emergency_stop.signal_epoch),
             None
         );
 
-        signal_emergency_stop(&emergency_stop).unwrap();
+        emergency_stop.signal_emergency().unwrap();
         assert_eq!(emergency_stop.signal_epoch.load(Ordering::SeqCst), 8);
         assert!(rx.try_recv().is_err());
 
@@ -1800,37 +1869,6 @@ mod tests {
             trigger_event_generation(&emergency_stop.pending, &emergency_stop.signal_epoch),
             Some(8)
         );
-    }
-
-    #[test]
-    fn emergency_signal_is_immediate_but_queueing_waits_for_atomic_commit_gate() {
-        let commit_gate = Arc::new(Mutex::new(()));
-        let held_commit = commit_gate.lock();
-        let (tx, rx) = mpsc::channel();
-        let emergency_stop = EmergencyStopSignal {
-            tx,
-            signal_epoch: Arc::new(AtomicU64::new(2)),
-            generation: Arc::new(AtomicU64::new(2)),
-            pending: Arc::new(AtomicBool::new(false)),
-            commit_gate: commit_gate.clone(),
-            playback: PlaybackRuntime::new(),
-        };
-        let request = emergency_stop.clone();
-        let signal = thread::spawn(move || signal_emergency_stop(&request));
-
-        let deadline = Instant::now() + Duration::from_secs(1);
-        while emergency_stop.signal_epoch.load(Ordering::SeqCst) != 3 && Instant::now() < deadline {
-            thread::yield_now();
-        }
-        assert_eq!(emergency_stop.signal_epoch.load(Ordering::SeqCst), 3);
-        assert!(emergency_stop.pending.load(Ordering::SeqCst));
-        assert_eq!(emergency_stop.generation.load(Ordering::SeqCst), 2);
-        assert!(rx.try_recv().is_err());
-
-        drop(held_commit);
-        signal.join().unwrap().unwrap();
-        assert_eq!(emergency_stop.generation.load(Ordering::SeqCst), 3);
-        assert_eq!(rx.try_recv().unwrap(), 3);
     }
 
     #[test]

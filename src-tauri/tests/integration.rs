@@ -2,8 +2,8 @@ use auto_macro_clicker_lib::model::{
     CapabilityRequestAttempts, CapabilityRequestKind, CapabilityStatus, EmergencyStopHotkeyStatus,
     EmergencyStopStatus, GamepadAvailability, GamepadInfo, GamepadRegistrationStatus,
     GamepadStatus, HotkeyCapabilityState, HotkeyRegistrationStatus, InputStep, MacroProfile,
-    MouseButton, PermissionCapabilityState, PlatformCapabilitySnapshot, PlaybackConfig,
-    PlaybackState, PlaybackStatus, RecordingEdit, RecordingEvent, RecordingStatus,
+    MouseButton, PermissionCapabilityState, PlatformCapabilitySnapshot, PlatformSafetyStopStatus,
+    PlaybackConfig, PlaybackState, PlaybackStatus, RecordingEdit, RecordingEvent, RecordingStatus,
     SecureInputState, TargetSpec, TargetWindow, TimingMode, TriggerFired, TriggerHealthStatus,
     TriggerSpec, UserSessionState, UNVERSIONED_LEGACY_SCHEMA_VERSION,
 };
@@ -534,6 +534,16 @@ fn windows_v1_ipc_status_and_event_shapes_match_the_shared_exact_fixture() {
             macro_id: Some("macro-1".into()),
         },
     };
+    let platform_safety_stop_status = PlatformSafetyStopStatus {
+        reason: "the active GUI session resigned".into(),
+        generation: 9,
+        recording_stopped: true,
+        trigger_restoration_error: None,
+        playback: PlaybackStatus {
+            state: PlaybackState::Stopping,
+            macro_id: Some("macro-1".into()),
+        },
+    };
     let emergency_stop_hotkey_statuses = [
         EmergencyStopHotkeyStatus {
             hotkey: "Ctrl+Alt+Esc".into(),
@@ -683,6 +693,7 @@ fn windows_v1_ipc_status_and_event_shapes_match_the_shared_exact_fixture() {
         "playbackStatuses": playback_statuses,
         "triggerFired": trigger_fired,
         "emergencyStopStatus": emergency_stop_status,
+        "platformSafetyStopStatus": platform_safety_stop_status,
         "emergencyStopHotkeyStatuses": emergency_stop_hotkey_statuses,
         "hotkeyRegistrationStatuses": hotkey_registration_statuses,
         "gamepadStatus": gamepad_status,

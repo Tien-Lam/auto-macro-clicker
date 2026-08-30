@@ -26,6 +26,13 @@ executable briefly, and requires bounded termination. It does not use
 AppleScript, request TCC permissions, post native events, or establish live
 native-input support.
 
+The macOS Rust tier also exercises the public Secure Input capability shape,
+owned polling-worker teardown, conservative Quartz session classification, and
+the state-machine response to workspace lifecycle events. These are
+noninteractive contract tests: they do not synthesize a real login transition,
+screen lock, Fast User Switch, sleep/wake cycle, or Secure Input activation.
+Those live observations remain native acceptance evidence.
+
 Compatibility fixtures in `src-tauri/tests/fixtures/` are durable schema test data. The automated storage matrix loads the Windows v1 boundary fixture only on Windows, preserves it unchanged on macOS, round-trips complete Windows and macOS v2 profiles as inactive raw data on owning and foreign hosts, rejects unknown imported behavior without mutation, and retains unsupported siblings through later writes. Required CI runs the Rust suite on both Windows and macOS so real host detection and platform-specific storage code stay covered; the TypeScript validator consumes the same complete v2 fixtures. Keep these fixtures synchronized with the canonical contracts in `docs/macro-schema.md`; they are not native-input scripts and must never be dispatched.
 
 `ipc-v1-windows-status-contract.json` and the Windows v1 boundary fixture form

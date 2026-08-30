@@ -857,6 +857,44 @@ test("hydrates active recording state after startup", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Run" })).toBeDisabled();
 });
 
+test("recovers manual control after a platform safety stop without auto-resuming", async ({
+  page,
+}) => {
+  await page.goto("/?mockPlatformSafetyStopDuringRecording=1");
+
+  await page.getByRole("button", { name: "Record", exact: true }).click();
+  await expect(page.locator(".status-bar")).toContainText("Recording: active");
+  await expect(page.getByRole("alert")).toContainText(
+    "Native safety stop: the active GUI session resigned",
+  );
+  await expect(page.locator(".status-bar")).toContainText("Recording: idle");
+
+  const record = page.getByRole("button", { name: "Record", exact: true });
+  await expect(record).toBeEnabled();
+  await record.click();
+  await expect(page.locator(".status-bar")).toContainText("Recording: active");
+});
+
+test("stops playback on a platform transition and requires a fresh manual run", async ({
+  page,
+}) => {
+  await page.goto("/?mockPlatformSafetyStopDuringPlayback=1");
+
+  const run = page.getByRole("button", { name: "Run", exact: true });
+  await run.click();
+  await expect(page.locator(".status-bar")).toContainText("Playback: running");
+  await expect(page.getByRole("alert")).toContainText(
+    "Native safety stop: the active GUI session resigned",
+  );
+  await expect(page.locator(".status-bar")).toContainText("Playback: idle");
+
+  await page.waitForTimeout(150);
+  await expect(page.locator(".status-bar")).toContainText("Playback: idle");
+  await expect(run).toBeEnabled();
+  await run.click();
+  await expect(page.locator(".status-bar")).toContainText("Playback: running");
+});
+
 test("retains the exact unsaved recording draft across renderer reload", async ({ page }) => {
   await page.goto("/?mockPersistRecordingAcrossReload=1&mockDelayedRecordingPreview=1");
   await page.getByLabel("Name").fill("Unsaved recording draft");

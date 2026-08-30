@@ -204,24 +204,770 @@ impl<S> RecorderBackend for UnavailableRecorder<S> {
 #[cfg(target_os = "macos")]
 mod native_scaffolding {
     use std::{
-        sync::{mpsc, Arc},
+        ptr::NonNull,
+        sync::{
+            atomic::{AtomicBool, AtomicU64, Ordering},
+            mpsc, Arc,
+        },
         thread::{self, JoinHandle},
         time::Duration,
     };
 
-    use objc2::MainThreadMarker;
-    use objc2_app_kit::NSApplication;
-    use objc2_core_foundation::{kCFRunLoopDefaultMode, CFRunLoop};
-    use parking_lot::Mutex;
+    use block2::RcBlock;
+    use dispatch2::MainThreadBound;
+    use objc2::{rc::Retained, runtime::AnyObject, MainThreadMarker};
+    use objc2_app_kit::{
+        NSApplication, NSWorkspace, NSWorkspaceDidWakeNotification,
+        NSWorkspaceScreensDidSleepNotification, NSWorkspaceScreensDidWakeNotification,
+        NSWorkspaceSessionDidBecomeActiveNotification,
+        NSWorkspaceSessionDidResignActiveNotification, NSWorkspaceWillPowerOffNotification,
+        NSWorkspaceWillSleepNotification,
+    };
+    use objc2_core_foundation::{
+        kCFRunLoopDefaultMode, CFBoolean, CFDictionary, CFRetained, CFRunLoop, CFString, CFType,
+    };
+    use objc2_core_graphics::CGSessionCopyCurrentDictionary;
+    use objc2_foundation::{NSNotification, NSNotificationCenter};
+    use parking_lot::{Mutex, RwLock};
+    use tauri::AppHandle;
 
     use crate::lifecycle::{
         run_on_main_thread_bounded, CancellationProbe, MainThreadBridgeOutcome,
+        PendingMainThreadOperation,
+    };
+    use crate::model::{
+        SecureInputCapability, SecureInputState, UserSessionCapability, UserSessionState,
+    };
+    use crate::platform::{
+        CapabilityChangedHandler, EnvironmentCapabilitySnapshot, UnsafeTransitionHandler,
     };
 
     const START_TIMEOUT: Duration = Duration::from_secs(2);
     const STOP_TIMEOUT: Duration = Duration::from_secs(2);
+    const SECURE_INPUT_POLL_INTERVAL: Duration = Duration::from_millis(100);
     const CONTROL_POLL_INTERVAL: Duration = Duration::from_millis(10);
     const RUN_LOOP_SLICE_SECONDS: f64 = 0.01;
+
+    #[link(name = "Carbon", kind = "framework")]
+    extern "C" {
+        fn IsSecureEventInputEnabled() -> u8;
+    }
+
+    static SECURE_INPUT_QUERY_GATE: Mutex<()> = Mutex::new(());
+
+    type ObserverToken = Retained<AnyObject>;
+
+    struct ObserverRegistration {
+        center: Retained<NSNotificationCenter>,
+        tokens: Vec<ObserverToken>,
+    }
+
+    struct EnvironmentState {
+        capabilities: RwLock<EnvironmentCapabilityState>,
+        initialization_error: RwLock<Option<String>>,
+        revision: Arc<AtomicU64>,
+        lifecycle_unsafe: AtomicBool,
+        unsafe_transition: UnsafeTransitionHandler,
+        capability_changed: CapabilityChangedHandler,
+    }
+
+    struct EnvironmentCapabilityState {
+        secure_input: Option<SecureInputCapability>,
+        user_session: UserSessionCapability,
+    }
+
+    impl EnvironmentState {
+        fn set_initialization_error(&self, error: String) {
+            let changed = {
+                let mut current = self.initialization_error.write();
+                if current.as_ref() == Some(&error) {
+                    false
+                } else {
+                    *current = Some(error);
+                    true
+                }
+            };
+            if changed {
+                self.revision.fetch_add(1, Ordering::SeqCst);
+                (self.capability_changed)();
+            }
+        }
+
+        fn update_session(&self, next: UserSessionCapability) {
+            let changed = {
+                let mut capabilities = self.capabilities.write();
+                if capabilities.user_session == next {
+                    false
+                } else {
+                    capabilities.user_session = next;
+                    self.revision.fetch_add(1, Ordering::SeqCst);
+                    true
+                }
+            };
+            if changed {
+                (self.capability_changed)();
+            }
+        }
+
+        fn observe_secure_input(&self, next: SecureInputCapability) {
+            let previous = {
+                let mut capabilities = self.capabilities.write();
+                if capabilities.secure_input.as_ref() == Some(&next) {
+                    return;
+                }
+                let previous = capabilities.secure_input.clone();
+                capabilities.secure_input = Some(next.clone());
+                self.revision.fetch_add(1, Ordering::SeqCst);
+                previous
+            };
+            if previous.is_some() && next.state != SecureInputState::Clear {
+                let reason = next
+                    .detail
+                    .clone()
+                    .unwrap_or_else(|| "Secure Event Input state is not clear".into());
+                (self.unsafe_transition)(reason);
+            }
+            (self.capability_changed)();
+        }
+
+        fn handle_event(&self, event: EnvironmentEvent) {
+            match event {
+                EnvironmentEvent::SessionResigned => {
+                    self.update_session(UserSessionCapability::new(
+                        UserSessionState::Inactive,
+                        Some("the active GUI session resigned".into()),
+                    ))
+                }
+                EnvironmentEvent::WillSleep => self.update_session(UserSessionCapability::new(
+                    UserSessionState::Inactive,
+                    Some("the system is preparing to sleep".into()),
+                )),
+                EnvironmentEvent::WillPowerOff => self.update_session(UserSessionCapability::new(
+                    UserSessionState::Inactive,
+                    Some("the user session is preparing to log out or power off".into()),
+                )),
+                EnvironmentEvent::ScreensSlept => self.update_session(UserSessionCapability::new(
+                    UserSessionState::Inactive,
+                    Some("the session screens went to sleep".into()),
+                )),
+                EnvironmentEvent::SessionBecameActive
+                | EnvironmentEvent::Woke
+                | EnvironmentEvent::ScreensWoke => self.revalidate_after_return(),
+            }
+        }
+
+        fn signal_event(&self, event: EnvironmentEvent) {
+            let (reason, always_signal) = match event {
+                EnvironmentEvent::SessionResigned => ("the active GUI session resigned", false),
+                EnvironmentEvent::WillSleep => ("the system is preparing to sleep", false),
+                EnvironmentEvent::WillPowerOff => {
+                    ("the user session is preparing to log out or power off", false)
+                }
+                EnvironmentEvent::ScreensSlept => ("the session screens went to sleep", false),
+                EnvironmentEvent::SessionBecameActive => (
+                    "the active GUI session returned and native work requires a fresh explicit start",
+                    true,
+                ),
+                EnvironmentEvent::Woke | EnvironmentEvent::ScreensWoke => (
+                    "the system or session display woke and native work requires a fresh explicit start",
+                    true,
+                ),
+            };
+            if always_signal || !self.lifecycle_unsafe.swap(true, Ordering::SeqCst) {
+                // Production wiring only advances an atomic epoch and enqueues cleanup.
+                // It must remain safe to call inline from an AppKit notification block.
+                (self.unsafe_transition)(reason.into());
+            }
+        }
+
+        fn revalidate_after_return(&self) {
+            let next = query_user_session();
+            self.lifecycle_unsafe
+                .store(next.state != UserSessionState::Active, Ordering::SeqCst);
+            self.update_session(next);
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum EnvironmentEvent {
+        SessionResigned,
+        SessionBecameActive,
+        WillSleep,
+        Woke,
+        WillPowerOff,
+        ScreensSlept,
+        ScreensWoke,
+    }
+
+    enum EnvironmentEventCommand {
+        Observe(EnvironmentEvent),
+        Stop(mpsc::SyncSender<()>),
+    }
+
+    struct EnvironmentEventWorker {
+        commands: mpsc::Sender<EnvironmentEventCommand>,
+        join: JoinHandle<Result<(), String>>,
+        stop_requested: bool,
+    }
+
+    #[derive(Default)]
+    struct EnvironmentEventRuntime {
+        worker: Mutex<Option<EnvironmentEventWorker>>,
+    }
+
+    impl EnvironmentEventRuntime {
+        fn start(&self, state: Arc<EnvironmentState>) -> Result<(), String> {
+            let mut worker = self.worker.lock();
+            if worker.is_some() {
+                return Err("macOS lifecycle event worker is already active".into());
+            }
+            let (command_tx, command_rx) = mpsc::channel();
+            let join = thread::Builder::new()
+                .name("amc-macos-lifecycle-events".into())
+                .spawn(move || environment_event_worker(state, command_rx))
+                .map_err(|error| {
+                    format!("failed to start macOS lifecycle event worker: {error}")
+                })?;
+            *worker = Some(EnvironmentEventWorker {
+                commands: command_tx,
+                join,
+                stop_requested: false,
+            });
+            Ok(())
+        }
+
+        fn sender(&self) -> Option<mpsc::Sender<EnvironmentEventCommand>> {
+            self.worker
+                .lock()
+                .as_ref()
+                .map(|worker| worker.commands.clone())
+        }
+
+        fn shutdown(&self) -> Result<(), String> {
+            let mut worker = self.worker.lock();
+            let Some(active) = worker.as_ref() else {
+                return Ok(());
+            };
+            if active.join.is_finished() {
+                return join_environment_event_worker(&mut worker);
+            }
+            if !active.stop_requested {
+                let (stopped_tx, stopped_rx) = mpsc::sync_channel(1);
+                match active
+                    .commands
+                    .send(EnvironmentEventCommand::Stop(stopped_tx))
+                {
+                    Ok(()) => {
+                        worker.as_mut().expect("worker was present").stop_requested = true;
+                        match stopped_rx.recv_timeout(STOP_TIMEOUT) {
+                            Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => {}
+                            Err(mpsc::RecvTimeoutError::Timeout) => {
+                                return Err(
+                                    "macOS lifecycle event shutdown timed out; retry is required"
+                                        .into(),
+                                )
+                            }
+                        }
+                    }
+                    Err(_) => return join_environment_event_worker(&mut worker),
+                }
+            }
+            wait_for_environment_event_worker_exit(&mut worker, STOP_TIMEOUT)
+        }
+    }
+
+    fn environment_event_worker(
+        state: Arc<EnvironmentState>,
+        commands: mpsc::Receiver<EnvironmentEventCommand>,
+    ) -> Result<(), String> {
+        loop {
+            match commands.recv() {
+                Ok(EnvironmentEventCommand::Observe(event)) => state.handle_event(event),
+                Ok(EnvironmentEventCommand::Stop(stopped)) => {
+                    let _ = stopped.try_send(());
+                    return Ok(());
+                }
+                Err(_) => {
+                    return Err("macOS lifecycle event owner disconnected without shutdown".into())
+                }
+            }
+        }
+    }
+
+    fn wait_for_environment_event_worker_exit(
+        worker: &mut Option<EnvironmentEventWorker>,
+        timeout: Duration,
+    ) -> Result<(), String> {
+        let deadline = std::time::Instant::now() + timeout;
+        while !worker
+            .as_ref()
+            .expect("worker was present")
+            .join
+            .is_finished()
+        {
+            if std::time::Instant::now() >= deadline {
+                return Err("macOS lifecycle event shutdown timed out; retry is required".into());
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        join_environment_event_worker(worker)
+    }
+
+    fn join_environment_event_worker(
+        worker: &mut Option<EnvironmentEventWorker>,
+    ) -> Result<(), String> {
+        worker
+            .take()
+            .expect("worker was present")
+            .join
+            .join()
+            .map_err(|_| "macOS lifecycle event worker panicked during shutdown".to_string())?
+    }
+
+    enum SecureInputMonitorCommand {
+        Stop(mpsc::SyncSender<()>),
+    }
+
+    struct SecureInputMonitorWorker {
+        commands: mpsc::SyncSender<SecureInputMonitorCommand>,
+        join: JoinHandle<Result<(), String>>,
+        stop_requested: bool,
+    }
+
+    #[derive(Default)]
+    struct SecureInputMonitor {
+        worker: Mutex<Option<SecureInputMonitorWorker>>,
+    }
+
+    impl SecureInputMonitor {
+        fn start(&self, state: Arc<EnvironmentState>) -> Result<(), String> {
+            let mut worker = self.worker.lock();
+            if worker.is_some() {
+                return Err("Secure Input observation is already active".into());
+            }
+            let (command_tx, command_rx) = mpsc::sync_channel(1);
+            let join = thread::Builder::new()
+                .name("amc-macos-secure-input".into())
+                .spawn(move || secure_input_monitor_worker(state, command_rx))
+                .map_err(|error| format!("failed to start Secure Input observation: {error}"))?;
+            *worker = Some(SecureInputMonitorWorker {
+                commands: command_tx,
+                join,
+                stop_requested: false,
+            });
+            Ok(())
+        }
+
+        fn shutdown(&self) -> Result<(), String> {
+            let mut worker = self.worker.lock();
+            let Some(active) = worker.as_ref() else {
+                return Ok(());
+            };
+            if !active.stop_requested {
+                let (stopped_tx, stopped_rx) = mpsc::sync_channel(1);
+                if active
+                    .commands
+                    .try_send(SecureInputMonitorCommand::Stop(stopped_tx))
+                    .is_ok()
+                {
+                    worker.as_mut().expect("worker was present").stop_requested = true;
+                    match stopped_rx.recv_timeout(STOP_TIMEOUT) {
+                        Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => {}
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            return Err(
+                                "Secure Input observation shutdown timed out; retry is required"
+                                    .into(),
+                            )
+                        }
+                    }
+                }
+            }
+            wait_for_secure_input_monitor_exit(&mut worker, STOP_TIMEOUT)
+        }
+    }
+
+    fn secure_input_monitor_worker(
+        state: Arc<EnvironmentState>,
+        commands: mpsc::Receiver<SecureInputMonitorCommand>,
+    ) -> Result<(), String> {
+        loop {
+            match commands.recv_timeout(SECURE_INPUT_POLL_INTERVAL) {
+                Ok(SecureInputMonitorCommand::Stop(stopped)) => {
+                    let _ = stopped.try_send(());
+                    return Ok(());
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    state.observe_secure_input(query_secure_input());
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(
+                        "Secure Input observation owner disconnected without shutdown".into(),
+                    )
+                }
+            }
+        }
+    }
+
+    fn wait_for_secure_input_monitor_exit(
+        worker: &mut Option<SecureInputMonitorWorker>,
+        timeout: Duration,
+    ) -> Result<(), String> {
+        let deadline = std::time::Instant::now() + timeout;
+        while !worker
+            .as_ref()
+            .expect("worker was present")
+            .join
+            .is_finished()
+        {
+            if std::time::Instant::now() >= deadline {
+                return Err(
+                    "Secure Input observation shutdown timed out; retry is required".into(),
+                );
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        worker
+            .take()
+            .expect("worker was present")
+            .join
+            .join()
+            .map_err(|_| "Secure Input observation panicked during shutdown".to_string())?
+    }
+
+    pub(crate) struct Environment {
+        app: AppHandle,
+        state: Arc<EnvironmentState>,
+        observers: Arc<Mutex<Option<MainThreadBound<ObserverRegistration>>>>,
+        environment_events: EnvironmentEventRuntime,
+        secure_input_monitor: SecureInputMonitor,
+        pending_initialization: Mutex<Option<PendingMainThreadOperation<()>>>,
+    }
+
+    impl Environment {
+        pub(crate) fn new(
+            app: AppHandle,
+            revision: Arc<AtomicU64>,
+            unsafe_transition: UnsafeTransitionHandler,
+            capability_changed: CapabilityChangedHandler,
+        ) -> Self {
+            let initial_secure_input = query_secure_input();
+            let state = Arc::new(EnvironmentState {
+                capabilities: RwLock::new(EnvironmentCapabilityState {
+                    secure_input: Some(initial_secure_input),
+                    user_session: query_user_session(),
+                }),
+                initialization_error: RwLock::new(None),
+                revision,
+                lifecycle_unsafe: AtomicBool::new(false),
+                unsafe_transition,
+                capability_changed,
+            });
+            let observers = Arc::new(Mutex::new(None));
+            let environment_events = EnvironmentEventRuntime::default();
+            if let Err(error) = environment_events.start(state.clone()) {
+                state.set_initialization_error(error);
+            }
+            let secure_input_monitor = SecureInputMonitor::default();
+            if let Err(error) = secure_input_monitor.start(state.clone()) {
+                state.set_initialization_error(error);
+            }
+            let environment = Self {
+                app: app.clone(),
+                state: state.clone(),
+                observers: observers.clone(),
+                environment_events,
+                secure_input_monitor,
+                pending_initialization: Mutex::new(None),
+            };
+            let Some(event_sender) = environment.environment_events.sender() else {
+                return environment;
+            };
+            match register_environment_observers(&app, state.clone(), event_sender, observers) {
+                Ok(MainThreadBridgeOutcome::Completed(())) => {}
+                Ok(MainThreadBridgeOutcome::Pending(pending)) => {
+                    *environment.pending_initialization.lock() = Some(pending);
+                }
+                Err(error) => state.set_initialization_error(format!(
+                    "failed to initialize macOS lifecycle observation: {error}"
+                )),
+            }
+            environment
+        }
+
+        pub(crate) fn capability_snapshot(&self) -> EnvironmentCapabilitySnapshot {
+            if let Some(error) = self.initialization_failure() {
+                let revision = self.state.revision.load(Ordering::SeqCst);
+                return EnvironmentCapabilitySnapshot {
+                    revision,
+                    secure_input: SecureInputCapability::new(
+                        SecureInputState::Error,
+                        Some(error.clone()),
+                    ),
+                    user_session: UserSessionCapability::new(UserSessionState::Error, Some(error)),
+                };
+            }
+            let capability = query_secure_input();
+            self.state.observe_secure_input(capability);
+            let capabilities = self.state.capabilities.read();
+            EnvironmentCapabilitySnapshot {
+                revision: self.state.revision.load(Ordering::SeqCst),
+                secure_input: capabilities.secure_input.clone().unwrap_or_else(|| {
+                    SecureInputCapability::new(
+                        SecureInputState::Unknown,
+                        Some("Secure Input has not been observed".into()),
+                    )
+                }),
+                user_session: capabilities.user_session.clone(),
+            }
+        }
+
+        pub(crate) fn shutdown(&self) -> Result<(), String> {
+            let mut errors = Vec::new();
+            {
+                let mut pending = self.pending_initialization.lock();
+                if let Some(operation) = pending.as_ref() {
+                    let result = operation.wait(STOP_TIMEOUT);
+                    let finished = result.is_ok() || !matches!(operation.try_result(), Ok(None));
+                    if finished {
+                        pending.take();
+                    }
+                    if let Err(error) = result {
+                        errors.push(error);
+                    }
+                }
+            }
+            match unregister_environment_observers(&self.app, self.observers.clone()) {
+                Ok(MainThreadBridgeOutcome::Completed(())) => {}
+                Ok(MainThreadBridgeOutcome::Pending(pending)) => {
+                    if let Err(error) = pending.wait(STOP_TIMEOUT) {
+                        errors.push(error);
+                    }
+                }
+                Err(error) => errors.push(error),
+            }
+            if let Err(error) = self.environment_events.shutdown() {
+                errors.push(error);
+            }
+            if let Err(error) = self.secure_input_monitor.shutdown() {
+                errors.push(error);
+            }
+            if errors.is_empty() {
+                Ok(())
+            } else {
+                Err(errors.join("; "))
+            }
+        }
+
+        fn initialization_failure(&self) -> Option<String> {
+            let pending_error = {
+                let mut pending = self.pending_initialization.lock();
+                match pending.as_ref().map(PendingMainThreadOperation::try_result) {
+                    Some(Ok(Some(()))) => {
+                        pending.take();
+                        None
+                    }
+                    Some(Ok(None)) => {
+                        return Some("macOS lifecycle observation is still initializing".into())
+                    }
+                    Some(Err(error)) => {
+                        pending.take();
+                        Some(error)
+                    }
+                    None => None,
+                }
+            };
+            if let Some(error) = pending_error {
+                self.state.set_initialization_error(format!(
+                    "failed to initialize macOS lifecycle observation: {error}"
+                ));
+            }
+            self.state.initialization_error.read().clone()
+        }
+    }
+
+    fn query_secure_input() -> SecureInputCapability {
+        let _query = SECURE_INPUT_QUERY_GATE.lock();
+        let enabled = unsafe { IsSecureEventInputEnabled() } != 0;
+        if enabled {
+            SecureInputCapability::new(
+                SecureInputState::Active,
+                Some("Secure Event Input is active; protected input must not be observed".into()),
+            )
+        } else {
+            SecureInputCapability::new(SecureInputState::Clear, None)
+        }
+    }
+
+    fn query_user_session() -> UserSessionCapability {
+        let Some(dictionary) = CGSessionCopyCurrentDictionary() else {
+            return UserSessionCapability::new(
+                UserSessionState::Inactive,
+                Some("no active Quartz GUI session is available".into()),
+            );
+        };
+        let dictionary: CFRetained<CFDictionary<CFString, CFType>> =
+            unsafe { CFRetained::cast_unchecked(dictionary) };
+        let on_console = session_boolean(&dictionary, "kCGSSessionOnConsoleKey");
+        let login_done = session_boolean(&dictionary, "kCGSessionLoginDoneKey");
+        classify_session_facts(on_console, login_done)
+    }
+
+    fn session_boolean(
+        dictionary: &CFDictionary<CFString, CFType>,
+        key: &'static str,
+    ) -> Result<Option<bool>, String> {
+        let key = CFString::from_static_str(key);
+        let Some(value) = dictionary.get(&key) else {
+            return Ok(None);
+        };
+        value
+            .downcast_ref::<CFBoolean>()
+            .map(|value| Some(value.value()))
+            .ok_or_else(|| format!("Quartz session field {key:?} is not a Boolean"))
+    }
+
+    fn classify_session_facts(
+        on_console: Result<Option<bool>, String>,
+        login_done: Result<Option<bool>, String>,
+    ) -> UserSessionCapability {
+        let (on_console, login_done) = match (on_console, login_done) {
+            (Ok(on_console), Ok(login_done)) => (on_console, login_done),
+            (Err(error), _) | (_, Err(error)) => {
+                return UserSessionCapability::new(UserSessionState::Error, Some(error))
+            }
+        };
+        match (on_console, login_done) {
+            (Some(true), Some(true)) => UserSessionCapability::new(UserSessionState::Active, None),
+            (Some(false), _) | (_, Some(false)) => UserSessionCapability::new(
+                UserSessionState::Inactive,
+                Some("the Quartz GUI session is not active on the console".into()),
+            ),
+            _ => UserSessionCapability::new(
+                UserSessionState::Unknown,
+                Some("Quartz did not provide complete active-session facts".into()),
+            ),
+        }
+    }
+
+    fn register_environment_observers(
+        app: &AppHandle,
+        state: Arc<EnvironmentState>,
+        event_sender: mpsc::Sender<EnvironmentEventCommand>,
+        observers: Arc<Mutex<Option<MainThreadBound<ObserverRegistration>>>>,
+    ) -> Result<MainThreadBridgeOutcome<()>, String> {
+        if let Some(marker) = MainThreadMarker::new() {
+            install_environment_observers(marker, state, event_sender, observers)?;
+            return Ok(MainThreadBridgeOutcome::Completed(()));
+        }
+        run_on_main_thread_bounded(app, START_TIMEOUT, Arc::new(|| false), move |gate| {
+            gate.commit(|| {
+                let marker = MainThreadMarker::new().ok_or_else(|| {
+                    "workspace observers were not registered on the main thread".to_string()
+                })?;
+                install_environment_observers(marker, state, event_sender, observers)
+            })
+        })
+    }
+
+    fn install_environment_observers(
+        marker: MainThreadMarker,
+        state: Arc<EnvironmentState>,
+        event_sender: mpsc::Sender<EnvironmentEventCommand>,
+        observers: Arc<Mutex<Option<MainThreadBound<ObserverRegistration>>>>,
+    ) -> Result<(), String> {
+        let center = NSWorkspace::sharedWorkspace().notificationCenter();
+        let registrations = [
+            (
+                unsafe { NSWorkspaceSessionDidResignActiveNotification },
+                EnvironmentEvent::SessionResigned,
+            ),
+            (
+                unsafe { NSWorkspaceSessionDidBecomeActiveNotification },
+                EnvironmentEvent::SessionBecameActive,
+            ),
+            (
+                unsafe { NSWorkspaceWillSleepNotification },
+                EnvironmentEvent::WillSleep,
+            ),
+            (
+                unsafe { NSWorkspaceDidWakeNotification },
+                EnvironmentEvent::Woke,
+            ),
+            (
+                unsafe { NSWorkspaceWillPowerOffNotification },
+                EnvironmentEvent::WillPowerOff,
+            ),
+            (
+                unsafe { NSWorkspaceScreensDidSleepNotification },
+                EnvironmentEvent::ScreensSlept,
+            ),
+            (
+                unsafe { NSWorkspaceScreensDidWakeNotification },
+                EnvironmentEvent::ScreensWoke,
+            ),
+        ];
+        let tokens = registrations
+            .into_iter()
+            .map(|(name, event)| {
+                let event_sender = event_sender.clone();
+                let state = state.clone();
+                let block = RcBlock::new(move |_: NonNull<NSNotification>| {
+                    state.signal_event(event);
+                    let _ = event_sender.send(EnvironmentEventCommand::Observe(event));
+                });
+                let token = unsafe {
+                    center.addObserverForName_object_queue_usingBlock(
+                        Some(name),
+                        None,
+                        None,
+                        &block,
+                    )
+                };
+                token.into()
+            })
+            .collect();
+        let mut registered = observers.lock();
+        if registered.is_some() {
+            return Err("macOS lifecycle observation is already registered".into());
+        }
+        *registered = Some(MainThreadBound::new(
+            ObserverRegistration { center, tokens },
+            marker,
+        ));
+        Ok(())
+    }
+
+    fn unregister_environment_observers(
+        app: &AppHandle,
+        observers: Arc<Mutex<Option<MainThreadBound<ObserverRegistration>>>>,
+    ) -> Result<MainThreadBridgeOutcome<()>, String> {
+        if let Some(marker) = MainThreadMarker::new() {
+            remove_environment_observers(marker, observers)?;
+            return Ok(MainThreadBridgeOutcome::Completed(()));
+        }
+        run_on_main_thread_bounded(app, STOP_TIMEOUT, Arc::new(|| false), move |gate| {
+            gate.commit(|| {
+                let marker = MainThreadMarker::new().ok_or_else(|| {
+                    "workspace observers were not removed on the main thread".to_string()
+                })?;
+                remove_environment_observers(marker, observers)
+            })
+        })
+    }
+
+    fn remove_environment_observers(
+        marker: MainThreadMarker,
+        observers: Arc<Mutex<Option<MainThreadBound<ObserverRegistration>>>>,
+    ) -> Result<(), String> {
+        let Some(registration) = observers.lock().take() else {
+            return Ok(());
+        };
+        let registration = registration.into_inner(marker);
+        for token in &registration.tokens {
+            unsafe { registration.center.removeObserver(token) };
+        }
+        Ok(())
+    }
 
     /// Creates the process AppKit singleton only inside Tauri's main-thread
     /// scheduler and behind the shared cancellation/commit gate.
@@ -413,7 +1159,21 @@ mod native_scaffolding {
 
     #[cfg(test)]
     mod tests {
-        use super::NativeRunLoopThread;
+        use std::sync::{
+            atomic::{AtomicBool, AtomicU64, Ordering},
+            Arc,
+        };
+
+        use parking_lot::{Mutex, RwLock};
+
+        use super::{
+            classify_session_facts, query_secure_input, EnvironmentCapabilityState,
+            EnvironmentEvent, EnvironmentEventCommand, EnvironmentEventRuntime, EnvironmentState,
+            NativeRunLoopThread, SecureInputMonitor,
+        };
+        use crate::model::{
+            SecureInputCapability, SecureInputState, UserSessionCapability, UserSessionState,
+        };
 
         #[test]
         fn inert_native_run_loop_has_bounded_startup_and_deterministic_shutdown() {
@@ -426,5 +1186,157 @@ mod native_scaffolding {
             assert!(!run_loop.is_active());
             run_loop.shutdown().unwrap();
         }
+
+        #[test]
+        fn secure_input_monitor_has_single_owner_and_deterministic_shutdown() {
+            let state = Arc::new(EnvironmentState {
+                capabilities: RwLock::new(EnvironmentCapabilityState {
+                    secure_input: Some(query_secure_input()),
+                    user_session: UserSessionCapability::new(UserSessionState::Active, None),
+                }),
+                initialization_error: RwLock::new(None),
+                revision: Arc::new(AtomicU64::new(0)),
+                lifecycle_unsafe: AtomicBool::new(false),
+                unsafe_transition: Arc::new(|_| {}),
+                capability_changed: Arc::new(|| {}),
+            });
+            let monitor = SecureInputMonitor::default();
+
+            monitor.start(state.clone()).unwrap();
+            assert!(monitor.start(state).unwrap_err().contains("already active"));
+            monitor.shutdown().unwrap();
+            monitor.shutdown().unwrap();
+        }
+
+        #[test]
+        fn quartz_session_facts_are_classified_conservatively() {
+            assert_eq!(
+                classify_session_facts(Ok(Some(true)), Ok(Some(true))).state,
+                UserSessionState::Active
+            );
+            assert_eq!(
+                classify_session_facts(Ok(Some(false)), Ok(Some(true))).state,
+                UserSessionState::Inactive
+            );
+            assert_eq!(
+                classify_session_facts(Ok(Some(true)), Ok(None)).state,
+                UserSessionState::Unknown
+            );
+            assert_eq!(
+                classify_session_facts(Err("invalid field".into()), Ok(Some(true))).state,
+                UserSessionState::Error
+            );
+        }
+
+        #[test]
+        fn lifecycle_transitions_dedupe_unsafe_state_and_stop_again_on_return() {
+            let stops = Arc::new(Mutex::new(Vec::new()));
+            let captured = stops.clone();
+            let revision = Arc::new(AtomicU64::new(0));
+            let state = EnvironmentState {
+                capabilities: RwLock::new(EnvironmentCapabilityState {
+                    secure_input: None,
+                    user_session: UserSessionCapability::new(UserSessionState::Active, None),
+                }),
+                initialization_error: RwLock::new(None),
+                revision: revision.clone(),
+                lifecycle_unsafe: AtomicBool::new(false),
+                unsafe_transition: Arc::new(move |reason| captured.lock().push(reason)),
+                capability_changed: Arc::new(|| {}),
+            };
+
+            state.signal_event(EnvironmentEvent::WillSleep);
+            state.handle_event(EnvironmentEvent::WillSleep);
+            state.signal_event(EnvironmentEvent::WillSleep);
+            state.handle_event(EnvironmentEvent::WillSleep);
+            assert_eq!(
+                state.capabilities.read().user_session.state,
+                UserSessionState::Inactive
+            );
+            assert_eq!(stops.lock().len(), 1);
+            assert_eq!(revision.load(Ordering::SeqCst), 1);
+
+            state.signal_event(EnvironmentEvent::Woke);
+            state.handle_event(EnvironmentEvent::Woke);
+            assert_eq!(stops.lock().len(), 2);
+            assert_eq!(revision.load(Ordering::SeqCst), 2);
+        }
+
+        #[test]
+        fn lifecycle_signal_precedes_owned_delivery_and_shutdown() {
+            let stops = Arc::new(Mutex::new(Vec::new()));
+            let captured = stops.clone();
+            let state = Arc::new(EnvironmentState {
+                capabilities: RwLock::new(EnvironmentCapabilityState {
+                    secure_input: None,
+                    user_session: UserSessionCapability::new(UserSessionState::Active, None),
+                }),
+                initialization_error: RwLock::new(None),
+                revision: Arc::new(AtomicU64::new(0)),
+                lifecycle_unsafe: AtomicBool::new(false),
+                unsafe_transition: Arc::new(move |reason| captured.lock().push(reason)),
+                capability_changed: Arc::new(|| {}),
+            });
+            let runtime = EnvironmentEventRuntime::default();
+
+            runtime.start(state.clone()).unwrap();
+            state.signal_event(EnvironmentEvent::WillSleep);
+            assert_eq!(
+                stops.lock().as_slice(),
+                ["the system is preparing to sleep"]
+            );
+            assert_eq!(
+                state.capabilities.read().user_session.state,
+                UserSessionState::Active
+            );
+            runtime
+                .sender()
+                .unwrap()
+                .send(EnvironmentEventCommand::Observe(
+                    EnvironmentEvent::WillSleep,
+                ))
+                .unwrap();
+            runtime.shutdown().unwrap();
+            runtime.shutdown().unwrap();
+
+            assert_eq!(
+                stops.lock().as_slice(),
+                ["the system is preparing to sleep"]
+            );
+        }
+
+        #[test]
+        fn secure_input_transition_requests_a_safety_stop() {
+            let stops = Arc::new(Mutex::new(Vec::new()));
+            let captured = stops.clone();
+            let revision = Arc::new(AtomicU64::new(0));
+            let state = EnvironmentState {
+                capabilities: RwLock::new(EnvironmentCapabilityState {
+                    secure_input: None,
+                    user_session: UserSessionCapability::new(UserSessionState::Active, None),
+                }),
+                initialization_error: RwLock::new(None),
+                revision: revision.clone(),
+                lifecycle_unsafe: AtomicBool::new(false),
+                unsafe_transition: Arc::new(move |reason| captured.lock().push(reason)),
+                capability_changed: Arc::new(|| {}),
+            };
+
+            state.observe_secure_input(SecureInputCapability::new(SecureInputState::Clear, None));
+            state.observe_secure_input(SecureInputCapability::new(
+                SecureInputState::Active,
+                Some("protected input is active".into()),
+            ));
+
+            assert_eq!(stops.lock().as_slice(), ["protected input is active"]);
+            assert_eq!(revision.load(Ordering::SeqCst), 2);
+            assert!(matches!(
+                query_secure_input().state,
+                SecureInputState::Clear | SecureInputState::Active
+            ));
+        }
     }
 }
+
+#[cfg(target_os = "macos")]
+pub(crate) use native_scaffolding::Environment;
