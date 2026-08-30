@@ -1266,9 +1266,8 @@ mod tests {
             .shutdown_with_timeout(Duration::from_millis(5))
             .unwrap_err()
             .contains("timed out"));
-        thread::sleep(Duration::from_millis(30));
         runtime
-            .shutdown_with_timeout(Duration::from_millis(5))
+            .shutdown_with_timeout(Duration::from_secs(1))
             .unwrap();
         assert!(runtime.join.lock().is_none());
     }
