@@ -35,6 +35,7 @@ import {
   invoke,
   listen,
   listInactiveSchemaV2,
+  openPlatformCapabilitySettings,
   requestPlatformCapability,
 } from "./ipc";
 import {
@@ -205,6 +206,7 @@ export default function App() {
     return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
   });
   const [recording, setRecording] = useState(false);
+  const [recordingInterruptedReason, setRecordingInterruptedReason] = useState<string | null>(null);
   const [recordingPending, setRecordingPending] = useState(false);
   const [playbackPending, setPlaybackPending] = useState(false);
   const [recordedPreview, setRecordedPreview] = useState<InputStep[]>([]);
@@ -237,6 +239,7 @@ export default function App() {
   const gamepadRevision = useRef(0);
   const triggerHealthRevision = useRef(0);
   const capabilityRevision = useRef(0);
+  const pendingCapabilityRequests = useRef(new Set<CapabilityRequestKind>());
   const workspaceLoadRevision = useRef(0);
   const emergencyGeneration = useRef(0);
   const emergencyStatusActive = useRef(false);
@@ -370,30 +373,67 @@ export default function App() {
 
   const requestCapability = useCallback(
     async (capability: CapabilityRequestKind) => {
-      const snapshot = await requestPlatformCapability(capability, capabilityRevision.current);
+      pendingCapabilityRequests.current.add(capability);
+      let snapshot: PlatformCapabilitySnapshot;
+      try {
+        snapshot = await requestPlatformCapability(capability, capabilityRevision.current);
+      } catch (error) {
+        pendingCapabilityRequests.current.delete(capability);
+        throw error;
+      }
       applyPlatformCapabilities(snapshot);
       const authoritative = snapshot[capability];
       if (authoritative.state === "available") {
+        pendingCapabilityRequests.current.delete(capability);
         showStatus("Native access is available.");
+      } else if (authoritative.state === "error") {
+        pendingCapabilityRequests.current.delete(capability);
+        showError(authoritative.detail ?? "The native permission request failed.");
       } else {
         showStatus(
           authoritative.detail ??
             "Access was requested. Native work remains disabled until preflight reports available.",
         );
       }
+      return snapshot;
     },
-    [applyPlatformCapabilities, showStatus],
+    [applyPlatformCapabilities, showError, showStatus],
   );
 
   const refreshTargets = useCallback(async () => {
     if (!targetCapability.available) {
+      if (
+        targetCapability.request &&
+        !platformCapabilities.requestAttempts[targetCapability.request]
+      ) {
+        await requestCapability(targetCapability.request);
+        return;
+      }
       showError(targetCapability.reason ?? "Target control is unavailable.");
       return;
     }
     const next = await invoke<TargetWindow[]>("list_targets");
     setTargets(next);
     showStatus("Targets refreshed");
-  }, [showError, showStatus, targetCapability]);
+  }, [
+    platformCapabilities.requestAttempts,
+    requestCapability,
+    showError,
+    showStatus,
+    targetCapability,
+  ]);
+
+  const openCapabilitySettings = useCallback(
+    async (capability: CapabilityRequestKind) => {
+      await openPlatformCapabilitySettings(capability);
+      showStatus(
+        capability === "recording"
+          ? "Opened Input Monitoring settings. Restart Auto Macro Clicker if macOS still reports access unavailable after the change."
+          : "Opened Accessibility settings. Access is rechecked automatically; restart Auto Macro Clicker if macOS still reports it unavailable.",
+      );
+    },
+    [showStatus],
+  );
 
   const load = useCallback(async () => {
     const loadRevision = ++workspaceLoadRevision.current;
@@ -569,6 +609,7 @@ export default function App() {
         recordingMutationVersion.current += 1;
         setPlaybackPending(false);
         setRecording(false);
+        setRecordingInterruptedReason(null);
         setRecordingPending(false);
         recordingMacroRef.current = null;
         recordingSessionRef.current = null;
@@ -598,8 +639,12 @@ export default function App() {
         setPlayback(event.payload.playback);
         setPlaybackPending(false);
         setRecordingPending(false);
-        if (event.payload.recordingStopped) {
+        if (event.payload.recordingDraftRetained) {
+          setRecording(true);
+          setRecordingInterruptedReason(event.payload.reason);
+        } else if (event.payload.recordingStopped) {
           setRecording(false);
+          setRecordingInterruptedReason(null);
           recordingMacroRef.current = null;
           recordingSessionRef.current = null;
           recordingPreviewBuffer.current.clear();
@@ -626,9 +671,28 @@ export default function App() {
           .catch(showError);
       }),
       listen<PlatformCapabilitySnapshot>("platform-capabilities:changed", (event) => {
-        applyPlatformCapabilities(
-          parsePlatformCapabilitySnapshot(event.payload, capabilityRevision.current),
+        const snapshot = parsePlatformCapabilitySnapshot(
+          event.payload,
+          capabilityRevision.current,
         );
+        const granted = [...pendingCapabilityRequests.current].filter(
+          (capability) => snapshot[capability].state === "available",
+        );
+        for (const capability of granted) {
+          pendingCapabilityRequests.current.delete(capability);
+        }
+        applyPlatformCapabilities(snapshot);
+        if (granted.length > 0) {
+          showStatus(
+            `${granted.map((capability) =>
+              capability === "recording"
+                ? "Recording"
+                : capability === "inputPosting"
+                  ? "Input posting"
+                  : "Target control"
+            ).join(" and ")} access is available.`,
+          );
+        }
       }),
       listen<HotkeyRegistrationStatus[]>("trigger:status", (event) => {
         setHotkeyStatuses(event.payload);
@@ -743,6 +807,7 @@ export default function App() {
         setRecordedPreview(mergeRecordingSteps(started.steps ?? [], bufferedPreview));
         setRecordingEdit(started.edit ?? requestedEdit);
         setRecording(true);
+        setRecordingInterruptedReason(null);
         showStatus("Recording");
         return;
       }
@@ -757,6 +822,7 @@ export default function App() {
       setSelectedMacro(saved);
       if (recordingMutationVersion.current !== mutation) return;
       setRecording(false);
+      setRecordingInterruptedReason(null);
       recordingMacroRef.current = null;
       recordingSessionRef.current = null;
       recordingPreviewBuffer.current.clear();
@@ -790,6 +856,7 @@ export default function App() {
       }
       if (recording && isRecordingInactiveError(error)) {
         setRecording(false);
+        setRecordingInterruptedReason(null);
         recordingMacroRef.current = null;
         recordingSessionRef.current = null;
         recordingPreviewBuffer.current.clear();
@@ -805,6 +872,23 @@ export default function App() {
     }
   };
 
+  const recordOrRequestAccess = async (
+    requestedEdit: RecordingEdit = { kind: "replaceAll" },
+  ) => {
+    if (!recording && !recordCapability.available) {
+      if (
+        recordCapability.request &&
+        !platformCapabilities.requestAttempts[recordCapability.request]
+      ) {
+        await requestCapability(recordCapability.request);
+      } else {
+        showError(recordCapability.reason ?? "Recording is unavailable.");
+      }
+      return;
+    }
+    await toggleRecording(requestedEdit);
+  };
+
   const discardRecording = async () => {
     const mutation = ++recordingMutationVersion.current;
     setRecordingPending(true);
@@ -812,6 +896,7 @@ export default function App() {
       await invoke("discard_recording");
       if (recordingMutationVersion.current !== mutation) return;
       setRecording(false);
+      setRecordingInterruptedReason(null);
       recordingMacroRef.current = null;
       recordingSessionRef.current = null;
       recordingPreviewBuffer.current.clear();
@@ -836,6 +921,7 @@ export default function App() {
       }
       if (isRecordingInactiveError(error)) {
         setRecording(false);
+        setRecordingInterruptedReason(null);
         recordingMacroRef.current = null;
         recordingSessionRef.current = null;
         recordingPreviewBuffer.current.clear();
@@ -872,6 +958,27 @@ export default function App() {
         setPlaybackPending(false);
       }
     }
+  };
+
+  const playOrRequestAccess = async () => {
+    if (!runCapability.available) {
+      let snapshot = platformCapabilities;
+      let requested = false;
+      for (const capability of ["inputPosting", "targetControl"] as const) {
+        if (
+          snapshot[capability].state === "notGranted" &&
+          !snapshot.requestAttempts[capability]
+        ) {
+          snapshot = await requestCapability(capability);
+          requested = true;
+        }
+      }
+      if (!requested) {
+        showError(runCapability.reason ?? "Playback is unavailable.");
+      }
+      return;
+    }
+    await playSelected();
   };
 
   const pausePlayback = async () => {
@@ -1043,7 +1150,7 @@ export default function App() {
 
   const startInsertRecording = (index: number) => {
     closeStepEditor();
-    toggleRecording({ kind: "insert", index }).catch(showError);
+    recordOrRequestAccess({ kind: "insert", index }).catch(showError);
   };
 
   const startRerecording = () => {
@@ -1053,7 +1160,7 @@ export default function App() {
       setStepEditorError("Select one contiguous range to re-record.");
       return;
     }
-    toggleRecording({
+    recordOrRequestAccess({
       kind: "replaceRange",
       start: indexes[0],
       end: indexes[indexes.length - 1] + 1,
@@ -1160,14 +1267,41 @@ export default function App() {
     runCapability.reason,
     targetCapability.reason,
   ].filter((reason): reason is string => Boolean(reason)))];
-  const capabilityRequests = [...new Set([
-    recordCapability.request,
-    runCapability.request,
-    targetCapability.request,
-  ].filter((request): request is CapabilityRequestKind =>
-    request !== null && !platformCapabilities.requestAttempts[request]
-  ))];
-  const attemptedCapabilityRequest = Object.values(platformCapabilities.requestAttempts).some(Boolean);
+  const attemptedCapabilityRequest = Object.values(platformCapabilities.requestAttempts).some(
+    Boolean,
+  );
+  const canRequestRecording = recordCapability.request !== null &&
+    !platformCapabilities.requestAttempts[recordCapability.request];
+  const canRequestRun = (["inputPosting", "targetControl"] as const).some(
+    (capability) =>
+      platformCapabilities[capability].state === "notGranted" &&
+      !platformCapabilities.requestAttempts[capability],
+  );
+  const canRequestTarget = targetCapability.request !== null &&
+    !platformCapabilities.requestAttempts[targetCapability.request];
+  const capabilityRemediations: Array<{
+    capability: CapabilityRequestKind;
+    label: string;
+  }> = [];
+  if (
+    platformCapabilities.recording.state === "notGranted" &&
+    platformCapabilities.requestAttempts.recording
+  ) {
+    capabilityRemediations.push({ capability: "recording", label: "Input Monitoring" });
+  }
+  if (
+    (platformCapabilities.inputPosting.state === "notGranted" &&
+      platformCapabilities.requestAttempts.inputPosting) ||
+    (platformCapabilities.targetControl.state === "notGranted" &&
+      platformCapabilities.requestAttempts.targetControl)
+  ) {
+    capabilityRemediations.push({
+      capability: platformCapabilities.requestAttempts.inputPosting
+        ? "inputPosting"
+        : "targetControl",
+      label: "Accessibility",
+    });
+  }
 
   return (
     <div className="app-shell">
@@ -1390,8 +1524,9 @@ export default function App() {
               <button
                 className="icon-button"
                 onClick={refreshTargets}
-                disabled={!targetCapability.available}
+                disabled={!targetCapability.available && !canRequestTarget}
                 title="Refresh targets"
+                aria-label="Refresh targets"
               >
                 <RefreshCw size={16} />
               </button>
@@ -1400,13 +1535,13 @@ export default function App() {
             <div className="transport">
               <button
                 className={`record-button ${recording ? "active" : ""}`}
-                onClick={() => toggleRecording().catch(showError)}
+                onClick={() => recordOrRequestAccess().catch(showError)}
                 disabled={
                   recordingPending ||
                   playbackPending ||
                   playback.state !== "idle" ||
-                  (!recording && !emergencyHotkey.registered) ||
-                  (!recording && !recordCapability.available) ||
+                  (!recording && !emergencyHotkey.registered && !canRequestRecording) ||
+                  (!recording && !recordCapability.available && !canRequestRecording) ||
                   (!selected && recording)
                 }
               >
@@ -1425,7 +1560,7 @@ export default function App() {
               )}
               <button
                 className="primary-button"
-                onClick={() => playSelected().catch(showError)}
+                onClick={() => playOrRequestAccess().catch(showError)}
                 disabled={
                   !selected ||
                   timelineSteps.length === 0 ||
@@ -1433,8 +1568,8 @@ export default function App() {
                   recording ||
                   recordingPending ||
                   playbackPending ||
-                  !emergencyHotkey.registered ||
-                  !runCapability.available
+                  (!emergencyHotkey.registered && !canRequestRun) ||
+                  (!runCapability.available && !canRequestRun)
                 }
               >
                 <Play size={16} />
@@ -1468,19 +1603,21 @@ export default function App() {
                   <span> Access was requested; authoritative preflight still controls availability.</span>
                 )}
               </div>
-              {capabilityRequests.map((capability) => (
+              {capabilityRemediations.map(({ capability, label }) => (
                 <button
-                  key={capability}
+                  key={`settings-${label}`}
                   className="secondary-button"
-                  onClick={() => requestCapability(capability).catch(showError)}
+                  onClick={() => openCapabilitySettings(capability).catch(showError)}
                 >
-                  Request {capability === "recording"
-                    ? "recording"
-                    : capability === "inputPosting"
-                      ? "input posting"
-                      : "target control"} access
+                  Open {label} settings
                 </button>
               ))}
+              {capabilityRemediations.length > 0 && (
+                <span>
+                  Permission changes are rechecked automatically. Restart Auto Macro Clicker if
+                  macOS still reports access unavailable after you change a setting.
+                </span>
+              )}
             </div>
           )}
 
@@ -1521,7 +1658,9 @@ export default function App() {
           {recording && (
             <div className="recording-context" role="status">
               <Circle size={14} fill="currentColor" />
-              Capturing input · {recordingEditLabel(recordingEdit)}. Stop to apply or discard to keep the original timeline.
+              {recordingInterruptedReason
+                ? `Capture stopped: ${recordingInterruptedReason}. Finish to keep the captured draft or discard it.`
+                : `Capturing input · ${recordingEditLabel(recordingEdit)}. Stop to apply or discard to keep the original timeline.`}
             </div>
           )}
 
@@ -1567,7 +1706,16 @@ export default function App() {
               <button className="icon-button" onClick={() => moveSelection("down")} disabled={!canMoveDown || stepSavePending} title="Move selection down" aria-label="Move selection down">
                 <ChevronDown size={17} />
               </button>
-              <button className="secondary-button" aria-label="Replace selected input" onClick={startRerecording} disabled={!selectionIsContiguous || stepSavePending || !recordCapability.available}>
+              <button
+                className="secondary-button"
+                aria-label="Replace selected input"
+                onClick={startRerecording}
+                disabled={
+                  !selectionIsContiguous ||
+                  stepSavePending ||
+                  (!recordCapability.available && !canRequestRecording)
+                }
+              >
                 <ListRestart size={15} /> Re-record
               </button>
               <button className="secondary-button danger-text" onClick={() => deleteSteps(selectedStepIds)} disabled={selectedStepIds.size === 0 || stepSavePending}>
@@ -1589,7 +1737,7 @@ export default function App() {
               onRecord={stepEditor.mode === "insert"
                 ? () => startInsertRecording(stepEditor.index)
                 : undefined}
-              recordingAvailable={recordCapability.available}
+              recordingAvailable={recordCapability.available || canRequestRecording}
               totalSteps={selected?.steps.length ?? 0}
             />
           )}

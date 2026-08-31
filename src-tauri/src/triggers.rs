@@ -722,6 +722,7 @@ pub(crate) enum SafetyStopCause {
     #[cfg_attr(not(windows), allow(dead_code))]
     EmergencyHotkey,
     PlatformTransition(String),
+    PermissionLoss(String),
 }
 
 pub(crate) struct SafetyStopRequest {
@@ -751,6 +752,10 @@ impl SafetyStopSignal {
 
     pub(crate) fn signal_platform_transition(&self, reason: String) -> Result<(), String> {
         self.signal(SafetyStopCause::PlatformTransition(reason))
+    }
+
+    pub(crate) fn signal_permission_loss(&self, reason: String) -> Result<(), String> {
+        self.signal(SafetyStopCause::PermissionLoss(reason))
     }
 
     #[cfg(windows)]
@@ -1397,6 +1402,30 @@ mod safety_stop_tests {
             queued.cause,
             SafetyStopCause::PlatformTransition(reason)
                 if reason == "the active GUI session resigned"
+        ));
+    }
+
+    #[test]
+    fn permission_loss_is_distinct_from_a_lifecycle_transition() {
+        let (tx, rx) = mpsc::channel();
+        let safety_stop = SafetyStopSignal {
+            tx,
+            signal_epoch: Arc::new(AtomicU64::new(2)),
+            pending: Arc::new(AtomicBool::new(false)),
+        };
+
+        safety_stop
+            .signal_permission_loss("Input Monitoring permission was revoked".into())
+            .unwrap();
+
+        let queued = rx
+            .try_recv()
+            .expect("permission-loss stop should be queued");
+        assert_eq!(queued.generation, 3);
+        assert!(matches!(
+            queued.cause,
+            SafetyStopCause::PermissionLoss(reason)
+                if reason == "Input Monitoring permission was revoked"
         ));
     }
 

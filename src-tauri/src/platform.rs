@@ -9,17 +9,20 @@ use crate::model::{
     SecureInputCapability, TargetSpec, TargetWindow, UserSessionCapability,
 };
 use crate::schema_v2::SchemaV2PlatformPayload;
-#[cfg(not(target_os = "macos"))]
 use tauri::AppHandle;
 
 #[cfg(not(target_os = "macos"))]
 use crate::model::{SecureInputState, UserSessionState};
 
 pub(crate) type UnsafeTransitionHandler = Arc<dyn Fn(String) + Send + Sync>;
+pub(crate) type PermissionLossHandler = Arc<dyn Fn(String) + Send + Sync>;
 pub(crate) type CapabilityChangedHandler = Arc<dyn Fn() + Send + Sync>;
 
 pub(crate) struct EnvironmentCapabilitySnapshot {
     pub(crate) revision: u64,
+    pub(crate) recording: PermissionCapability,
+    pub(crate) input_posting: PermissionCapability,
+    pub(crate) target_control: PermissionCapability,
     pub(crate) secure_input: SecureInputCapability,
     pub(crate) user_session: UserSessionCapability,
 }
@@ -47,6 +50,8 @@ pub(crate) trait RecorderBackend {
         macro_id: String,
         preview: CallbackIngress<Self::Step>,
     ) -> Result<String, String>;
+    /// Stops native capture and retains the captured draft until shared policy
+    /// explicitly completes finalization or discards it.
     fn capture_for_finalization(&self, expected_macro_id: &str) -> Result<Vec<Self::Step>, String>;
     fn complete_finalization(&self);
     fn discard_active(&self) -> Result<bool, String>;
@@ -174,6 +179,7 @@ impl Environment {
         _app: AppHandle,
         _revision: Arc<AtomicU64>,
         _unsafe_transition: UnsafeTransitionHandler,
+        _permission_loss: PermissionLossHandler,
         _capability_changed: CapabilityChangedHandler,
     ) -> Self {
         Self
@@ -348,8 +354,11 @@ fn map_native_permission_status(_status: NativePermissionStatus) -> PermissionCa
 #[cfg(target_os = "macos")]
 fn map_native_permission_status(status: NativePermissionStatus) -> PermissionCapability {
     match status {
-        NativePermissionStatus::Unavailable { reason } => {
-            PermissionCapability::new(PermissionCapabilityState::Error, Some(reason))
+        NativePermissionStatus::Available => {
+            PermissionCapability::new(PermissionCapabilityState::Available, None)
+        }
+        NativePermissionStatus::NotGranted { reason } => {
+            PermissionCapability::new(PermissionCapabilityState::NotGranted, Some(reason))
         }
     }
 }
@@ -380,12 +389,36 @@ pub(crate) fn request_capability(capability: CapabilityRequestKind) -> Permissio
 }
 
 #[cfg(target_os = "macos")]
+pub(crate) fn open_capability_settings(
+    app: &AppHandle,
+    capability: CapabilityRequestKind,
+) -> Result<(), String> {
+    selected::open_permission_settings(app, native_permission(capability))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn open_capability_settings(
+    _app: &AppHandle,
+    _capability: CapabilityRequestKind,
+) -> Result<(), String> {
+    Err("native permission settings are only available on macOS".into())
+}
+
+#[cfg(target_os = "macos")]
 pub(crate) fn environment_capabilities(
     environment: &Environment,
     _fallback_revision: u64,
 ) -> EnvironmentCapabilitySnapshot {
     environment.capability_snapshot()
 }
+
+#[cfg(target_os = "macos")]
+pub(crate) fn refresh_environment_permissions(environment: &Environment) {
+    environment.refresh_permissions();
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn refresh_environment_permissions(_environment: &Environment) {}
 
 #[cfg(windows)]
 pub(crate) fn environment_capabilities(
@@ -394,6 +427,9 @@ pub(crate) fn environment_capabilities(
 ) -> EnvironmentCapabilitySnapshot {
     EnvironmentCapabilitySnapshot {
         revision: fallback_revision,
+        recording: capability_status(CapabilityRequestKind::Recording),
+        input_posting: capability_status(CapabilityRequestKind::InputPosting),
+        target_control: capability_status(CapabilityRequestKind::TargetControl),
         secure_input: SecureInputCapability::new(SecureInputState::Clear, None),
         user_session: UserSessionCapability::new(UserSessionState::Active, None),
     }
@@ -406,6 +442,9 @@ pub(crate) fn environment_capabilities(
 ) -> EnvironmentCapabilitySnapshot {
     EnvironmentCapabilitySnapshot {
         revision: fallback_revision,
+        recording: capability_status(CapabilityRequestKind::Recording),
+        input_posting: capability_status(CapabilityRequestKind::InputPosting),
+        target_control: capability_status(CapabilityRequestKind::TargetControl),
         secure_input: SecureInputCapability::new(
             SecureInputState::Error,
             Some("Secure Input state is unsupported on this operating system".into()),
@@ -486,8 +525,9 @@ mod tests {
             self.permission_error.clone().map_or(Ok(()), Err)
         }
 
-        fn request_permission(&self, permission: &()) -> Result<(), String> {
-            self.permission_status(permission)
+        fn request_permission(&self, _permission: &()) -> Result<(), String> {
+            self.calls.lock().unwrap().push("request");
+            self.permission_error.clone().map_or(Ok(()), Err)
         }
     }
 
@@ -631,6 +671,10 @@ mod tests {
             Err("permission revoked".into())
         );
         assert_eq!(
+            request_permission_with(&backend, &()),
+            Err("permission revoked".into())
+        );
+        assert_eq!(
             focus_target_with(&backend, &()),
             Err("target identity changed".into())
         );
@@ -641,6 +685,10 @@ mod tests {
         assert_eq!(
             release_step_with(&backend, &step),
             Err("release failed".into())
+        );
+        assert_eq!(
+            *backend.calls.lock().unwrap(),
+            vec!["permission", "request", "identity", "dispatch", "cleanup"],
         );
     }
 
@@ -757,11 +805,19 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn macos_native_permissions_remain_explicit_and_fail_closed() {
-        assert_eq!(
+    fn macos_native_permission_preflight_is_authoritative_and_nonprompting() {
+        assert!(matches!(
             capability_status(CapabilityRequestKind::Recording).state,
-            PermissionCapabilityState::Error
-        );
+            PermissionCapabilityState::Available | PermissionCapabilityState::NotGranted
+        ));
+        assert!(matches!(
+            capability_status(CapabilityRequestKind::InputPosting).state,
+            PermissionCapabilityState::Available | PermissionCapabilityState::NotGranted
+        ));
+        assert!(matches!(
+            capability_status(CapabilityRequestKind::TargetControl).state,
+            PermissionCapabilityState::Available | PermissionCapabilityState::NotGranted
+        ));
     }
 
     #[cfg(not(any(windows, target_os = "macos")))]

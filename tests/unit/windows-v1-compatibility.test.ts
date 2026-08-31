@@ -212,6 +212,7 @@ const typedStatusContract = {
     reason: "the active GUI session resigned",
     generation: 9,
     recordingStopped: true,
+    recordingDraftRetained: false,
     triggerRestorationError: null,
     playback: { state: "stopping", macroId: "macro-1" },
   },

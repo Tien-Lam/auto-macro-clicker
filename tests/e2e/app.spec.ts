@@ -42,17 +42,80 @@ test("keeps safe editing available when target discovery fails", async ({ page }
   await expect(page.getByRole("button", { name: "Run" })).toBeEnabled();
 });
 
-test("keeps request history separate from authoritative recording access", async ({ page }) => {
+test("requests recording access only from an explicit action and offers remediation", async ({
+  page,
+}) => {
   await page.goto("/?mockRecordingNotGranted=1");
 
   const record = page.getByRole("button", { name: "Record", exact: true });
-  await expect(record).toBeDisabled();
+  await expect(record).toBeEnabled();
   await expect(page.getByRole("button", { name: "Run" })).toBeEnabled();
-  await page.getByRole("button", { name: "Request recording access" }).click();
+  await expect(page.getByText(/Access was requested; authoritative preflight/)).toHaveCount(0);
+  await record.click();
 
   await expect(record).toBeDisabled();
   await expect(page.getByText(/Access was requested; authoritative preflight/)).toBeVisible();
-  await expect(page.getByRole("button", { name: "Request recording access" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Open Input Monitoring settings" }).click();
+  await expect(page.getByText(/Opened Input Monitoring settings/)).toBeVisible();
+});
+
+test("keeps permission request actions reachable when native emergency hotkeys are unavailable", async ({
+  page,
+}) => {
+  await page.goto(
+    "/?mockEmergencyStopUnavailable=1&mockRecordingNotGranted=1&mockInputPostingNotGranted=1&mockTargetControlNotGranted=1",
+  );
+
+  const record = page.getByRole("button", { name: "Record", exact: true });
+  const run = page.getByRole("button", { name: "Run", exact: true });
+  await expect(record).toBeEnabled();
+  await expect(run).toBeEnabled();
+
+  await record.click();
+  await expect(record).toBeDisabled();
+  await run.click();
+  await expect(run).toBeDisabled();
+  await expect(page.getByText(/Running Demo text click/)).toHaveCount(0);
+});
+
+test("does not treat a prompt request as grant and accepts a later async preflight", async ({
+  page,
+}) => {
+  await page.goto("/?mockRecordingNotGranted=1&mockGrantRecordingAfterRequest=1");
+
+  const record = page.getByRole("button", { name: "Record", exact: true });
+  await record.click();
+  await expect(page.getByText("Recording", { exact: true })).toHaveCount(0);
+  await expect(record).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Open Input Monitoring settings" })).toHaveCount(0);
+});
+
+test("Run requests posting and target-control access once without starting playback", async ({
+  page,
+}) => {
+  await page.goto("/?mockInputPostingNotGranted=1&mockTargetControlNotGranted=1");
+
+  const run = page.getByRole("button", { name: "Run", exact: true });
+  await expect(run).toBeEnabled();
+  await run.click();
+
+  await expect(run).toBeDisabled();
+  await expect(page.getByText(/Running Demo text click/)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Open Accessibility settings" })).toBeVisible();
+});
+
+test("Run rechecks shared authorization before a second prompt-capable request", async ({
+  page,
+}) => {
+  await page.goto(
+    "/?mockInputPostingNotGranted=1&mockTargetControlNotGranted=1&mockPostingGrantAlsoTargetControl=1&mockRejectUnexpectedTargetRequest=1",
+  );
+
+  const run = page.getByRole("button", { name: "Run", exact: true });
+  await run.click();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(run).toBeEnabled();
+  await expect(page.getByText(/Running Demo text click/)).toHaveCount(0);
 });
 
 test("fails closed when the native capability response contains an unknown state", async ({
@@ -71,9 +134,11 @@ test("keeps editing usable while target control is not granted", async ({ page }
 
   await expect(page.getByRole("heading", { name: "Demo text click" })).toBeVisible();
   await expect(page.getByRole("combobox", { name: "Target window" })).toBeDisabled();
-  await expect(page.getByRole("button", { name: "Run" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Run" })).toBeEnabled();
   await expect(page.getByRole("button", { name: "Save" })).toBeEnabled();
-  await expect(page.getByRole("button", { name: "Request target control access" })).toBeVisible();
+  await page.getByRole("button", { name: "Refresh targets" }).click();
+  await expect(page.getByRole("button", { name: "Refresh targets" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Open Accessibility settings" })).toBeVisible();
 });
 
 test("keeps compact desktop controls inside their panels", async ({ page }) => {
@@ -873,6 +938,20 @@ test("recovers manual control after a platform safety stop without auto-resuming
   await expect(record).toBeEnabled();
   await record.click();
   await expect(page.locator(".status-bar")).toContainText("Recording: active");
+});
+
+test("retains an interrupted recording draft for Finish or Discard", async ({ page }) => {
+  await page.goto("/?mockPermissionLossDuringRecording=1");
+
+  await page.getByRole("button", { name: "Record", exact: true }).click();
+  await expect(page.getByText(/Capture stopped: macOS permission became unavailable/)).toBeVisible();
+  await expect(page.locator(".status-bar")).toContainText("Recording: active");
+  await expect(page.getByRole("button", { name: "Stop Rec" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Discard" })).toBeEnabled();
+
+  await page.getByRole("button", { name: "Stop Rec" }).click();
+  await expect(page.locator(".status-bar")).toContainText("Recording: idle");
+  await expect(page.getByText(/Capture stopped: macOS permission became unavailable/)).toHaveCount(0);
 });
 
 test("stops playback on a platform transition and requires a fresh manual run", async ({

@@ -53,6 +53,11 @@ objc2-app-kit = { version = "=0.3.2", default-features = false, features = [
   "NSApplication",
   "NSWorkspace"
 ] }
+objc2-application-services = { version = "=0.3.2", default-features = false, features = [
+  "std",
+  "AXUIElement",
+  "HIServices"
+] }
 objc2-core-foundation = { version = "=0.3.2", default-features = false, features = [
   "std",
   "CFDate",
@@ -62,6 +67,7 @@ objc2-core-foundation = { version = "=0.3.2", default-features = false, features
 ] }
 objc2-core-graphics = { version = "=0.3.2", default-features = false, features = [
   "std",
+  "CGEvent",
   "CGSession"
 ] }
 objc2-foundation = { version = "=0.3.2", default-features = false, features = [

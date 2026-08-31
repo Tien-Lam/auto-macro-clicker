@@ -538,6 +538,7 @@ fn windows_v1_ipc_status_and_event_shapes_match_the_shared_exact_fixture() {
         reason: "the active GUI session resigned".into(),
         generation: 9,
         recording_stopped: true,
+        recording_draft_retained: false,
         trigger_restoration_error: None,
         playback: PlaybackStatus {
             state: PlaybackState::Stopping,

@@ -2,6 +2,16 @@ use std::{marker::PhantomData, sync::Arc};
 
 use parking_lot::Mutex;
 
+#[cfg(target_os = "macos")]
+use objc2_application_services::{kAXTrustedCheckOptionPrompt, AXIsProcessTrustedWithOptions};
+#[cfg(target_os = "macos")]
+use objc2_core_foundation::{CFBoolean, CFDictionary};
+#[cfg(target_os = "macos")]
+use objc2_core_graphics::{
+    CGPreflightListenEventAccess, CGPreflightPostEventAccess, CGRequestListenEventAccess,
+    CGRequestPostEventAccess,
+};
+
 use crate::{
     lifecycle::CallbackIngress,
     model::{InputStep, TargetSpec, TargetWindow},
@@ -35,23 +45,82 @@ pub enum NativePermission {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NativePermissionStatus {
-    Unavailable { reason: String },
+    Available,
+    NotGranted { reason: String },
 }
 
 impl PermissionBackend for Backend {
     type Permission = NativePermission;
     type Status = NativePermissionStatus;
 
-    fn permission_status(&self, _permission: &NativePermission) -> Result<Self::Status, String> {
-        Ok(NativePermissionStatus::Unavailable {
-            reason: UNAVAILABLE.into(),
-        })
+    fn permission_status(&self, permission: &NativePermission) -> Result<Self::Status, String> {
+        query_native_permission(permission)
     }
 
-    fn request_permission(&self, _permission: &NativePermission) -> Result<Self::Status, String> {
-        Err(format!(
-            "{UNAVAILABLE}; permission requests are not enabled"
-        ))
+    fn request_permission(&self, permission: &NativePermission) -> Result<Self::Status, String> {
+        request_native_permission(permission)?;
+        query_native_permission(permission)
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn query_native_permission(
+    permission: &NativePermission,
+) -> Result<NativePermissionStatus, String> {
+    let (available, label) = match permission {
+        NativePermission::InputMonitoring => (CGPreflightListenEventAccess(), "Input Monitoring"),
+        NativePermission::EventPosting => (CGPreflightPostEventAccess(), "event posting"),
+        NativePermission::Accessibility => (
+            unsafe { AXIsProcessTrustedWithOptions(None) },
+            "Accessibility",
+        ),
+    };
+    if available {
+        Ok(NativePermissionStatus::Available)
+    } else {
+        Ok(NativePermissionStatus::NotGranted {
+            reason: format!("{label} permission is not granted"),
+        })
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn query_native_permission(
+    _permission: &NativePermission,
+) -> Result<NativePermissionStatus, String> {
+    Err(UNAVAILABLE.into())
+}
+
+#[cfg(target_os = "macos")]
+fn request_native_permission(permission: &NativePermission) -> Result<(), String> {
+    match permission {
+        NativePermission::InputMonitoring => {
+            let _ = CGRequestListenEventAccess();
+        }
+        NativePermission::EventPosting => {
+            let _ = CGRequestPostEventAccess();
+        }
+        NativePermission::Accessibility => {
+            let key = unsafe { kAXTrustedCheckOptionPrompt };
+            let prompt = CFBoolean::new(true);
+            let options = CFDictionary::from_slices(&[key], &[prompt]);
+            let _ = unsafe { AXIsProcessTrustedWithOptions(Some(options.as_opaque())) };
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn request_native_permission(_permission: &NativePermission) -> Result<(), String> {
+    Err(format!(
+        "{UNAVAILABLE}; permission requests are unavailable on this host"
+    ))
+}
+
+fn require_native_permission(permission: NativePermission) -> Result<(), String> {
+    match query_native_permission(&permission)? {
+        NativePermissionStatus::Available => Ok(()),
+        NativePermissionStatus::NotGranted { reason } => Err(reason),
     }
 }
 
@@ -65,10 +134,13 @@ impl TargetBackend for Backend {
     }
 
     fn focus_and_verify(&self, _target: &Self::Target) -> Result<(), String> {
+        require_native_permission(NativePermission::Accessibility)?;
         Err(format!("{UNAVAILABLE}; target focus is disabled"))
     }
 
     fn verify_before_step(&self, _target: &Self::Target, _step: &Self::Step) -> Result<(), String> {
+        require_native_permission(NativePermission::EventPosting)?;
+        require_native_permission(NativePermission::Accessibility)?;
         Err(format!("{UNAVAILABLE}; target verification is disabled"))
     }
 }
@@ -83,6 +155,9 @@ impl InputBackend for Backend {
         _step: &Self::Step,
         _is_cancelled: &dyn Fn() -> bool,
     ) -> Result<bool, DispatchError> {
+        require_native_permission(NativePermission::EventPosting)
+            .and_then(|()| require_native_permission(NativePermission::Accessibility))
+            .map_err(DispatchError::definitely_not_dispatched)?;
         Err(DispatchError::definitely_not_dispatched(format!(
             "{UNAVAILABLE}; dispatch is disabled"
         )))
@@ -110,10 +185,13 @@ impl TargetBackend for LegacyBackend {
     }
 
     fn focus_and_verify(&self, _target: &Self::Target) -> Result<(), String> {
+        require_native_permission(NativePermission::Accessibility)?;
         Err(format!("{UNAVAILABLE}; target focus is disabled"))
     }
 
     fn verify_before_step(&self, _target: &Self::Target, _step: &Self::Step) -> Result<(), String> {
+        require_native_permission(NativePermission::EventPosting)?;
+        require_native_permission(NativePermission::Accessibility)?;
         Err(format!("{UNAVAILABLE}; target verification is disabled"))
     }
 }
@@ -128,6 +206,9 @@ impl InputBackend for LegacyBackend {
         _step: &Self::Step,
         _is_cancelled: &dyn Fn() -> bool,
     ) -> Result<bool, DispatchError> {
+        require_native_permission(NativePermission::EventPosting)
+            .and_then(|()| require_native_permission(NativePermission::Accessibility))
+            .map_err(DispatchError::definitely_not_dispatched)?;
         Err(DispatchError::definitely_not_dispatched(format!(
             "{UNAVAILABLE}; dispatch is disabled"
         )))
@@ -210,7 +291,7 @@ mod native_scaffolding {
             mpsc, Arc,
         },
         thread::{self, JoinHandle},
-        time::Duration,
+        time::{Duration, Instant},
     };
 
     use block2::RcBlock;
@@ -227,7 +308,7 @@ mod native_scaffolding {
         kCFRunLoopDefaultMode, CFBoolean, CFDictionary, CFRetained, CFRunLoop, CFString, CFType,
     };
     use objc2_core_graphics::CGSessionCopyCurrentDictionary;
-    use objc2_foundation::{NSNotification, NSNotificationCenter};
+    use objc2_foundation::{NSNotification, NSNotificationCenter, NSString, NSURL};
     use parking_lot::{Mutex, RwLock};
     use tauri::AppHandle;
 
@@ -236,17 +317,61 @@ mod native_scaffolding {
         PendingMainThreadOperation,
     };
     use crate::model::{
-        SecureInputCapability, SecureInputState, UserSessionCapability, UserSessionState,
+        PermissionCapability, PermissionCapabilityState, SecureInputCapability, SecureInputState,
+        UserSessionCapability, UserSessionState,
     };
     use crate::platform::{
-        CapabilityChangedHandler, EnvironmentCapabilitySnapshot, UnsafeTransitionHandler,
+        CapabilityChangedHandler, EnvironmentCapabilitySnapshot, PermissionLossHandler,
+        UnsafeTransitionHandler,
     };
+
+    use super::{query_native_permission, NativePermission, NativePermissionStatus};
 
     const START_TIMEOUT: Duration = Duration::from_secs(2);
     const STOP_TIMEOUT: Duration = Duration::from_secs(2);
     const SECURE_INPUT_POLL_INTERVAL: Duration = Duration::from_millis(100);
+    const PERMISSION_POLL_INTERVAL: Duration = Duration::from_millis(500);
     const CONTROL_POLL_INTERVAL: Duration = Duration::from_millis(10);
     const RUN_LOOP_SLICE_SECONDS: f64 = 0.01;
+
+    pub(crate) fn open_permission_settings(
+        app: &AppHandle,
+        permission: NativePermission,
+    ) -> Result<(), String> {
+        let url = permission_settings_url(permission);
+        let open = move || open_permission_settings_now(url);
+        if MainThreadMarker::new().is_some() {
+            return open();
+        }
+        match run_on_main_thread_bounded(app, START_TIMEOUT, Arc::new(|| false), move |gate| {
+            gate.commit(open)
+        })? {
+            MainThreadBridgeOutcome::Completed(()) => Ok(()),
+            MainThreadBridgeOutcome::Pending(pending) => pending.wait(START_TIMEOUT),
+        }
+    }
+
+    fn permission_settings_url(permission: NativePermission) -> &'static str {
+        match permission {
+            NativePermission::InputMonitoring => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"
+            }
+            NativePermission::EventPosting | NativePermission::Accessibility => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+            }
+        }
+    }
+
+    fn open_permission_settings_now(url: &'static str) -> Result<(), String> {
+        let url_string = NSString::from_str(url);
+        let url = NSURL::URLWithString(&url_string)
+            .ok_or_else(|| "the macOS Privacy & Security settings URL was invalid".to_string())?;
+        if NSWorkspace::sharedWorkspace().openURL(&url) {
+            Ok(())
+        } else {
+            Err("macOS refused to open Privacy & Security settings".into())
+        }
+    }
 
     #[link(name = "Carbon", kind = "framework")]
     extern "C" {
@@ -270,12 +395,21 @@ mod native_scaffolding {
         lifecycle_observation_epoch: AtomicU64,
         lifecycle_classified_epoch: AtomicU64,
         unsafe_transition: UnsafeTransitionHandler,
+        permission_loss: PermissionLossHandler,
         capability_changed: CapabilityChangedHandler,
     }
 
     struct EnvironmentCapabilityState {
+        permissions: PermissionCapabilitySet,
         secure_input: Option<SecureInputCapability>,
         user_session: UserSessionCapability,
+    }
+
+    #[derive(Clone, PartialEq, Eq)]
+    struct PermissionCapabilitySet {
+        recording: PermissionCapability,
+        input_posting: PermissionCapability,
+        target_control: PermissionCapability,
     }
 
     impl EnvironmentState {
@@ -323,6 +457,27 @@ mod native_scaffolding {
                     .clone()
                     .unwrap_or_else(|| "Secure Event Input state is not clear".into());
                 (self.unsafe_transition)(reason);
+            }
+            (self.capability_changed)();
+        }
+
+        fn observe_permissions(&self, next: PermissionCapabilitySet) {
+            let losses = {
+                let mut capabilities = self.capabilities.write();
+                if capabilities.permissions == next {
+                    return;
+                }
+                let previous = capabilities.permissions.clone();
+                let losses = permission_losses(&previous, &next);
+                capabilities.permissions = next;
+                self.revision.fetch_add(1, Ordering::SeqCst);
+                losses
+            };
+            if !losses.is_empty() {
+                (self.permission_loss)(format!(
+                    "macOS permission became unavailable: {}",
+                    losses.join("; ")
+                ));
             }
             (self.capability_changed)();
         }
@@ -622,6 +777,7 @@ mod native_scaffolding {
         state: Arc<EnvironmentState>,
         commands: mpsc::Receiver<SecureInputMonitorCommand>,
     ) -> Result<(), String> {
+        let mut last_permission_check = Instant::now();
         loop {
             match commands.recv_timeout(SECURE_INPUT_POLL_INTERVAL) {
                 Ok(SecureInputMonitorCommand::Stop(stopped)) => {
@@ -630,6 +786,10 @@ mod native_scaffolding {
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     state.observe_secure_input(query_secure_input());
+                    if last_permission_check.elapsed() >= PERMISSION_POLL_INTERVAL {
+                        state.observe_permissions(query_permissions());
+                        last_permission_check = Instant::now();
+                    }
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     return Err(
@@ -680,11 +840,14 @@ mod native_scaffolding {
             app: AppHandle,
             revision: Arc<AtomicU64>,
             unsafe_transition: UnsafeTransitionHandler,
+            permission_loss: PermissionLossHandler,
             capability_changed: CapabilityChangedHandler,
         ) -> Self {
             let initial_secure_input = query_secure_input();
+            let initial_permissions = query_permissions();
             let state = Arc::new(EnvironmentState {
                 capabilities: RwLock::new(EnvironmentCapabilityState {
+                    permissions: initial_permissions,
                     secure_input: Some(initial_secure_input),
                     user_session: query_user_session(),
                 }),
@@ -694,6 +857,7 @@ mod native_scaffolding {
                 lifecycle_observation_epoch: AtomicU64::new(0),
                 lifecycle_classified_epoch: AtomicU64::new(0),
                 unsafe_transition,
+                permission_loss,
                 capability_changed,
             });
             let observers = Arc::new(Mutex::new(None));
@@ -733,6 +897,18 @@ mod native_scaffolding {
                 let revision = self.state.revision.load(Ordering::SeqCst);
                 return EnvironmentCapabilitySnapshot {
                     revision,
+                    recording: PermissionCapability::new(
+                        PermissionCapabilityState::Error,
+                        Some(error.clone()),
+                    ),
+                    input_posting: PermissionCapability::new(
+                        PermissionCapabilityState::Error,
+                        Some(error.clone()),
+                    ),
+                    target_control: PermissionCapability::new(
+                        PermissionCapabilityState::Error,
+                        Some(error.clone()),
+                    ),
                     secure_input: SecureInputCapability::new(
                         SecureInputState::Error,
                         Some(error.clone()),
@@ -742,23 +918,37 @@ mod native_scaffolding {
             }
             let capability = query_secure_input();
             self.state.observe_secure_input(capability);
-            let secure_input = self
-                .state
-                .capabilities
-                .read()
-                .secure_input
-                .clone()
-                .unwrap_or_else(|| {
-                    SecureInputCapability::new(
-                        SecureInputState::Unknown,
-                        Some("Secure Input has not been observed".into()),
+            self.state.observe_permissions(query_permissions());
+            loop {
+                let revision = self.state.revision.load(Ordering::SeqCst);
+                let user_session = self.state.user_session_snapshot();
+                let (permissions, secure_input) = {
+                    let capabilities = self.state.capabilities.read();
+                    (
+                        capabilities.permissions.clone(),
+                        capabilities.secure_input.clone().unwrap_or_else(|| {
+                            SecureInputCapability::new(
+                                SecureInputState::Unknown,
+                                Some("Secure Input has not been observed".into()),
+                            )
+                        }),
                     )
-                });
-            EnvironmentCapabilitySnapshot {
-                revision: self.state.revision.load(Ordering::SeqCst),
-                secure_input,
-                user_session: self.state.user_session_snapshot(),
+                };
+                if revision == self.state.revision.load(Ordering::SeqCst) {
+                    return EnvironmentCapabilitySnapshot {
+                        revision,
+                        recording: permissions.recording,
+                        input_posting: permissions.input_posting,
+                        target_control: permissions.target_control,
+                        secure_input,
+                        user_session,
+                    };
+                }
             }
+        }
+
+        pub(crate) fn refresh_permissions(&self) {
+            self.state.observe_permissions(query_permissions());
         }
 
         pub(crate) fn shutdown(&self) -> Result<(), String> {
@@ -836,6 +1026,58 @@ mod native_scaffolding {
         } else {
             SecureInputCapability::new(SecureInputState::Clear, None)
         }
+    }
+
+    fn query_permissions() -> PermissionCapabilitySet {
+        PermissionCapabilitySet {
+            recording: query_permission(NativePermission::InputMonitoring),
+            input_posting: query_permission(NativePermission::EventPosting),
+            target_control: query_permission(NativePermission::Accessibility),
+        }
+    }
+
+    fn query_permission(permission: NativePermission) -> PermissionCapability {
+        match query_native_permission(&permission) {
+            Ok(NativePermissionStatus::Available) => {
+                PermissionCapability::new(PermissionCapabilityState::Available, None)
+            }
+            Ok(NativePermissionStatus::NotGranted { reason }) => {
+                PermissionCapability::new(PermissionCapabilityState::NotGranted, Some(reason))
+            }
+            Err(reason) => {
+                PermissionCapability::new(PermissionCapabilityState::Error, Some(reason))
+            }
+        }
+    }
+
+    fn permission_losses(
+        previous: &PermissionCapabilitySet,
+        next: &PermissionCapabilitySet,
+    ) -> Vec<String> {
+        [
+            ("Input Monitoring", &previous.recording, &next.recording),
+            (
+                "event posting",
+                &previous.input_posting,
+                &next.input_posting,
+            ),
+            (
+                "Accessibility",
+                &previous.target_control,
+                &next.target_control,
+            ),
+        ]
+        .into_iter()
+        .filter(|(_, previous, next)| {
+            previous.state == PermissionCapabilityState::Available
+                && next.state != PermissionCapabilityState::Available
+        })
+        .map(|(label, _, next)| {
+            next.detail
+                .clone()
+                .unwrap_or_else(|| format!("{label} is unavailable"))
+        })
+        .collect()
     }
 
     fn query_user_session() -> UserSessionCapability {
@@ -1209,14 +1451,36 @@ mod native_scaffolding {
 
         use parking_lot::{Mutex, RwLock};
 
+        use super::super::NativePermission;
         use super::{
-            classify_session_facts, query_secure_input, EnvironmentCapabilityState,
-            EnvironmentEvent, EnvironmentEventCommand, EnvironmentEventRuntime, EnvironmentState,
-            NativeRunLoopThread, SecureInputMonitor,
+            classify_session_facts, permission_settings_url, query_secure_input,
+            EnvironmentCapabilityState, EnvironmentEvent, EnvironmentEventCommand,
+            EnvironmentEventRuntime, EnvironmentState, NativeRunLoopThread,
+            PermissionCapabilitySet, SecureInputMonitor,
         };
         use crate::model::{
-            SecureInputCapability, SecureInputState, UserSessionCapability, UserSessionState,
+            PermissionCapability, PermissionCapabilityState, SecureInputCapability,
+            SecureInputState, UserSessionCapability, UserSessionState,
         };
+
+        fn available_permissions() -> PermissionCapabilitySet {
+            let available = PermissionCapability::new(PermissionCapabilityState::Available, None);
+            PermissionCapabilitySet {
+                recording: available.clone(),
+                input_posting: available.clone(),
+                target_control: available,
+            }
+        }
+
+        fn denied_recording_permissions() -> PermissionCapabilitySet {
+            PermissionCapabilitySet {
+                recording: PermissionCapability::new(
+                    PermissionCapabilityState::NotGranted,
+                    Some("Input Monitoring permission is not granted".into()),
+                ),
+                ..available_permissions()
+            }
+        }
 
         #[test]
         fn inert_native_run_loop_has_bounded_startup_and_deterministic_shutdown() {
@@ -1231,9 +1495,22 @@ mod native_scaffolding {
         }
 
         #[test]
+        fn permission_remediation_routes_to_the_matching_privacy_pane() {
+            assert!(permission_settings_url(NativePermission::InputMonitoring)
+                .ends_with("Privacy_ListenEvent"));
+            assert!(permission_settings_url(NativePermission::EventPosting)
+                .ends_with("Privacy_Accessibility"));
+            assert_eq!(
+                permission_settings_url(NativePermission::EventPosting),
+                permission_settings_url(NativePermission::Accessibility),
+            );
+        }
+
+        #[test]
         fn secure_input_monitor_has_single_owner_and_deterministic_shutdown() {
             let state = Arc::new(EnvironmentState {
                 capabilities: RwLock::new(EnvironmentCapabilityState {
+                    permissions: available_permissions(),
                     secure_input: Some(query_secure_input()),
                     user_session: UserSessionCapability::new(UserSessionState::Active, None),
                 }),
@@ -1243,6 +1520,7 @@ mod native_scaffolding {
                 lifecycle_observation_epoch: AtomicU64::new(0),
                 lifecycle_classified_epoch: AtomicU64::new(0),
                 unsafe_transition: Arc::new(|_| {}),
+                permission_loss: Arc::new(|_| {}),
                 capability_changed: Arc::new(|| {}),
             });
             let monitor = SecureInputMonitor::default();
@@ -1280,6 +1558,7 @@ mod native_scaffolding {
             let revision = Arc::new(AtomicU64::new(0));
             let state = EnvironmentState {
                 capabilities: RwLock::new(EnvironmentCapabilityState {
+                    permissions: available_permissions(),
                     secure_input: None,
                     user_session: UserSessionCapability::new(UserSessionState::Active, None),
                 }),
@@ -1289,6 +1568,7 @@ mod native_scaffolding {
                 lifecycle_observation_epoch: AtomicU64::new(0),
                 lifecycle_classified_epoch: AtomicU64::new(0),
                 unsafe_transition: Arc::new(move |reason| captured.lock().push(reason)),
+                permission_loss: Arc::new(|_| {}),
                 capability_changed: Arc::new(|| {}),
             };
 
@@ -1313,6 +1593,7 @@ mod native_scaffolding {
         fn newer_lifecycle_observation_stays_pending_after_earlier_classification() {
             let state = EnvironmentState {
                 capabilities: RwLock::new(EnvironmentCapabilityState {
+                    permissions: available_permissions(),
                     secure_input: None,
                     user_session: UserSessionCapability::new(UserSessionState::Active, None),
                 }),
@@ -1322,6 +1603,7 @@ mod native_scaffolding {
                 lifecycle_observation_epoch: AtomicU64::new(0),
                 lifecycle_classified_epoch: AtomicU64::new(0),
                 unsafe_transition: Arc::new(|_| {}),
+                permission_loss: Arc::new(|_| {}),
                 capability_changed: Arc::new(|| {}),
             };
 
@@ -1353,6 +1635,7 @@ mod native_scaffolding {
         fn older_out_of_order_lifecycle_delivery_cannot_overwrite_newer_state() {
             let state = EnvironmentState {
                 capabilities: RwLock::new(EnvironmentCapabilityState {
+                    permissions: available_permissions(),
                     secure_input: None,
                     user_session: UserSessionCapability::new(UserSessionState::Active, None),
                 }),
@@ -1362,6 +1645,7 @@ mod native_scaffolding {
                 lifecycle_observation_epoch: AtomicU64::new(0),
                 lifecycle_classified_epoch: AtomicU64::new(0),
                 unsafe_transition: Arc::new(|_| {}),
+                permission_loss: Arc::new(|_| {}),
                 capability_changed: Arc::new(|| {}),
             };
 
@@ -1386,6 +1670,7 @@ mod native_scaffolding {
             let captured = stops.clone();
             let state = Arc::new(EnvironmentState {
                 capabilities: RwLock::new(EnvironmentCapabilityState {
+                    permissions: available_permissions(),
                     secure_input: None,
                     user_session: UserSessionCapability::new(UserSessionState::Active, None),
                 }),
@@ -1395,6 +1680,7 @@ mod native_scaffolding {
                 lifecycle_observation_epoch: AtomicU64::new(0),
                 lifecycle_classified_epoch: AtomicU64::new(0),
                 unsafe_transition: Arc::new(move |reason| captured.lock().push(reason)),
+                permission_loss: Arc::new(|_| {}),
                 capability_changed: Arc::new(|| {}),
             });
             let runtime = EnvironmentEventRuntime::default();
@@ -1437,6 +1723,7 @@ mod native_scaffolding {
             let revision = Arc::new(AtomicU64::new(0));
             let state = EnvironmentState {
                 capabilities: RwLock::new(EnvironmentCapabilityState {
+                    permissions: available_permissions(),
                     secure_input: None,
                     user_session: UserSessionCapability::new(UserSessionState::Active, None),
                 }),
@@ -1446,6 +1733,7 @@ mod native_scaffolding {
                 lifecycle_observation_epoch: AtomicU64::new(0),
                 lifecycle_classified_epoch: AtomicU64::new(0),
                 unsafe_transition: Arc::new(move |reason| captured.lock().push(reason)),
+                permission_loss: Arc::new(|_| {}),
                 capability_changed: Arc::new(|| {}),
             };
 
@@ -1462,8 +1750,48 @@ mod native_scaffolding {
                 SecureInputState::Clear | SecureInputState::Active
             ));
         }
+
+        #[test]
+        fn permission_loss_requests_one_safety_stop_and_grants_only_refresh_state() {
+            let stops = Arc::new(Mutex::new(Vec::new()));
+            let captured_stops = stops.clone();
+            let changes = Arc::new(AtomicU64::new(0));
+            let captured_changes = changes.clone();
+            let revision = Arc::new(AtomicU64::new(0));
+            let state = EnvironmentState {
+                capabilities: RwLock::new(EnvironmentCapabilityState {
+                    permissions: available_permissions(),
+                    secure_input: None,
+                    user_session: UserSessionCapability::new(UserSessionState::Active, None),
+                }),
+                initialization_error: RwLock::new(None),
+                revision: revision.clone(),
+                lifecycle_unsafe: AtomicBool::new(false),
+                lifecycle_observation_epoch: AtomicU64::new(0),
+                lifecycle_classified_epoch: AtomicU64::new(0),
+                unsafe_transition: Arc::new(|_| {}),
+                permission_loss: Arc::new(move |reason| captured_stops.lock().push(reason)),
+                capability_changed: Arc::new(move || {
+                    captured_changes.fetch_add(1, Ordering::SeqCst);
+                }),
+            };
+
+            state.observe_permissions(denied_recording_permissions());
+            state.observe_permissions(denied_recording_permissions());
+            assert_eq!(stops.lock().len(), 1);
+            assert!(stops.lock()[0].contains("Input Monitoring"));
+            assert_eq!(revision.load(Ordering::SeqCst), 1);
+            assert_eq!(changes.load(Ordering::SeqCst), 1);
+
+            state.observe_permissions(available_permissions());
+            assert_eq!(stops.lock().len(), 1);
+            assert_eq!(revision.load(Ordering::SeqCst), 2);
+            assert_eq!(changes.load(Ordering::SeqCst), 2);
+        }
     }
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) use native_scaffolding::open_permission_settings;
 #[cfg(target_os = "macos")]
 pub(crate) use native_scaffolding::Environment;

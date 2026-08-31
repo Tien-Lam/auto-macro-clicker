@@ -244,12 +244,20 @@ const mockCapabilityRequestAttempts = {
   inputPosting: false,
   targetControl: false,
 };
+const mockGrantedCapabilities = new Set<CapabilityRequestKind>();
 const mockListeners = new Map<string, Set<EventCallback<unknown>>>();
 
 function mockPlatformCapabilities(): PlatformCapabilitySnapshot {
   const query = new URLSearchParams(window.location.search);
   const permission = (name: "Recording" | "InputPosting" | "TargetControl") =>
-    query.has(`mock${name}NotGranted`)
+    query.has(`mock${name}NotGranted`) &&
+      !mockGrantedCapabilities.has(
+        name === "Recording"
+          ? "recording"
+          : name === "InputPosting"
+            ? "inputPosting"
+            : "targetControl",
+      )
       ? { state: "notGranted" as const, detail: `${name} permission is not granted.` }
       : { state: "available" as const, detail: null };
   const emergency = mockEmergencyStopHotkeyStatus();
@@ -525,7 +533,9 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       persistMockRecordingProfile();
       emitMockTriggerStatuses(false);
       scheduleMockRecordingPreview(mockRecordingSessionId);
-      if (mockPlatformSafetyStopDuringRecordingEnabled()) {
+      if (mockPermissionLossDuringRecordingEnabled()) {
+        window.setTimeout(() => emitMockPermissionLoss(), 200);
+      } else if (mockPlatformSafetyStopDuringRecordingEnabled()) {
         window.setTimeout(() => emitMockPlatformSafetyStop(), 200);
       }
       return {
@@ -719,11 +729,41 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       if (mockCapabilityRequestAttempts[capability]) {
         return mockPlatformCapabilities() as T;
       }
+      const query = new URLSearchParams(window.location.search);
+      if (capability === "targetControl" && query.has("mockRejectUnexpectedTargetRequest")) {
+        throw new Error("target-control request was not expected after shared authorization");
+      }
       mockCapabilityRequestAttempts[capability] = true;
+      if (
+        capability === "inputPosting" &&
+        query.has("mockPostingGrantAlsoTargetControl")
+      ) {
+        mockGrantedCapabilities.add("inputPosting");
+        mockGrantedCapabilities.add("targetControl");
+      }
       mockCapabilityRevision += 1;
       const snapshot = mockPlatformCapabilities();
       emitMock("platform-capabilities:changed", snapshot);
+      const grantFlag = capability === "recording"
+        ? "mockGrantRecordingAfterRequest"
+        : capability === "inputPosting"
+          ? "mockGrantInputPostingAfterRequest"
+          : "mockGrantTargetControlAfterRequest";
+      if (new URLSearchParams(window.location.search).has(grantFlag)) {
+        window.setTimeout(() => {
+          mockGrantedCapabilities.add(capability);
+          mockCapabilityRevision += 1;
+          emitMock("platform-capabilities:changed", mockPlatformCapabilities());
+        }, 25);
+      }
       return snapshot as T;
+    }
+    case "open_platform_capability_settings": {
+      const capability = args?.capability as CapabilityRequestKind;
+      if (!(["recording", "inputPosting", "targetControl"] as const).includes(capability)) {
+        throw new Error("unknown platform capability settings request");
+      }
+      return undefined as T;
     }
     case "trigger_health_status":
       return structuredClone(mockTriggerHealth) as T;
@@ -862,6 +902,12 @@ function mockEmergencyStopDuringPlaybackRunEnabled(): boolean {
 function mockPlatformSafetyStopDuringRecordingEnabled(): boolean {
   return new URLSearchParams(window.location.search).has(
     "mockPlatformSafetyStopDuringRecording",
+  );
+}
+
+function mockPermissionLossDuringRecordingEnabled(): boolean {
+  return new URLSearchParams(window.location.search).has(
+    "mockPermissionLossDuringRecording",
   );
 }
 
@@ -1152,6 +1198,7 @@ function emitMockPlatformSafetyStop(): void {
     reason: "the active GUI session resigned",
     generation: mockEmergencyGeneration,
     recordingStopped,
+    recordingDraftRetained: false,
     triggerRestorationError: null,
     playback: mockPlayback,
   } satisfies PlatformSafetyStopStatus);
@@ -1162,6 +1209,24 @@ function emitMockPlatformSafetyStop(): void {
     mockCapabilityRevision += 1;
     emitMock("platform-capabilities:changed", mockPlatformCapabilities());
   }, 40);
+}
+
+function emitMockPermissionLoss(): void {
+  mockEmergencyStopPending = true;
+  mockEmergencyGeneration += 1;
+  clearMockPlaybackIdleTimer();
+  mockPlaybackRunId += 1;
+  mockPlayback = { state: "idle", macroId: null };
+  emitMock("playback:state", mockPlayback);
+  emitMock("platform-safety-stop:fired", {
+    reason: "macOS permission became unavailable: Input Monitoring permission is not granted",
+    generation: mockEmergencyGeneration,
+    recordingStopped: false,
+    recordingDraftRetained: true,
+    triggerRestorationError: null,
+    playback: mockPlayback,
+  } satisfies PlatformSafetyStopStatus);
+  mockEmergencyStopPending = false;
 }
 
 function schedulePostSignalTriggerDuringEmergencyStop(): void {
