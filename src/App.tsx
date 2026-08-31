@@ -154,6 +154,16 @@ const recordingEditLabel = (edit: RecordingEdit): string => {
   return "replacing the timeline";
 };
 
+const isWindowsTargetWindow = (
+  target: TargetWindow,
+): target is Extract<TargetWindow, { hwnd: number }> => "hwnd" in target;
+
+const targetWindowValue = (target: TargetWindow): string =>
+  isWindowsTargetWindow(target) ? String(target.hwnd) : target.targetId;
+
+const targetWindowLabel = (target: TargetWindow): string =>
+  isWindowsTargetWindow(target) ? `${target.title} · ${target.exeName}` : target.label;
+
 const downloadJson = (raw: string, filename: string) => {
   const blob = new Blob([raw], { type: "application/json" });
   const url = URL.createObjectURL(blob);
@@ -401,27 +411,10 @@ export default function App() {
   );
 
   const refreshTargets = useCallback(async () => {
-    if (!targetCapability.available) {
-      if (
-        targetCapability.request &&
-        !platformCapabilities.requestAttempts[targetCapability.request]
-      ) {
-        await requestCapability(targetCapability.request);
-        return;
-      }
-      showError(targetCapability.reason ?? "Target control is unavailable.");
-      return;
-    }
     const next = await invoke<TargetWindow[]>("list_targets");
     setTargets(next);
     showStatus("Targets refreshed");
-  }, [
-    platformCapabilities.requestAttempts,
-    requestCapability,
-    showError,
-    showStatus,
-    targetCapability,
-  ]);
+  }, [showStatus]);
 
   const openCapabilitySettings = useCallback(
     async (capability: CapabilityRequestKind) => {
@@ -454,9 +447,6 @@ export default function App() {
       loadedSchemaV2Upgrade,
     ] = await Promise.all([
       getPlatformCapabilities().then(async (capabilities) => {
-        if (!targetAvailability(capabilities).available) {
-          return { capabilities, targets: [], targetError: null };
-        }
         try {
           const targets = await invoke<TargetWindow[]>("list_targets");
           return { capabilities, targets, targetError: null };
@@ -1031,9 +1021,8 @@ export default function App() {
   const updateTarget = (value: string) => {
     let target: TargetSpec = { kind: "global" };
     if (value !== "global") {
-      const hwnd = Number(value);
-      const targetWindow = targets.find((item) => item.hwnd === hwnd);
-      if (targetWindow) {
+      const targetWindow = targets.find((item) => targetWindowValue(item) === value);
+      if (targetWindow && isWindowsTargetWindow(targetWindow)) {
         target = { kind: "window", ...targetWindow };
       }
     }
@@ -1277,8 +1266,6 @@ export default function App() {
       platformCapabilities[capability].state === "notGranted" &&
       !platformCapabilities.requestAttempts[capability],
   );
-  const canRequestTarget = targetCapability.request !== null &&
-    !platformCapabilities.requestAttempts[targetCapability.request];
   const capabilityRemediations: Array<{
     capability: CapabilityRequestKind;
     label: string;
@@ -1516,15 +1503,18 @@ export default function App() {
               >
                 <option value="global">Global target</option>
                 {targets.map((target) => (
-                  <option key={target.hwnd} value={target.hwnd}>
-                    {target.title} · {target.exeName}
+                  <option
+                    key={targetWindowValue(target)}
+                    value={targetWindowValue(target)}
+                    disabled={!isWindowsTargetWindow(target)}
+                  >
+                    {targetWindowLabel(target)}
                   </option>
                 ))}
               </select>
               <button
                 className="icon-button"
-                onClick={refreshTargets}
-                disabled={!targetCapability.available && !canRequestTarget}
+                onClick={() => refreshTargets().catch(showError)}
                 title="Refresh targets"
                 aria-label="Refresh targets"
               >

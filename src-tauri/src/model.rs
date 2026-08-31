@@ -360,15 +360,28 @@ pub enum MouseButton {
     X2,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TargetWindow {
-    pub hwnd: isize,
-    pub process_id: u32,
-    pub exe_name: String,
-    pub exe_path: String,
-    pub process_started_at: String,
-    pub title: String,
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(untagged, rename_all_fields = "camelCase")]
+pub enum TargetWindow {
+    Windows {
+        hwnd: isize,
+        process_id: u32,
+        exe_name: String,
+        exe_path: String,
+        process_started_at: String,
+        title: String,
+    },
+    Macos {
+        platform: MacosTargetPlatform,
+        target_id: String,
+        label: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum MacosTargetPlatform {
+    Macos,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

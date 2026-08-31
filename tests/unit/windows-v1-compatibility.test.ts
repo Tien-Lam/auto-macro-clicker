@@ -34,6 +34,7 @@ import type {
 
 interface WindowsV1IpcStatusContract {
   targetWindow: TargetWindow;
+  macosTargetWindow: TargetWindow;
   recordingStatuses: RecordingStatus[];
   recordingEvents: RecordingEvent[];
   playbackStatuses: PlaybackStatus[];
@@ -159,6 +160,11 @@ const typedStatusContract = {
     exePath: "C:\\Windows\\System32\\notepad.exe",
     processStartedAt: "133700000000000001",
     title: "Compatibility target",
+  },
+  macosTargetWindow: {
+    platform: "macos",
+    targetId: "macos-target:0123456789abcdef",
+    label: "Editor · Window 1 · 1280×720 at 0,24",
   },
   recordingStatuses: [
     {

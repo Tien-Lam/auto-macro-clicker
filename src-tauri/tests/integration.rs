@@ -1,11 +1,12 @@
 use auto_macro_clicker_lib::model::{
     CapabilityRequestAttempts, CapabilityRequestKind, CapabilityStatus, EmergencyStopHotkeyStatus,
     EmergencyStopStatus, GamepadAvailability, GamepadInfo, GamepadRegistrationStatus,
-    GamepadStatus, HotkeyCapabilityState, HotkeyRegistrationStatus, InputStep, MacroProfile,
-    MouseButton, PermissionCapabilityState, PlatformCapabilitySnapshot, PlatformSafetyStopStatus,
-    PlaybackConfig, PlaybackState, PlaybackStatus, RecordingEdit, RecordingEvent, RecordingStatus,
-    SecureInputState, TargetSpec, TargetWindow, TimingMode, TriggerFired, TriggerHealthStatus,
-    TriggerSpec, UserSessionState, UNVERSIONED_LEGACY_SCHEMA_VERSION,
+    GamepadStatus, HotkeyCapabilityState, HotkeyRegistrationStatus, InputStep, MacosTargetPlatform,
+    MacroProfile, MouseButton, PermissionCapabilityState, PlatformCapabilitySnapshot,
+    PlatformSafetyStopStatus, PlaybackConfig, PlaybackState, PlaybackStatus, RecordingEdit,
+    RecordingEvent, RecordingStatus, SecureInputState, TargetSpec, TargetWindow, TimingMode,
+    TriggerFired, TriggerHealthStatus, TriggerSpec, UserSessionState,
+    UNVERSIONED_LEGACY_SCHEMA_VERSION,
 };
 
 #[test]
@@ -459,13 +460,18 @@ fn windows_v1_ipc_status_and_event_shapes_match_the_shared_exact_fixture() {
         "the complete v1 profile, target, trigger, playback, and step wire shapes drifted"
     );
 
-    let target_window = TargetWindow {
+    let target_window = TargetWindow::Windows {
         hwnd: 4242,
         process_id: 31_337,
         exe_name: "notepad.exe".into(),
         exe_path: r"C:\Windows\System32\notepad.exe".into(),
         process_started_at: "133700000000000001".into(),
         title: "Compatibility target".into(),
+    };
+    let macos_target_window = TargetWindow::Macos {
+        platform: MacosTargetPlatform::Macos,
+        target_id: "macos-target:0123456789abcdef".into(),
+        label: "Editor · Window 1 · 1280×720 at 0,24".into(),
     };
     let recording_statuses = [
         RecordingStatus {
@@ -689,6 +695,7 @@ fn windows_v1_ipc_status_and_event_shapes_match_the_shared_exact_fixture() {
 
     let actual = serde_json::json!({
         "targetWindow": target_window,
+        "macosTargetWindow": macos_target_window,
         "recordingStatuses": recording_statuses,
         "recordingEvents": recording_events,
         "playbackStatuses": playback_statuses,

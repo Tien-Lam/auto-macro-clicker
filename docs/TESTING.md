@@ -29,7 +29,10 @@ native-input support.
 The macOS Rust tier also exercises nonprompting public TCC preflight, permission
 loss routing, Privacy & Security remediation mapping, the public Secure Input
 capability shape, owned polling-worker teardown, conservative Quartz session
-classification, and the state-machine response to workspace lifecycle events.
+classification, the state-machine response to workspace lifecycle events, and
+pure window-discovery filtering/opaque-identity policy. Renderer E2E verifies
+that macOS discovery exposes only opaque IDs and labels and does not make those
+targets selectable before exact native selection is implemented.
 These are noninteractive contract tests: they never call a permission-request
 API or open System Settings, and they do not synthesize a real permission
 change, login transition, screen lock, Fast User Switch, sleep/wake cycle, or
@@ -42,6 +45,8 @@ Compatibility fixtures in `src-tauri/tests/fixtures/` are durable schema test da
 the shared Rust/TypeScript field/value and omission-shape lock for v1 command
 results and emitted status/event payloads. The status fixture covers every
 public status/event wrapper, target/trigger/timing variant, and enum spelling;
+it also proves that adding the opaque macOS discovery response does not alter
+the existing Windows target shape.
 the boundary fixture covers native numeric extremes and every v1 input-step
 variant. JSON whitespace and object-key ordering are intentionally not API
 contracts. The boundary

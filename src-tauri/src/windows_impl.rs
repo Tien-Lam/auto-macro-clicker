@@ -899,7 +899,10 @@ pub fn list_targets() -> Result<Vec<TargetWindow>, String> {
             return Err(last_os_error("EnumWindows"));
         }
     }
-    targets.sort_by_key(|target| target.title.to_lowercase());
+    targets.sort_by_key(|target| match target {
+        TargetWindow::Windows { title, .. } => title.to_lowercase(),
+        TargetWindow::Macos { label, .. } => label.to_lowercase(),
+    });
     Ok(targets)
 }
 
@@ -965,7 +968,7 @@ unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL 
     let identity = process_identity(process_id);
 
     let targets = &mut *(lparam as *mut Vec<TargetWindow>);
-    targets.push(TargetWindow {
+    targets.push(TargetWindow::Windows {
         hwnd: hwnd as isize,
         process_id,
         exe_name: identity
