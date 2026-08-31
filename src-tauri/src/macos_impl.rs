@@ -1,4 +1,4 @@
-use std::{collections::HashMap, marker::PhantomData, path::Path, sync::Arc};
+use std::{collections::HashMap, marker::PhantomData, sync::Arc};
 
 #[cfg(target_os = "macos")]
 use std::{ffi::c_void, sync::OnceLock};
@@ -153,7 +153,7 @@ fn complete_process_identity(identity: &MacProcessIdentity, owner_pid: u32) -> b
 }
 
 fn absolute_path(value: &str) -> bool {
-    !value.is_empty() && Path::new(value).is_absolute()
+    value.starts_with('/')
 }
 
 fn opaque_target_id(salt: &[u8], window_id: u32, identity: &MacProcessIdentity) -> String {
