@@ -239,12 +239,19 @@ impl AppState {
             safety_stop.clone(),
             emergency_generation.clone(),
         );
+        let lifecycle_safety_stop = safety_stop.clone();
+        let permission_loss_safety_stop = safety_stop.clone();
         let environment = platform::Environment::new(
             app.clone(),
             capability_revision.clone(),
             Arc::new(move |reason| {
-                if let Err(error) = safety_stop.signal_platform_transition(reason) {
+                if let Err(error) = lifecycle_safety_stop.signal_platform_transition(reason) {
                     eprintln!("failed to queue macOS lifecycle safety stop: {error}");
+                }
+            }),
+            Arc::new(move |reason| {
+                if let Err(error) = permission_loss_safety_stop.signal_permission_loss(reason) {
+                    eprintln!("failed to queue macOS permission-loss safety stop: {error}");
                 }
             }),
             capability_events.changed_handler(),
@@ -314,9 +321,9 @@ impl AppState {
 
         PlatformCapabilitySnapshot {
             revision: environment.revision,
-            recording: platform::capability_status(CapabilityRequestKind::Recording),
-            input_posting: platform::capability_status(CapabilityRequestKind::InputPosting),
-            target_control: platform::capability_status(CapabilityRequestKind::TargetControl),
+            recording: environment.recording,
+            input_posting: environment.input_posting,
+            target_control: environment.target_control,
             hotkeys,
             secure_input: environment.secure_input,
             user_session: environment.user_session,
@@ -808,14 +815,27 @@ fn request_platform_capability(
 ) -> Result<PlatformCapabilitySnapshot, String> {
     let first_attempt = state.capability_request_attempts.lock().mark(capability);
     if !first_attempt {
+        platform::refresh_environment_permissions(&state.environment);
         return Ok(state.platform_capability_snapshot());
     }
-    let _request_result = platform::request_capability(capability);
+    let current = platform::capability_status(capability);
+    if current.state != PermissionCapabilityState::Available {
+        let _request_result = platform::request_capability(capability);
+    }
     state.capability_revision.fetch_add(1, Ordering::SeqCst);
+    platform::refresh_environment_permissions(&state.environment);
     let snapshot = state.platform_capability_snapshot();
     app.emit("platform-capabilities:changed", snapshot.clone())
         .map_err(|error| error.to_string())?;
     Ok(snapshot)
+}
+
+#[tauri::command]
+fn open_platform_capability_settings(
+    app: AppHandle,
+    capability: CapabilityRequestKind,
+) -> Result<(), String> {
+    platform::open_capability_settings(&app, capability)
 }
 
 fn save_macro_and_refresh_triggers(
@@ -927,16 +947,59 @@ fn spawn_safety_stop_thread(
             let _gate = safety.record_play_gate.lock();
             let _transaction = recording.transaction_gate.lock();
             let playback_status = safety.playback.stop(&app);
-            let shared_recording_owned = recording.profile.lock().is_some();
-            let (recording_stopped, preview_cleanup_error) =
-                match platform::discard_recording(&recording.recorder) {
-                    Ok(backend_stopped) => {
-                        let preview_error = recording.previews.stop_and_wait().err();
-                        (backend_stopped || shared_recording_owned, preview_error)
+            let recording_profile = recording.profile.lock().clone();
+            let shared_recording_owned = recording_profile.is_some();
+            let retain_draft = matches!(&request.cause, SafetyStopCause::PermissionLoss(_))
+                && shared_recording_owned;
+            let (recording_stopped, recording_draft_retained, preview_cleanup_error) =
+                if retain_draft {
+                    let profile = recording_profile
+                        .as_ref()
+                        .expect("draft retention requires a shared recording profile");
+                    let capture_result =
+                        platform::capture_recording(&recording.recorder, &profile.id);
+                    let preview_error = recording.previews.stop_and_wait().err();
+                    match capture_result {
+                        Ok(_) => (false, true, preview_error),
+                        Err(capture_error) => {
+                            let _ = app.emit(
+                                "error",
+                                format!(
+                                    "permission loss could not retain the recording draft: {capture_error}"
+                                ),
+                            );
+                            match platform::discard_recording(&recording.recorder) {
+                                Ok(backend_stopped) => (
+                                    backend_stopped || shared_recording_owned,
+                                    false,
+                                    preview_error,
+                                ),
+                                Err(discard_error) => {
+                                    let _ = app.emit(
+                                        "error",
+                                        format!(
+                                            "permission-loss recording cleanup failed: {discard_error}"
+                                        ),
+                                    );
+                                    (false, false, preview_error)
+                                }
+                            }
+                        }
                     }
-                    Err(error) => {
-                        let _ = app.emit("error", error);
-                        (false, None)
+                } else {
+                    match platform::discard_recording(&recording.recorder) {
+                        Ok(backend_stopped) => {
+                            let preview_error = recording.previews.stop_and_wait().err();
+                            (
+                                backend_stopped || shared_recording_owned,
+                                false,
+                                preview_error,
+                            )
+                        }
+                        Err(error) => {
+                            let _ = app.emit("error", error);
+                            (false, false, None)
+                        }
                     }
                 };
             if let Some(error) = preview_cleanup_error {
@@ -981,13 +1044,15 @@ fn spawn_safety_stop_thread(
                         },
                     );
                 }
-                SafetyStopCause::PlatformTransition(reason) => {
+                SafetyStopCause::PlatformTransition(reason)
+                | SafetyStopCause::PermissionLoss(reason) => {
                     let _ = app.emit(
                         "platform-safety-stop:fired",
                         PlatformSafetyStopStatus {
                             reason,
                             generation: request.generation,
                             recording_stopped,
+                            recording_draft_retained,
                             trigger_restoration_error,
                             playback: playback_status,
                         },
@@ -1198,7 +1263,8 @@ pub fn run() {
             recording_status,
             emergency_stop_hotkey,
             platform_capabilities,
-            request_platform_capability
+            request_platform_capability,
+            open_platform_capability_settings
         ])
         .build(tauri::generate_context!())
         .expect("error while building Auto Macro Clicker");

@@ -75,3 +75,9 @@ export async function requestPlatformCapability(
     fallbackRevision,
   );
 }
+
+export function openPlatformCapabilitySettings(
+  capability: CapabilityRequestKind,
+): Promise<void> {
+  return invoke("open_platform_capability_settings", { capability });
+}

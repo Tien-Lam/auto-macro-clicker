@@ -611,6 +611,7 @@ export interface PlatformSafetyStopStatus {
   reason: string;
   generation: number;
   recordingStopped: boolean;
+  recordingDraftRetained: boolean;
   triggerRestorationError: string | null;
   playback: PlaybackStatus;
 }

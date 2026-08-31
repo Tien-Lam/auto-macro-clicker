@@ -582,6 +582,7 @@ pub struct PlatformSafetyStopStatus {
     pub reason: String,
     pub generation: u64,
     pub recording_stopped: bool,
+    pub recording_draft_retained: bool,
     pub trigger_restoration_error: Option<String>,
     pub playback: PlaybackStatus,
 }
