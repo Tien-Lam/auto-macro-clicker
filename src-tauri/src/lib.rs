@@ -723,12 +723,6 @@ fn stop_macro(app: AppHandle, state: State<'_, AppState>) -> Result<PlaybackStat
 
 #[tauri::command]
 fn list_targets() -> Result<Vec<TargetWindow>, String> {
-    let capability = platform::capability_status(CapabilityRequestKind::TargetControl);
-    if capability.state != PermissionCapabilityState::Available {
-        return Err(capability
-            .detail
-            .unwrap_or_else(|| "target control is unavailable".into()));
-    }
     platform::list_targets()
 }
 

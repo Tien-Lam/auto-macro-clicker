@@ -490,14 +490,20 @@ export interface MacroProfile {
   updatedAt: string;
 }
 
-export interface TargetWindow {
-  hwnd: number;
-  processId: number;
-  exeName: string;
-  exePath: string;
-  processStartedAt: string;
-  title: string;
-}
+export type TargetWindow =
+  | {
+      hwnd: number;
+      processId: number;
+      exeName: string;
+      exePath: string;
+      processStartedAt: string;
+      title: string;
+    }
+  | {
+      platform: "macos";
+      targetId: string;
+      label: string;
+    };
 
 export type PermissionCapabilityState = "available" | "notGranted" | "error";
 export type HotkeyCapabilityState = "available" | "unavailable" | "error";

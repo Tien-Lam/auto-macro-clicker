@@ -1,20 +1,34 @@
-use std::{marker::PhantomData, sync::Arc};
+use std::{collections::HashMap, marker::PhantomData, sync::Arc};
+
+#[cfg(target_os = "macos")]
+use std::{ffi::c_void, sync::OnceLock};
 
 use parking_lot::Mutex;
+use sha2::{Digest, Sha256};
+#[cfg(target_os = "macos")]
+use uuid::Uuid;
 
+#[cfg(target_os = "macos")]
+use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication};
 #[cfg(target_os = "macos")]
 use objc2_application_services::{kAXTrustedCheckOptionPrompt, AXIsProcessTrustedWithOptions};
 #[cfg(target_os = "macos")]
-use objc2_core_foundation::{CFBoolean, CFDictionary};
+use objc2_core_foundation::{
+    CFBoolean, CFDictionary, CFNumber, CFNumberType, CFString, CFType, CGRect,
+};
 #[cfg(target_os = "macos")]
 use objc2_core_graphics::{
-    CGPreflightListenEventAccess, CGPreflightPostEventAccess, CGRequestListenEventAccess,
-    CGRequestPostEventAccess,
+    kCGNullWindowID, kCGWindowBounds, kCGWindowLayer, kCGWindowName, kCGWindowNumber,
+    kCGWindowOwnerPID, CGPreflightListenEventAccess, CGPreflightPostEventAccess,
+    CGRectMakeWithDictionaryRepresentation, CGRequestListenEventAccess, CGRequestPostEventAccess,
+    CGWindowListCopyWindowInfo, CGWindowListOption,
 };
+#[cfg(target_os = "macos")]
+use objc2_foundation::NSURL;
 
 use crate::{
     lifecycle::CallbackIngress,
-    model::{InputStep, TargetSpec, TargetWindow},
+    model::{InputStep, MacosTargetPlatform, TargetSpec, TargetWindow},
     platform::{
         DispatchError, InputBackend, PermissionBackend, PlatformPayloadBackend, RecorderBackend,
         TargetBackend,
@@ -26,6 +40,166 @@ use crate::{
 };
 
 const UNAVAILABLE: &str = "macOS native input is not enabled in this compatibility phase";
+
+#[derive(Debug, Clone, PartialEq)]
+struct MacWindowObservation {
+    window_id: u32,
+    owner_pid: u32,
+    layer: i64,
+    bounds: MacWindowBounds,
+    title: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct MacWindowBounds {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MacProcessIdentity {
+    process_id: u32,
+    bundle_id: String,
+    bundle_path: String,
+    executable_path: String,
+    process_started_at: String,
+    application_name: String,
+    regular_application: bool,
+    terminated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DiscoveredMacTarget {
+    target_id: String,
+    label: String,
+}
+
+impl DiscoveredMacTarget {
+    fn into_renderer_target(self) -> TargetWindow {
+        TargetWindow::Macos {
+            platform: MacosTargetPlatform::Macos,
+            target_id: self.target_id,
+            label: self.label,
+        }
+    }
+}
+
+fn build_macos_targets(
+    observations: Vec<MacWindowObservation>,
+    current_process_id: u32,
+    opaque_salt: &[u8],
+    mut process_identity: impl FnMut(u32) -> Option<MacProcessIdentity>,
+) -> Vec<DiscoveredMacTarget> {
+    let mut ordinals = HashMap::<(u32, String), usize>::new();
+    let mut identities = HashMap::<u32, Option<MacProcessIdentity>>::new();
+    let mut targets = Vec::new();
+
+    for observation in observations {
+        if observation.layer != 0
+            || observation.window_id == 0
+            || observation.owner_pid == 0
+            || observation.owner_pid == current_process_id
+            || !valid_window_bounds(observation.bounds)
+        {
+            continue;
+        }
+        let Some(identity) = identities
+            .entry(observation.owner_pid)
+            .or_insert_with(|| process_identity(observation.owner_pid))
+            .clone()
+        else {
+            continue;
+        };
+        if !complete_process_identity(&identity, observation.owner_pid) {
+            continue;
+        }
+
+        let ordinal = ordinals
+            .entry((identity.process_id, identity.process_started_at.clone()))
+            .and_modify(|value| *value += 1)
+            .or_insert(1);
+        let target_id = opaque_target_id(opaque_salt, observation.window_id, &identity);
+        let label = macos_target_label(&observation, &identity, *ordinal);
+        targets.push(DiscoveredMacTarget { target_id, label });
+    }
+
+    targets.sort_by(|left, right| {
+        left.label
+            .to_lowercase()
+            .cmp(&right.label.to_lowercase())
+            .then_with(|| left.target_id.cmp(&right.target_id))
+    });
+    targets
+}
+
+fn valid_window_bounds(bounds: MacWindowBounds) -> bool {
+    [bounds.x, bounds.y, bounds.width, bounds.height]
+        .into_iter()
+        .all(f64::is_finite)
+        && bounds.width > 0.0
+        && bounds.height > 0.0
+}
+
+fn complete_process_identity(identity: &MacProcessIdentity, owner_pid: u32) -> bool {
+    identity.process_id == owner_pid
+        && !identity.terminated
+        && identity.regular_application
+        && !identity.bundle_id.trim().is_empty()
+        && !identity.process_started_at.trim().is_empty()
+        && absolute_path(&identity.bundle_path)
+        && absolute_path(&identity.executable_path)
+}
+
+fn absolute_path(value: &str) -> bool {
+    value.starts_with('/')
+}
+
+fn opaque_target_id(salt: &[u8], window_id: u32, identity: &MacProcessIdentity) -> String {
+    let mut hash = Sha256::new();
+    hash_field(&mut hash, salt);
+    hash_field(&mut hash, &window_id.to_be_bytes());
+    hash_field(&mut hash, &identity.process_id.to_be_bytes());
+    hash_field(&mut hash, identity.bundle_id.as_bytes());
+    hash_field(&mut hash, identity.bundle_path.as_bytes());
+    hash_field(&mut hash, identity.executable_path.as_bytes());
+    hash_field(&mut hash, identity.process_started_at.as_bytes());
+    format!("macos-target:{:x}", hash.finalize())
+}
+
+fn hash_field(hash: &mut Sha256, value: &[u8]) {
+    hash.update((value.len() as u64).to_be_bytes());
+    hash.update(value);
+}
+
+fn macos_target_label(
+    observation: &MacWindowObservation,
+    identity: &MacProcessIdentity,
+    ordinal: usize,
+) -> String {
+    let application_name = if identity.application_name.trim().is_empty() {
+        identity.bundle_id.trim()
+    } else {
+        identity.application_name.trim()
+    };
+    let suffix = format!(
+        "Window {ordinal} · {:.0}×{:.0} at {:.0},{:.0}",
+        observation.bounds.width,
+        observation.bounds.height,
+        observation.bounds.x,
+        observation.bounds.y,
+    );
+    match observation
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+    {
+        Some(title) => format!("{application_name} · {title} · {suffix}"),
+        None => format!("{application_name} · {suffix}"),
+    }
+}
 
 /// The macOS contract uses schema-v2 native target and step payloads directly;
 /// it never coerces them into the Windows-v1 runtime model.
@@ -124,13 +298,175 @@ fn require_native_permission(permission: NativePermission) -> Result<(), String>
     }
 }
 
+#[cfg(target_os = "macos")]
+fn list_macos_targets() -> Result<Vec<TargetWindow>, String> {
+    let observations = query_window_observations()?;
+    Ok(build_macos_targets(
+        observations,
+        std::process::id(),
+        process_target_salt(),
+        query_process_identity,
+    )
+    .into_iter()
+    .map(DiscoveredMacTarget::into_renderer_target)
+    .collect())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn list_macos_targets() -> Result<Vec<TargetWindow>, String> {
+    Err(format!("{UNAVAILABLE}; target listing requires macOS"))
+}
+
+#[cfg(target_os = "macos")]
+fn process_target_salt() -> &'static [u8; 16] {
+    static TARGET_SALT: OnceLock<[u8; 16]> = OnceLock::new();
+    TARGET_SALT.get_or_init(|| *Uuid::new_v4().as_bytes())
+}
+
+#[cfg(target_os = "macos")]
+fn query_window_observations() -> Result<Vec<MacWindowObservation>, String> {
+    let options =
+        CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements;
+    let list = CGWindowListCopyWindowInfo(options, kCGNullWindowID)
+        .ok_or_else(|| "Core Graphics returned no on-screen window list".to_string())?;
+    let mut observations = Vec::new();
+    for index in 0..list.count() {
+        let raw = unsafe { list.value_at_index(index) };
+        if raw.is_null() {
+            continue;
+        }
+        let value = unsafe { &*(raw.cast::<CFType>()) };
+        let Some(untyped_dictionary) = value.downcast_ref::<CFDictionary>() else {
+            continue;
+        };
+        // CGWindowListCopyWindowInfo documents every array entry as a
+        // CFDictionary with CFString keys and CFType values.
+        let dictionary: &CFDictionary<CFString, CFType> = unsafe {
+            &*(std::ptr::from_ref::<CFDictionary>(untyped_dictionary)
+                .cast::<CFDictionary<CFString, CFType>>())
+        };
+        let Some(window_id) = dictionary_i64(dictionary, unsafe { kCGWindowNumber })
+            .and_then(|value| u32::try_from(value).ok())
+        else {
+            continue;
+        };
+        let Some(owner_pid) = dictionary_i64(dictionary, unsafe { kCGWindowOwnerPID })
+            .and_then(|value| u32::try_from(value).ok())
+        else {
+            continue;
+        };
+        let Some(layer) = dictionary_i64(dictionary, unsafe { kCGWindowLayer }) else {
+            continue;
+        };
+        let Some(bounds) = dictionary_bounds(dictionary, unsafe { kCGWindowBounds }) else {
+            continue;
+        };
+        let title = dictionary_string(dictionary, unsafe { kCGWindowName });
+        observations.push(MacWindowObservation {
+            window_id,
+            owner_pid,
+            layer,
+            bounds,
+            title,
+        });
+    }
+    Ok(observations)
+}
+
+#[cfg(target_os = "macos")]
+fn dictionary_i64(dictionary: &CFDictionary<CFString, CFType>, key: &CFString) -> Option<i64> {
+    let value = dictionary.get(key)?;
+    let number = value.downcast_ref::<CFNumber>()?;
+    let mut value = 0i64;
+    unsafe {
+        number
+            .value(
+                CFNumberType::SInt64Type,
+                std::ptr::from_mut(&mut value).cast::<c_void>(),
+            )
+            .then_some(value)
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn dictionary_string(
+    dictionary: &CFDictionary<CFString, CFType>,
+    key: &CFString,
+) -> Option<String> {
+    dictionary
+        .get(key)?
+        .downcast_ref::<CFString>()
+        .map(ToString::to_string)
+}
+
+#[cfg(target_os = "macos")]
+fn dictionary_bounds(
+    dictionary: &CFDictionary<CFString, CFType>,
+    key: &CFString,
+) -> Option<MacWindowBounds> {
+    let value = dictionary.get(key)?;
+    let bounds_dictionary = value.downcast_ref::<CFDictionary>()?;
+    let mut bounds = CGRect::ZERO;
+    if !unsafe { CGRectMakeWithDictionaryRepresentation(Some(bounds_dictionary), &mut bounds) } {
+        return None;
+    }
+    Some(MacWindowBounds {
+        x: bounds.origin.x,
+        y: bounds.origin.y,
+        width: bounds.size.width,
+        height: bounds.size.height,
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn query_process_identity(process_id: u32) -> Option<MacProcessIdentity> {
+    let pid = i32::try_from(process_id).ok()?;
+    let application = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?;
+    if u32::try_from(application.processIdentifier()).ok()? != process_id {
+        return None;
+    }
+    let bundle_id = application.bundleIdentifier()?.to_string();
+    let bundle_path = canonical_url_path(application.bundleURL()?.as_ref())?;
+    let executable_path = canonical_url_path(application.executableURL()?.as_ref())?;
+    let launch_seconds = application.launchDate()?.timeIntervalSince1970();
+    if !launch_seconds.is_finite() || launch_seconds <= 0.0 {
+        return None;
+    }
+    Some(MacProcessIdentity {
+        process_id,
+        bundle_id,
+        bundle_path,
+        executable_path,
+        process_started_at: format!("launch-date:{:016x}", launch_seconds.to_bits()),
+        application_name: application
+            .localizedName()
+            .map(|name| name.to_string())
+            .unwrap_or_default(),
+        regular_application: application.activationPolicy()
+            == NSApplicationActivationPolicy::Regular,
+        terminated: application.isTerminated(),
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn canonical_url_path(url: &NSURL) -> Option<String> {
+    let path = url.path()?.to_string();
+    std::fs::canonicalize(path)
+        .ok()?
+        .into_os_string()
+        .into_string()
+        .ok()
+}
+
 impl TargetBackend for Backend {
     type Target = SchemaV2TargetSpec;
     type ListedTarget = SchemaV2WindowTarget;
     type Step = SchemaV2InputStep;
 
     fn list_targets(&self) -> Result<Vec<Self::ListedTarget>, String> {
-        Err(format!("{UNAVAILABLE}; target listing is disabled"))
+        Err(format!(
+            "{UNAVAILABLE}; native schema-v2 target selection is disabled"
+        ))
     }
 
     fn focus_and_verify(&self, _target: &Self::Target) -> Result<(), String> {
@@ -181,7 +517,7 @@ impl TargetBackend for LegacyBackend {
     type Step = InputStep;
 
     fn list_targets(&self) -> Result<Vec<Self::ListedTarget>, String> {
-        Err(format!("{UNAVAILABLE}; target listing is disabled"))
+        list_macos_targets()
     }
 
     fn focus_and_verify(&self, _target: &Self::Target) -> Result<(), String> {
@@ -279,6 +615,185 @@ impl<S> RecorderBackend for UnavailableRecorder<S> {
 
     fn preview_steps_for(&self, _expected_macro_id: &str) -> Result<Vec<S>, String> {
         Err(format!("{UNAVAILABLE}; recording preview is disabled"))
+    }
+}
+
+#[cfg(test)]
+mod discovery_tests {
+    use std::{cell::Cell, collections::HashMap};
+
+    use super::{build_macos_targets, MacProcessIdentity, MacWindowBounds, MacWindowObservation};
+
+    fn observation(window_id: u32, owner_pid: u32) -> MacWindowObservation {
+        MacWindowObservation {
+            window_id,
+            owner_pid,
+            layer: 0,
+            bounds: MacWindowBounds {
+                x: -1440.0,
+                y: 24.0,
+                width: 1280.0,
+                height: 720.0,
+            },
+            title: Some("Release notes".into()),
+        }
+    }
+
+    fn identity(process_id: u32) -> MacProcessIdentity {
+        MacProcessIdentity {
+            process_id,
+            bundle_id: "com.example.Editor".into(),
+            bundle_path: "/Applications/Editor.app".into(),
+            executable_path: "/Applications/Editor.app/Contents/MacOS/Editor".into(),
+            process_started_at: "launch-date:41d954fc40000000".into(),
+            application_name: "Editor".into(),
+            regular_application: true,
+            terminated: false,
+        }
+    }
+
+    fn discover(
+        observations: Vec<MacWindowObservation>,
+        identities: Vec<MacProcessIdentity>,
+        salt: &[u8],
+    ) -> Vec<super::DiscoveredMacTarget> {
+        let identities = identities
+            .into_iter()
+            .map(|identity| (identity.process_id, identity))
+            .collect::<HashMap<_, _>>();
+        build_macos_targets(observations, 99, salt, |pid| identities.get(&pid).cloned())
+    }
+
+    #[test]
+    fn discovery_emits_stable_opaque_ids_and_safe_labels() {
+        let first = discover(
+            vec![observation(7_777, 41)],
+            vec![identity(41)],
+            b"fixed salt",
+        );
+        let second = discover(
+            vec![observation(7_777, 41)],
+            vec![identity(41)],
+            b"fixed salt",
+        );
+
+        assert_eq!(first, second);
+        assert_eq!(first.len(), 1);
+        assert!(first[0].target_id.starts_with("macos-target:"));
+        assert_eq!(first[0].target_id.len(), "macos-target:".len() + 64);
+        for native_identity in [
+            "7777",
+            "41",
+            "com.example.Editor",
+            "/Applications/Editor.app",
+            "launch-date",
+        ] {
+            assert!(!first[0].target_id.contains(native_identity));
+        }
+        assert_eq!(
+            first[0].label,
+            "Editor · Release notes · Window 1 · 1280×720 at -1440,24"
+        );
+    }
+
+    #[test]
+    fn redacted_titles_use_application_ordinal_and_bounds() {
+        let mut first = observation(10, 41);
+        first.title = None;
+        let mut second = observation(11, 41);
+        second.title = Some("   ".into());
+        second.bounds.x = 0.0;
+
+        let targets = discover(vec![first, second], vec![identity(41)], b"fixed salt");
+        let labels = targets
+            .into_iter()
+            .map(|target| target.label)
+            .collect::<Vec<_>>();
+
+        assert!(labels.contains(&"Editor · Window 1 · 1280×720 at -1440,24".to_string()));
+        assert!(labels.contains(&"Editor · Window 2 · 1280×720 at 0,24".to_string()));
+    }
+
+    #[test]
+    fn discovery_excludes_non_windows_self_and_incomplete_process_identity() {
+        let mut observations = vec![observation(1, 41)];
+        let mut layered = observation(2, 42);
+        layered.layer = 1;
+        observations.push(layered);
+        observations.push(observation(0, 43));
+        observations.push(observation(4, 0));
+        observations.push(observation(5, 99));
+        let mut invalid_bounds = observation(6, 44);
+        invalid_bounds.bounds.width = 0.0;
+        observations.push(invalid_bounds);
+        let mut infinite_bounds = observation(7, 45);
+        infinite_bounds.bounds.x = f64::INFINITY;
+        observations.push(infinite_bounds);
+        for pid in 46..=52 {
+            observations.push(observation(pid + 100, pid));
+        }
+
+        let mut identities = vec![identity(41), identity(42), identity(44), identity(45)];
+        let mut nonregular = identity(46);
+        nonregular.regular_application = false;
+        identities.push(nonregular);
+        let mut terminated = identity(47);
+        terminated.terminated = true;
+        identities.push(terminated);
+        let mut missing_bundle_id = identity(48);
+        missing_bundle_id.bundle_id = " ".into();
+        identities.push(missing_bundle_id);
+        let mut relative_bundle_path = identity(49);
+        relative_bundle_path.bundle_path = "Editor.app".into();
+        identities.push(relative_bundle_path);
+        let mut relative_executable_path = identity(50);
+        relative_executable_path.executable_path = "Editor".into();
+        identities.push(relative_executable_path);
+        let mut missing_launch_identity = identity(51);
+        missing_launch_identity.process_started_at.clear();
+        identities.push(missing_launch_identity);
+        let mut mismatched_pid = identity(52);
+        mismatched_pid.process_id = 53;
+        identities.push(mismatched_pid);
+
+        let targets = discover(observations, identities, b"fixed salt");
+        assert_eq!(targets.len(), 1);
+        assert!(targets[0].label.starts_with("Editor · Release notes"));
+    }
+
+    #[test]
+    fn opaque_identity_changes_with_salt_window_or_launch_identity() {
+        let baseline = discover(vec![observation(7, 41)], vec![identity(41)], b"salt one");
+        let new_salt = discover(vec![observation(7, 41)], vec![identity(41)], b"salt two");
+        let new_window = discover(vec![observation(8, 41)], vec![identity(41)], b"salt one");
+        let mut relaunched = identity(41);
+        relaunched.process_started_at = "launch-date:41d954fc50000000".into();
+        let new_launch = discover(vec![observation(7, 41)], vec![relaunched], b"salt one");
+
+        assert_ne!(baseline[0].target_id, new_salt[0].target_id);
+        assert_ne!(baseline[0].target_id, new_window[0].target_id);
+        assert_ne!(baseline[0].target_id, new_launch[0].target_id);
+    }
+
+    #[test]
+    fn process_join_requires_the_owner_pid_and_is_coherent_per_enumeration() {
+        let query_count = Cell::new(0);
+        let mismatched = build_macos_targets(vec![observation(1, 41)], 99, b"fixed salt", |_| {
+            Some(identity(42))
+        });
+        assert!(mismatched.is_empty());
+
+        let targets = build_macos_targets(
+            vec![observation(1, 41), observation(2, 41)],
+            99,
+            b"fixed salt",
+            |pid| {
+                query_count.set(query_count.get() + 1);
+                Some(identity(pid))
+            },
+        );
+        assert_eq!(targets.len(), 2);
+        assert_eq!(query_count.get(), 1);
     }
 }
 

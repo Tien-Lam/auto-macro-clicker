@@ -42,6 +42,15 @@ test("keeps safe editing available when target discovery fails", async ({ page }
   await expect(page.getByRole("button", { name: "Run" })).toBeEnabled();
 });
 
+test("announces a manual target refresh failure without disabling editing", async ({ page }) => {
+  await page.goto("/?mockTargetRefreshFailure=1");
+
+  await expect(page.getByRole("heading", { name: "Demo text click" })).toBeVisible();
+  await page.getByRole("button", { name: "Refresh targets" }).click();
+  await expect(page.getByRole("alert")).toContainText("Target refresh failed.");
+  await expect(page.getByRole("button", { name: "Save" })).toBeEnabled();
+});
+
 test("requests recording access only from an explicit action and offers remediation", async ({
   page,
 }) => {
@@ -130,15 +139,29 @@ test("fails closed when the native capability response contains an unknown state
 });
 
 test("keeps editing usable while target control is not granted", async ({ page }) => {
-  await page.goto("/?mockTargetControlNotGranted=1");
+  await page.goto("/?mockTargetControlNotGranted=1&mockRejectUnexpectedTargetRequest=1");
 
   await expect(page.getByRole("heading", { name: "Demo text click" })).toBeVisible();
   await expect(page.getByRole("combobox", { name: "Target window" })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Run" })).toBeEnabled();
   await expect(page.getByRole("button", { name: "Save" })).toBeEnabled();
   await page.getByRole("button", { name: "Refresh targets" }).click();
-  await expect(page.getByRole("button", { name: "Refresh targets" })).toBeDisabled();
-  await expect(page.getByRole("button", { name: "Open Accessibility settings" })).toBeVisible();
+  await expect(page.getByText("Targets refreshed")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Refresh targets" })).toBeEnabled();
+});
+
+test("shows only opaque macOS discovery choices and keeps them inactive", async ({ page }) => {
+  await page.goto("/?mockMacTargets=1&mockTargetControlNotGranted=1");
+
+  const targetSelect = page.getByRole("combobox", { name: "Target window" });
+  const editor = targetSelect.locator("option", { hasText: "Editor · Window 1" });
+  const browser = targetSelect.locator("option", { hasText: "Browser · Documentation" });
+  await expect(editor).toBeDisabled();
+  await expect(browser).toBeDisabled();
+  await expect(editor).toHaveAttribute("value", /^macos-target:[0-9a-f]+$/);
+  await expect(browser).toHaveAttribute("value", /^macos-target:[0-9a-f]+$/);
+  await expect(targetSelect).toHaveValue("global");
+  await expect(page.locator("body")).not.toContainText("/Applications/");
 });
 
 test("keeps compact desktop controls inside their panels", async ({ page }) => {

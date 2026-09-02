@@ -238,6 +238,7 @@ let mockPlaybackRunId = 0;
 let mockPlatformSafetyStopTriggered = false;
 let mockPlaybackIdleTimer: number | null = null;
 let mockCapabilityRevision = 0;
+let mockTargetListCalls = 0;
 let mockPlatformSessionInactive = false;
 const mockCapabilityRequestAttempts = {
   recording: false,
@@ -768,8 +769,29 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
     case "trigger_health_status":
       return structuredClone(mockTriggerHealth) as T;
     case "list_targets":
+      mockTargetListCalls += 1;
       if (new URLSearchParams(window.location.search).has("mockTargetListFailure")) {
         throw new Error("Target enumeration failed.");
+      }
+      if (
+        new URLSearchParams(window.location.search).has("mockTargetRefreshFailure") &&
+        mockTargetListCalls > 1
+      ) {
+        throw new Error("Target refresh failed.");
+      }
+      if (new URLSearchParams(window.location.search).has("mockMacTargets")) {
+        return [
+          {
+            platform: "macos",
+            targetId: "macos-target:7d9dbaf4b8284c42893a95a20d824d30",
+            label: "Editor · Window 1 · 1280×720 at 0,24",
+          },
+          {
+            platform: "macos",
+            targetId: "macos-target:56cd664867134323a660246e4962eb45",
+            label: "Browser · Documentation · Window 1 · 1440×900 at 1280,0",
+          },
+        ] as TargetWindow[] as T;
       }
       return [
         {
