@@ -1164,9 +1164,9 @@ mod native_scaffolding {
     use dispatch2::MainThreadBound;
     use objc2::{rc::Retained, runtime::AnyObject, MainThreadMarker};
     use objc2_app_kit::{
-        NSApplication, NSRunningApplication, NSWorkspace, NSWorkspaceDidWakeNotification,
-        NSWorkspaceScreensDidSleepNotification, NSWorkspaceScreensDidWakeNotification,
-        NSWorkspaceSessionDidBecomeActiveNotification,
+        NSApplication, NSApplicationActivationOptions, NSRunningApplication, NSWorkspace,
+        NSWorkspaceDidWakeNotification, NSWorkspaceScreensDidSleepNotification,
+        NSWorkspaceScreensDidWakeNotification, NSWorkspaceSessionDidBecomeActiveNotification,
         NSWorkspaceSessionDidResignActiveNotification, NSWorkspaceWillPowerOffNotification,
         NSWorkspaceWillSleepNotification,
     };
@@ -1209,6 +1209,10 @@ mod native_scaffolding {
     const PERMISSION_POLL_INTERVAL: Duration = Duration::from_millis(500);
     const CONTROL_POLL_INTERVAL: Duration = Duration::from_millis(10);
     const RUN_LOOP_SLICE_SECONDS: f64 = 0.01;
+    const FOCUS_VERIFICATION_ATTEMPTS: usize = 50;
+    const FOCUS_RUN_LOOP_SLICE_SECONDS: f64 = 0.01;
+    const FOCUS_OPERATION_TIMEOUT: Duration = Duration::from_millis(1_500);
+    const AX_MESSAGING_TIMEOUT_SECONDS: f32 = 0.1;
 
     #[allow(dead_code)] // Exposed when the renderer selection command lands in TIE-177.
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1334,6 +1338,17 @@ mod native_scaffolding {
             &self,
             target: &SchemaV2WindowTarget,
         ) -> Result<Arc<RetainedMacSelection>, String> {
+            let retained = self.resolve(target)?;
+            revalidate_retained_selection(&retained)?;
+            self.retained
+                .require_current_provenance(&retained.snapshot.provenance)?;
+            Ok(retained)
+        }
+
+        fn resolve(
+            &self,
+            target: &SchemaV2WindowTarget,
+        ) -> Result<Arc<RetainedMacSelection>, String> {
             let SchemaV2WindowTarget::Macos {
                 user_session_id, ..
             } = target
@@ -1356,7 +1371,6 @@ mod native_scaffolding {
             if current_user_session_id != retained.snapshot.provenance.user_session_id {
                 return Err("saved macOS target belongs to a different login session".into());
             }
-            revalidate_retained_selection(&retained)?;
             self.retained
                 .require_current_provenance(&retained.snapshot.provenance)?;
             Ok(retained)
@@ -1365,6 +1379,173 @@ mod native_scaffolding {
         fn clear(&self) {
             self.retained.clear();
         }
+    }
+
+    fn run_focus_sequence(
+        attempts: usize,
+        mut exact_revalidate: impl FnMut() -> Result<(), String>,
+        mut guard: impl FnMut() -> Result<(), String>,
+        mut activate: impl FnMut() -> Result<bool, String>,
+        mut raise: impl FnMut() -> Result<(), String>,
+        mut focused: impl FnMut() -> Result<bool, String>,
+        mut wait: impl FnMut(),
+    ) -> Result<(), String> {
+        if attempts == 0 {
+            return Err("macOS focus verification requires at least one attempt".into());
+        }
+        guard()?;
+        exact_revalidate()?;
+        guard()?;
+        if !activate()? {
+            return Err("macOS refused the target application activation request".into());
+        }
+        guard()?;
+        exact_revalidate()?;
+        guard()?;
+        raise()?;
+        guard()?;
+        exact_revalidate()?;
+        guard()?;
+        if !activate()? {
+            return Err("macOS refused target activation after AXRaise".into());
+        }
+        guard()?;
+
+        let mut last_focus_error = None;
+        for attempt in 0..attempts {
+            guard()?;
+            match focused() {
+                Ok(true) => {
+                    guard()?;
+                    exact_revalidate()?;
+                    guard()?;
+                    match focused() {
+                        Ok(true) => {
+                            guard()?;
+                            return Ok(());
+                        }
+                        Ok(false) => {}
+                        Err(error) => last_focus_error = Some(error),
+                    }
+                }
+                Ok(false) => {}
+                Err(error) => last_focus_error = Some(error),
+            }
+            if attempt + 1 < attempts {
+                wait();
+            }
+        }
+        Err(last_focus_error.map_or_else(
+            || {
+                "macOS did not make the exact selected window frontmost and focused within the bounded verification period".into()
+            },
+            |error| format!("macOS exact-window focus verification failed: {error}"),
+        ))
+    }
+
+    fn require_retained_focus_guard(
+        retained: &RetainedMacSelection,
+        lifecycle_epoch: &AtomicU64,
+    ) -> Result<(), String> {
+        super::require_native_permission(NativePermission::Accessibility)?;
+        super::require_native_permission(NativePermission::EventPosting)?;
+        let current_user_session_id = query_active_session_user_id()?;
+        if current_user_session_id != retained.snapshot.provenance.user_session_id {
+            return Err("saved macOS target belongs to a different login session".into());
+        }
+        if lifecycle_epoch.load(Ordering::SeqCst) != retained.snapshot.provenance.lifecycle_epoch {
+            return Err(
+                "macOS target selection is stale after an app or login-session transition; select it again"
+                    .into(),
+            );
+        }
+        let current_identity = process_identity_from_application(
+            retained.snapshot.identity.process_id,
+            &retained.application,
+        )
+        .ok_or_else(|| "retained macOS target process identity is incomplete".to_string())?;
+        if !super::durable_process_identity_matches(&current_identity, &retained.snapshot.identity)
+        {
+            return Err("retained macOS target process identity changed".into());
+        }
+        if lifecycle_epoch.load(Ordering::SeqCst) != retained.snapshot.provenance.lifecycle_epoch {
+            return Err(
+                "macOS target selection changed during focus verification; select it again".into(),
+            );
+        }
+        Ok(())
+    }
+
+    fn require_retained_focus_preconditions(
+        retained: &RetainedMacSelection,
+        lifecycle_epoch: &AtomicU64,
+        continue_focus: &dyn Fn() -> Result<(), String>,
+    ) -> Result<(), String> {
+        continue_focus()?;
+        require_retained_focus_guard(retained, lifecycle_epoch)?;
+        revalidate_retained_selection_with_probe(retained, continue_focus)?;
+        continue_focus()?;
+        require_retained_focus_guard(retained, lifecycle_epoch)
+    }
+
+    fn focus_and_verify_retained_selection(
+        retained: &RetainedMacSelection,
+        lifecycle_epoch: &AtomicU64,
+        cancelled: &dyn Fn() -> bool,
+        deadline: Instant,
+    ) -> Result<(), String> {
+        let pid = i32::try_from(retained.snapshot.identity.process_id)
+            .map_err(|_| "macOS target process ID did not fit the Accessibility API".to_string())?;
+        let ax_application = unsafe { AXUIElement::new_application(pid) };
+        set_ax_messaging_timeout(&ax_application)?;
+        let continue_focus = || {
+            if cancelled() {
+                Err("macOS target operation was cancelled or emergency-stopped".into())
+            } else if Instant::now() >= deadline {
+                Err("macOS exact-window focus operation exceeded its bounded deadline".into())
+            } else {
+                Ok(())
+            }
+        };
+        run_focus_sequence(
+            FOCUS_VERIFICATION_ATTEMPTS,
+            || require_retained_focus_preconditions(retained, lifecycle_epoch, &continue_focus),
+            || {
+                continue_focus()?;
+                require_retained_focus_guard(retained, lifecycle_epoch)
+            },
+            || {
+                Ok(retained
+                    .application
+                    .activateWithOptions(NSApplicationActivationOptions::empty()))
+            },
+            || {
+                let raise = CFString::from_static_str("AXRaise");
+                let error = unsafe { retained.ax_window.perform_action(&raise) };
+                if error == AXError::Success {
+                    Ok(())
+                } else {
+                    Err(format!("AXRaise was refused with AX error {}", error.0))
+                }
+            },
+            || {
+                if !retained.application.isActive() {
+                    return Ok(false);
+                }
+                let focused = ax_copy_attribute(&ax_application, "AXFocusedWindow")?
+                    .downcast::<AXUIElement>()
+                    .map_err(|_| "AXFocusedWindow was not an AXUIElement".to_string())?;
+                Ok(ax_elements_equal(&focused, &retained.ax_window)
+                    && retained.application.isActive())
+            },
+            || {
+                CFRunLoop::run_in_mode(
+                    unsafe { kCFRunLoopDefaultMode },
+                    FOCUS_RUN_LOOP_SLICE_SECONDS,
+                    false,
+                );
+            },
+        )
     }
 
     fn unique_discovery_candidate(target_id: &str) -> Result<MacTargetCandidate, String> {
@@ -1398,6 +1579,14 @@ mod native_scaffolding {
     }
 
     fn revalidate_retained_selection(retained: &RetainedMacSelection) -> Result<(), String> {
+        revalidate_retained_selection_with_probe(retained, &|| Ok(()))
+    }
+
+    fn revalidate_retained_selection_with_probe(
+        retained: &RetainedMacSelection,
+        continue_operation: &dyn Fn() -> Result<(), String>,
+    ) -> Result<(), String> {
+        continue_operation()?;
         let snapshot = &retained.snapshot;
         let current_identity =
             process_identity_from_application(snapshot.identity.process_id, &retained.application)
@@ -1408,11 +1597,13 @@ mod native_scaffolding {
             return Err("retained macOS target process identity changed".into());
         }
 
+        continue_operation()?;
         let observation = unique_cg_window_for_correlation(
             query_window_observations()?,
             snapshot.observation.window_id,
             snapshot.observation.owner_pid,
         )?;
+        continue_operation()?;
         let queried_identity = super::query_process_identity(snapshot.identity.process_id)
             .ok_or_else(|| "current macOS target process identity is incomplete".to_string())?;
         if !super::durable_process_identity_matches(&queried_identity, &snapshot.identity) {
@@ -1423,7 +1614,9 @@ mod native_scaffolding {
 
         let pid = i32::try_from(snapshot.identity.process_id)
             .map_err(|_| "macOS target process ID did not fit the Accessibility API".to_string())?;
+        continue_operation()?;
         let elements = ax_target_elements(pid)?;
+        continue_operation()?;
         let retained_is_current = elements
             .iter()
             .any(|element| ax_elements_equal(element, &retained.ax_window));
@@ -1434,10 +1627,12 @@ mod native_scaffolding {
         }
         let mut matching = 0;
         for element in &elements {
+            continue_operation()?;
             if ax_window_correlates(element, pid, observation.bounds)? {
                 matching += 1;
             }
         }
+        continue_operation()?;
         if matching != 1 || !ax_window_correlates(&retained.ax_window, pid, observation.bounds)? {
             return Err(if matching > 1 {
                 "retained macOS target Accessibility correlation became ambiguous".into()
@@ -1450,11 +1645,30 @@ mod native_scaffolding {
 
     fn ax_target_elements(target_pid: i32) -> Result<Vec<CFRetained<AXUIElement>>, String> {
         let application = unsafe { AXUIElement::new_application(target_pid) };
+        set_ax_messaging_timeout(&application)?;
         let windows = ax_copy_attribute(&application, "AXWindows")?
             .downcast::<CFArray>()
             .map_err(|_| "AXWindows was not a CFArray".to_string())?;
         let windows = unsafe { windows.cast_unchecked::<AXUIElement>() };
-        Ok(windows.iter().collect())
+        windows
+            .iter()
+            .map(|window| {
+                set_ax_messaging_timeout(&window)?;
+                Ok(window)
+            })
+            .collect()
+    }
+
+    fn set_ax_messaging_timeout(element: &AXUIElement) -> Result<(), String> {
+        let error = unsafe { element.set_messaging_timeout(AX_MESSAGING_TIMEOUT_SECONDS) };
+        if error == AXError::Success {
+            Ok(())
+        } else {
+            Err(format!(
+                "failed to bound the Accessibility messaging timeout with AX error {}",
+                error.0
+            ))
+        }
     }
 
     fn ax_window_correlates(
@@ -2230,6 +2444,57 @@ mod native_scaffolding {
             }
         }
 
+        #[allow(dead_code)] // Connected to schema-v2 playback after target UI migration.
+        pub(crate) fn focus_and_verify_target(
+            &self,
+            target: SchemaV2WindowTarget,
+            cancelled: CancellationProbe,
+        ) -> Result<(), String> {
+            self.require_target_lifecycle_observation()?;
+            let registry = self.target_registry.clone();
+            let epoch = self.state.target_session_epoch.clone();
+            let deadline = Instant::now() + FOCUS_OPERATION_TIMEOUT;
+            if let Some(marker) = MainThreadMarker::new() {
+                let retained = resolve_registered_target(marker, registry, &target)?;
+                return focus_and_verify_retained_selection(
+                    &retained,
+                    &epoch,
+                    cancelled.as_ref(),
+                    deadline,
+                );
+            }
+            let bridge_cancelled = cancelled.clone();
+            match run_on_main_thread_bounded(
+                &self.app,
+                START_TIMEOUT,
+                bridge_cancelled,
+                move |gate| {
+                    let marker = MainThreadMarker::new().ok_or_else(|| {
+                        "macOS exact-window focus did not run on the main thread".to_string()
+                    })?;
+                    if Instant::now() >= deadline {
+                        return Err(
+                            "macOS exact-window focus expired before reaching the main thread"
+                                .to_string(),
+                        );
+                    }
+                    let retained = resolve_registered_target(marker, registry, &target)?;
+                    let focus_gate = gate.clone();
+                    gate.commit(|| {
+                        focus_and_verify_retained_selection(
+                            &retained,
+                            &epoch,
+                            &|| focus_gate.is_cancelled(),
+                            deadline,
+                        )
+                    })
+                },
+            )? {
+                MainThreadBridgeOutcome::Completed(()) => Ok(()),
+                MainThreadBridgeOutcome::Pending(pending) => pending.wait(START_TIMEOUT),
+            }
+        }
+
         pub(crate) fn shutdown(&self) -> Result<(), String> {
             let mut errors = Vec::new();
             self.state
@@ -2328,6 +2593,19 @@ mod native_scaffolding {
                 .expect("target registry was initialized")
                 .get(marker),
         )
+    }
+
+    fn resolve_registered_target(
+        marker: MainThreadMarker,
+        registry: Arc<Mutex<Option<MainThreadBound<TargetSelectionRegistry>>>>,
+        target: &SchemaV2WindowTarget,
+    ) -> Result<Arc<RetainedMacSelection>, String> {
+        let registry = registry.lock();
+        let registry = registry.as_ref().ok_or_else(|| {
+            "saved macOS target is stale; select the exact window again in this app session"
+                .to_string()
+        })?;
+        registry.get(marker).resolve(target)
     }
 
     fn clear_target_registry(
@@ -2817,9 +3095,9 @@ mod native_scaffolding {
         use super::super::NativePermission;
         use super::{
             classify_session_facts, permission_settings_url, query_secure_input,
-            EnvironmentCapabilityState, EnvironmentEvent, EnvironmentEventCommand,
-            EnvironmentEventRuntime, EnvironmentState, NativeRunLoopThread,
-            PermissionCapabilitySet, SecureInputMonitor,
+            run_focus_sequence, EnvironmentCapabilityState, EnvironmentEvent,
+            EnvironmentEventCommand, EnvironmentEventRuntime, EnvironmentState,
+            NativeRunLoopThread, PermissionCapabilitySet, SecureInputMonitor,
         };
         use crate::model::{
             PermissionCapability, PermissionCapabilityState, SecureInputCapability,
@@ -2867,6 +3145,191 @@ mod native_scaffolding {
                 permission_settings_url(NativePermission::EventPosting),
                 permission_settings_url(NativePermission::Accessibility),
             );
+        }
+
+        #[test]
+        fn focus_sequence_revalidates_around_mutations_and_final_proof() {
+            let events = std::cell::RefCell::new(Vec::new());
+            let focus_attempt = std::cell::Cell::new(0);
+            run_focus_sequence(
+                3,
+                || {
+                    events.borrow_mut().push("revalidate");
+                    Ok(())
+                },
+                || Ok(()),
+                || {
+                    events.borrow_mut().push("activate");
+                    Ok(true)
+                },
+                || {
+                    events.borrow_mut().push("raise");
+                    Ok(())
+                },
+                || {
+                    events.borrow_mut().push("focused");
+                    let next = focus_attempt.get() + 1;
+                    focus_attempt.set(next);
+                    Ok(next >= 2)
+                },
+                || events.borrow_mut().push("wait"),
+            )
+            .unwrap();
+
+            assert_eq!(
+                events.into_inner(),
+                [
+                    "revalidate",
+                    "activate",
+                    "revalidate",
+                    "raise",
+                    "revalidate",
+                    "activate",
+                    "focused",
+                    "wait",
+                    "focused",
+                    "revalidate",
+                    "focused",
+                ]
+            );
+        }
+
+        #[test]
+        fn focus_sequence_cancellation_prevents_native_mutation() {
+            let activations = std::cell::Cell::new(0);
+            let raises = std::cell::Cell::new(0);
+            let error = run_focus_sequence(
+                1,
+                || Ok(()),
+                || Err("macOS target operation was cancelled or emergency-stopped".into()),
+                || {
+                    activations.set(activations.get() + 1);
+                    Ok(true)
+                },
+                || {
+                    raises.set(raises.get() + 1);
+                    Ok(())
+                },
+                || Ok(true),
+                || {},
+            )
+            .unwrap_err();
+
+            assert!(error.contains("cancelled or emergency-stopped"));
+            assert_eq!(activations.get(), 0);
+            assert_eq!(raises.get(), 0);
+        }
+
+        #[test]
+        fn focus_sequence_cancellation_after_activation_prevents_ax_raise() {
+            let cancelled = std::cell::Cell::new(false);
+            let raises = std::cell::Cell::new(0);
+            let error = run_focus_sequence(
+                1,
+                || Ok(()),
+                || {
+                    if cancelled.get() {
+                        Err("macOS target operation was cancelled or emergency-stopped".into())
+                    } else {
+                        Ok(())
+                    }
+                },
+                || {
+                    cancelled.set(true);
+                    Ok(true)
+                },
+                || {
+                    raises.set(raises.get() + 1);
+                    Ok(())
+                },
+                || Ok(true),
+                || {},
+            )
+            .unwrap_err();
+
+            assert!(error.contains("cancelled or emergency-stopped"));
+            assert_eq!(raises.get(), 0);
+        }
+
+        #[test]
+        fn focus_sequence_bounds_focus_refusal_without_fallback() {
+            let focus_attempts = std::cell::Cell::new(0);
+            let waits = std::cell::Cell::new(0);
+            let error = run_focus_sequence(
+                3,
+                || Ok(()),
+                || Ok(()),
+                || Ok(true),
+                || Ok(()),
+                || {
+                    focus_attempts.set(focus_attempts.get() + 1);
+                    Ok(false)
+                },
+                || waits.set(waits.get() + 1),
+            )
+            .unwrap_err();
+
+            assert!(error.contains("bounded verification period"));
+            assert_eq!(focus_attempts.get(), 3);
+            assert_eq!(waits.get(), 2);
+        }
+
+        #[test]
+        fn focus_sequence_reproves_focus_after_final_exact_revalidation() {
+            let focus_checks = std::cell::Cell::new(0);
+            let exact_checks = std::cell::Cell::new(0);
+            run_focus_sequence(
+                3,
+                || {
+                    exact_checks.set(exact_checks.get() + 1);
+                    Ok(())
+                },
+                || Ok(()),
+                || Ok(true),
+                || Ok(()),
+                || {
+                    let next = focus_checks.get() + 1;
+                    focus_checks.set(next);
+                    Ok(next != 2)
+                },
+                || {},
+            )
+            .unwrap();
+
+            assert_eq!(focus_checks.get(), 4);
+            assert_eq!(exact_checks.get(), 5);
+        }
+
+        #[test]
+        fn focus_sequence_stops_when_deadline_expires_during_polling() {
+            let expired = std::cell::Cell::new(false);
+            let focus_checks = std::cell::Cell::new(0);
+            let error = run_focus_sequence(
+                50,
+                || Ok(()),
+                || {
+                    if expired.get() {
+                        Err(
+                            "macOS exact-window focus operation exceeded its bounded deadline"
+                                .into(),
+                        )
+                    } else {
+                        Ok(())
+                    }
+                },
+                || Ok(true),
+                || Ok(()),
+                || {
+                    focus_checks.set(focus_checks.get() + 1);
+                    expired.set(true);
+                    Ok(false)
+                },
+                || {},
+            )
+            .unwrap_err();
+
+            assert!(error.contains("bounded deadline"));
+            assert_eq!(focus_checks.get(), 1);
         }
 
         #[test]
