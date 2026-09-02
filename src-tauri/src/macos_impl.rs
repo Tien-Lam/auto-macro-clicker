@@ -1175,7 +1175,10 @@ mod native_scaffolding {
         kCFRunLoopDefaultMode, CFArray, CFBoolean, CFDictionary, CFRetained, CFRunLoop, CFString,
         CFType, CGPoint, CGSize,
     };
-    use objc2_core_graphics::CGSessionCopyCurrentDictionary;
+    use objc2_core_graphics::{
+        CGDisplayBounds, CGDisplayPixelsHigh, CGDisplayPixelsWide, CGEvent, CGGetActiveDisplayList,
+        CGMainDisplayID, CGSessionCopyCurrentDictionary,
+    };
     use objc2_foundation::{NSNotification, NSNotificationCenter, NSString, NSURL};
     use parking_lot::{Mutex, RwLock};
     use tauri::AppHandle;
@@ -1193,13 +1196,17 @@ mod native_scaffolding {
         CapabilityChangedHandler, EnvironmentCapabilitySnapshot, PermissionLossHandler,
         UnsafeTransitionHandler,
     };
+    use crate::schema_v2::{
+        classify_macos_pointer_mapping, SchemaV2DisplayBounds, SchemaV2DisplaySnapshot,
+        SchemaV2DisplayTopology, SchemaV2PointerMappingStatus, SchemaV2PointerPosition,
+    };
 
     use super::{
         dictionary_i64, process_identity_from_application, query_macos_candidates,
         query_native_permission, query_retained_process_identity, query_window_observations,
-        unique_cg_window_for_correlation, window_bounds_match, MacProcessIdentity,
-        MacTargetCandidate, MacWindowBounds, MacWindowObservation, NativePermission,
-        NativePermissionStatus, SchemaV2WindowTarget, SessionBoundTargetRegistry,
+        unique_cg_window_for_correlation, valid_window_bounds, window_bounds_match,
+        MacProcessIdentity, MacTargetCandidate, MacWindowBounds, MacWindowObservation,
+        NativePermission, NativePermissionStatus, SchemaV2WindowTarget, SessionBoundTargetRegistry,
         TargetSessionProvenance,
     };
 
@@ -1212,7 +1219,11 @@ mod native_scaffolding {
     const FOCUS_VERIFICATION_ATTEMPTS: usize = 50;
     const FOCUS_RUN_LOOP_SLICE_SECONDS: f64 = 0.01;
     const FOCUS_OPERATION_TIMEOUT: Duration = Duration::from_millis(1_500);
+    const POINTER_OPERATION_TIMEOUT: Duration = Duration::from_millis(1_500);
     const AX_MESSAGING_TIMEOUT_SECONDS: f32 = 0.1;
+    const POINTER_READBACK_TOLERANCE_POINTS: f64 = 0.5;
+
+    type PointerDispatch = Box<dyn FnOnce() -> Result<(), String> + Send>;
 
     #[allow(dead_code)] // Exposed when the renderer selection command lands in TIE-177.
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1488,6 +1499,38 @@ mod native_scaffolding {
         require_retained_focus_guard(retained, lifecycle_epoch)
     }
 
+    fn require_retained_active_focus(retained: &RetainedMacSelection) -> Result<(), String> {
+        if !retained.application.isActive() {
+            return require_active_focus_policy(false, false, false);
+        }
+        let pid = i32::try_from(retained.snapshot.identity.process_id)
+            .map_err(|_| "macOS target process ID did not fit the Accessibility API".to_string())?;
+        let application = unsafe { AXUIElement::new_application(pid) };
+        set_ax_messaging_timeout(&application)?;
+        let focused = ax_copy_attribute(&application, "AXFocusedWindow")?
+            .downcast::<AXUIElement>()
+            .map_err(|_| "AXFocusedWindow was not an AXUIElement".to_string())?;
+        require_active_focus_policy(
+            true,
+            ax_elements_equal(&focused, &retained.ax_window),
+            retained.application.isActive(),
+        )
+    }
+
+    fn require_active_focus_policy(
+        application_was_active: bool,
+        focused_window_matches: bool,
+        application_is_still_active: bool,
+    ) -> Result<(), String> {
+        if !application_was_active {
+            return Err("selected macOS target application is no longer active".into());
+        }
+        if !focused_window_matches || !application_is_still_active {
+            return Err("selected macOS target window is no longer exactly focused".into());
+        }
+        Ok(())
+    }
+
     fn focus_and_verify_retained_selection(
         retained: &RetainedMacSelection,
         lifecycle_epoch: &AtomicU64,
@@ -1546,6 +1589,357 @@ mod native_scaffolding {
                 );
             },
         )
+    }
+
+    #[allow(dead_code)] // Composed with the real pointer move by TIE-171.
+    fn run_pointer_move_sequence(
+        cancelled: &dyn Fn() -> bool,
+        mut validate_before_move: impl FnMut() -> Result<(), String>,
+        mut move_pointer: impl FnMut() -> Result<(), String>,
+        mut read_pointer: impl FnMut() -> Result<(f64, f64), String>,
+        mut validate_after_move: impl FnMut((f64, f64)) -> Result<(), String>,
+        dispatch_action: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        require_pointer_not_cancelled(cancelled)?;
+        validate_before_move()?;
+        require_pointer_not_cancelled(cancelled)?;
+        move_pointer()?;
+        require_pointer_not_cancelled(cancelled)?;
+        let observed = read_pointer()?;
+        require_pointer_not_cancelled(cancelled)?;
+        validate_after_move(observed)?;
+        require_pointer_not_cancelled(cancelled)?;
+        dispatch_action()
+    }
+
+    fn require_pointer_not_cancelled(cancelled: &dyn Fn() -> bool) -> Result<(), String> {
+        if cancelled() {
+            Err("macOS pointer action was cancelled or emergency-stopped".into())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn require_pointer_operation_continues(
+        cancelled: &dyn Fn() -> bool,
+        deadline: Instant,
+    ) -> Result<(), String> {
+        require_pointer_not_cancelled(cancelled)?;
+        if Instant::now() >= deadline {
+            Err("macOS pointer validation exceeded its bounded deadline".into())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn current_display_topology() -> Result<SchemaV2DisplayTopology, String> {
+        let mut last_error = None;
+        for _ in 0..3 {
+            let first = match read_display_topology_snapshot() {
+                Ok(snapshot) => snapshot,
+                Err(error) => {
+                    last_error = Some(error);
+                    continue;
+                }
+            };
+            let second = match read_display_topology_snapshot() {
+                Ok(snapshot) => snapshot,
+                Err(error) => {
+                    last_error = Some(error);
+                    continue;
+                }
+            };
+            if first.fingerprint() == second.fingerprint() {
+                return Ok(second);
+            }
+            last_error = Some("active display topology changed while it was inspected".into());
+        }
+        Err(last_error
+            .unwrap_or_else(|| "active display topology could not be captured coherently".into()))
+    }
+
+    fn read_display_topology_snapshot() -> Result<SchemaV2DisplayTopology, String> {
+        let mut count = 0;
+        let count_error = unsafe { CGGetActiveDisplayList(0, std::ptr::null_mut(), &mut count) };
+        if count_error.0 != 0 || count == 0 {
+            return Err(format!(
+                "active display topology could not be enumerated (CG error {})",
+                count_error.0
+            ));
+        }
+        let mut display_ids = vec![0; count as usize];
+        let list_error =
+            unsafe { CGGetActiveDisplayList(count, display_ids.as_mut_ptr(), &mut count) };
+        if list_error.0 != 0 || count == 0 {
+            return Err(format!(
+                "active display topology could not be read (CG error {})",
+                list_error.0
+            ));
+        }
+        display_ids.truncate(count as usize);
+        let main_display = CGMainDisplayID();
+        let displays = display_ids
+            .into_iter()
+            .map(|display_id| {
+                let bounds = CGDisplayBounds(display_id);
+                let pixels_wide = u32::try_from(CGDisplayPixelsWide(display_id)).map_err(|_| {
+                    "active display pixel width exceeded the schema-v2 range".to_string()
+                })?;
+                let pixels_high = u32::try_from(CGDisplayPixelsHigh(display_id)).map_err(|_| {
+                    "active display pixel height exceeded the schema-v2 range".to_string()
+                })?;
+                let width = bounds.size.width;
+                let height = bounds.size.height;
+                SchemaV2DisplaySnapshot::new(
+                    display_id,
+                    display_id == main_display,
+                    SchemaV2DisplayBounds::new(bounds.origin.x, bounds.origin.y, width, height)?,
+                    pixels_wide,
+                    pixels_high,
+                    f64::from(pixels_wide) / width,
+                    f64::from(pixels_high) / height,
+                )
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let topology = SchemaV2DisplayTopology::new(displays)?;
+        let mut final_count = 0;
+        let final_count_error =
+            unsafe { CGGetActiveDisplayList(0, std::ptr::null_mut(), &mut final_count) };
+        if final_count_error.0 != 0 || final_count != count {
+            return Err("active display topology changed while it was inspected".into());
+        }
+        Ok(topology)
+    }
+
+    fn require_pointer_mapping(position: &SchemaV2PointerPosition) -> Result<(), String> {
+        let current = current_display_topology()?;
+        match classify_macos_pointer_mapping(position, &current) {
+            SchemaV2PointerMappingStatus::Exact => Ok(()),
+            SchemaV2PointerMappingStatus::TopologyChanged => {
+                Err("macOS pointer topology changed; re-record the pointer action".into())
+            }
+            SchemaV2PointerMappingStatus::OutOfBounds => {
+                Err("macOS pointer action point is outside every active display".into())
+            }
+            SchemaV2PointerMappingStatus::Ambiguous => {
+                Err("macOS pointer action point maps to more than one active display".into())
+            }
+        }
+    }
+
+    fn require_secure_input_clear() -> Result<(), String> {
+        let secure_input = query_secure_input();
+        if secure_input.state == SecureInputState::Clear {
+            Ok(())
+        } else {
+            Err("Secure Event Input is active; macOS pointer dispatch is refused".into())
+        }
+    }
+
+    fn pointer_points_match(left: (f64, f64), right: (f64, f64)) -> bool {
+        (left.0 - right.0).abs() <= POINTER_READBACK_TOLERANCE_POINTS
+            && (left.1 - right.1).abs() <= POINTER_READBACK_TOLERANCE_POINTS
+    }
+
+    fn require_pointer_readback(
+        position: &SchemaV2PointerPosition,
+        observed: (f64, f64),
+    ) -> Result<(), String> {
+        if !observed.0.is_finite() || !observed.1.is_finite() {
+            return Err("macOS cursor readback returned a non-finite point".into());
+        }
+        let expected = (position.x.get(), position.y.get());
+        if pointer_points_match(observed, expected) {
+            Ok(())
+        } else {
+            Err("macOS cursor was displaced before the targeted action could post".into())
+        }
+    }
+
+    fn current_cursor_point() -> Result<(f64, f64), String> {
+        let event = CGEvent::new(None)
+            .ok_or_else(|| "macOS cursor location could not be read".to_string())?;
+        let point = CGEvent::location(Some(&event));
+        if point.x.is_finite() && point.y.is_finite() {
+            Ok((point.x, point.y))
+        } else {
+            Err("macOS cursor location was not finite".into())
+        }
+    }
+
+    fn bounds_contains_point(bounds: MacWindowBounds, point: (f64, f64)) -> bool {
+        point.0 >= bounds.x
+            && point.0 < bounds.x + bounds.width
+            && point.1 >= bounds.y
+            && point.1 < bounds.y + bounds.height
+    }
+
+    fn require_cg_pointer_owner(
+        retained: &RetainedMacSelection,
+        point: (f64, f64),
+    ) -> Result<(), String> {
+        require_cg_pointer_owner_from(
+            query_window_observations()?,
+            retained.snapshot.observation.window_id,
+            retained.snapshot.identity.process_id,
+            point,
+        )
+    }
+
+    fn require_cg_pointer_owner_from(
+        observations: Vec<MacWindowObservation>,
+        selected_window_id: u32,
+        selected_process_id: u32,
+        point: (f64, f64),
+    ) -> Result<(), String> {
+        let owner = observations
+            .into_iter()
+            .find(|window| {
+                valid_window_bounds(window.bounds) && bounds_contains_point(window.bounds, point)
+            })
+            .ok_or_else(|| {
+                "macOS pointer destination has no inspectable on-screen owner".to_string()
+            })?;
+        if owner.window_id != selected_window_id
+            || owner.owner_pid != selected_process_id
+            || owner.layer != 0
+        {
+            return Err(
+                "macOS pointer destination is covered by a different on-screen surface".into(),
+            );
+        }
+        Ok(())
+    }
+
+    fn ax_role_is_protected(role: &str, subrole: Option<&str>) -> bool {
+        fn is_forbidden(value: &str) -> bool {
+            let value = value.to_ascii_lowercase();
+            value.contains("secure")
+                || matches!(
+                    value.as_str(),
+                    "axsheet"
+                        | "axpopover"
+                        | "axmenu"
+                        | "axmenubar"
+                        | "axdrawer"
+                        | "axsystemdialog"
+                )
+        }
+        is_forbidden(role) || subrole.is_some_and(is_forbidden)
+    }
+
+    fn require_ax_pointer_anchor_policy(
+        hit_process_id: i32,
+        expected_process_id: i32,
+        forbidden_destination: bool,
+        hit_is_selected: bool,
+        top_level_is_selected: bool,
+        window_is_selected: bool,
+    ) -> Result<(), String> {
+        if hit_process_id != expected_process_id {
+            return Err("macOS pointer destination belongs to a different application".into());
+        }
+        if forbidden_destination {
+            return Err(
+                "macOS pointer destination is protected or is a transient overlay and cannot be targeted"
+                    .into(),
+            );
+        }
+        if hit_is_selected {
+            return Ok(());
+        }
+        if !top_level_is_selected {
+            return Err(
+                "macOS pointer destination belongs to a different same-application surface".into(),
+            );
+        }
+        if !window_is_selected {
+            return Err(
+                "macOS pointer destination belongs to a different same-application window".into(),
+            );
+        }
+        Ok(())
+    }
+
+    fn require_ax_pointer_owner(
+        retained: &RetainedMacSelection,
+        point: (f64, f64),
+    ) -> Result<(), String> {
+        let system = unsafe { AXUIElement::new_system_wide() };
+        set_ax_messaging_timeout(&system)?;
+        let mut raw: *const AXUIElement = std::ptr::null();
+        let error = unsafe {
+            system.copy_element_at_position(point.0 as f32, point.1 as f32, NonNull::from(&mut raw))
+        };
+        if error != AXError::Success {
+            return Err(format!(
+                "macOS pointer destination could not be inspected (AX error {})",
+                error.0
+            ));
+        }
+        let raw = NonNull::new(raw.cast_mut()).ok_or_else(|| {
+            "macOS pointer destination inspection returned no element".to_string()
+        })?;
+        let hit = unsafe { CFRetained::from_raw(raw) };
+        set_ax_messaging_timeout(&hit)?;
+        let hit_pid = ax_element_pid(&hit)?;
+        let expected_pid = i32::try_from(retained.snapshot.identity.process_id)
+            .map_err(|_| "macOS target process ID did not fit the Accessibility API".to_string())?;
+        let role = ax_string_attribute(&hit, "AXRole")?
+            .ok_or_else(|| "macOS pointer destination role was unavailable".to_string())?;
+        let subrole = ax_optional_string_attribute(&hit, "AXSubrole")?;
+        let forbidden_destination = ax_role_is_protected(&role, subrole.as_deref());
+        let hit_is_selected = ax_elements_equal(&hit, &retained.ax_window);
+        let (top_level_is_selected, window_is_selected) = if hit_is_selected {
+            (true, true)
+        } else {
+            let top_level = ax_copy_attribute(&hit, "AXTopLevelUIElement")?
+                .downcast::<AXUIElement>()
+                .map_err(|_| "AXTopLevelUIElement was not an AXUIElement".to_string())?;
+            let window = ax_copy_attribute(&hit, "AXWindow")?
+                .downcast::<AXUIElement>()
+                .map_err(|_| "AXWindow was not an AXUIElement".to_string())?;
+            (
+                ax_elements_equal(&top_level, &retained.ax_window),
+                ax_elements_equal(&window, &retained.ax_window),
+            )
+        };
+        require_ax_pointer_anchor_policy(
+            hit_pid,
+            expected_pid,
+            forbidden_destination,
+            hit_is_selected,
+            top_level_is_selected,
+            window_is_selected,
+        )
+    }
+
+    fn require_pointer_destination(
+        retained: &RetainedMacSelection,
+        lifecycle_epoch: &AtomicU64,
+        position: &SchemaV2PointerPosition,
+        cancelled: &dyn Fn() -> bool,
+        deadline: Instant,
+    ) -> Result<(), String> {
+        require_pointer_operation_continues(cancelled, deadline)?;
+        require_retained_focus_guard(retained, lifecycle_epoch)?;
+        require_pointer_operation_continues(cancelled, deadline)?;
+        require_secure_input_clear()?;
+        require_pointer_mapping(position)?;
+        let point = (position.x.get(), position.y.get());
+        require_cg_pointer_owner(retained, point)?;
+        require_ax_pointer_owner(retained, point)?;
+        require_pointer_operation_continues(cancelled, deadline)?;
+        require_retained_focus_preconditions(retained, lifecycle_epoch, &|| {
+            require_pointer_operation_continues(cancelled, deadline)
+        })?;
+        require_secure_input_clear()?;
+        require_pointer_mapping(position)?;
+        require_retained_active_focus(retained)?;
+        require_cg_pointer_owner(retained, point)?;
+        require_ax_pointer_owner(retained, point)?;
+        require_pointer_operation_continues(cancelled, deadline)?;
+        require_retained_active_focus(retained)
     }
 
     fn unique_discovery_candidate(target_id: &str) -> Result<MacTargetCandidate, String> {
@@ -1726,6 +2120,28 @@ mod native_scaffolding {
             .downcast::<CFString>()
             .ok()
             .map(|value| value.to_string()))
+    }
+
+    fn ax_optional_string_attribute(
+        element: &AXUIElement,
+        attribute: &str,
+    ) -> Result<Option<String>, String> {
+        let attribute = CFString::from_str(attribute);
+        let mut raw: *const CFType = std::ptr::null();
+        let error = unsafe { element.copy_attribute_value(&attribute, NonNull::from(&mut raw)) };
+        if error == AXError::NoValue || error == AXError::AttributeUnsupported {
+            return Ok(None);
+        }
+        if error != AXError::Success {
+            return Err(format!("{attribute} failed with AX error {}", error.0));
+        }
+        let raw = NonNull::new(raw.cast_mut())
+            .ok_or_else(|| format!("{attribute} returned success with a null value"))?;
+        let value = unsafe { CFRetained::from_raw(raw) };
+        value
+            .downcast::<CFString>()
+            .map(|value| Some(value.to_string()))
+            .map_err(|_| format!("{attribute} was not a string"))
     }
 
     fn ax_frame(element: &AXUIElement) -> Result<MacWindowBounds, String> {
@@ -2495,6 +2911,77 @@ mod native_scaffolding {
             }
         }
 
+        #[allow(dead_code)] // Connected to schema-v2 pointer playback in TIE-171.
+        pub(crate) fn validate_pointer_before_move(
+            &self,
+            target: SchemaV2WindowTarget,
+            position: SchemaV2PointerPosition,
+            cancelled: CancellationProbe,
+        ) -> Result<(), String> {
+            self.validate_pointer_target(target, position, cancelled, None)
+        }
+
+        #[allow(dead_code)] // The injected dispatch remains unwired until TIE-171.
+        pub(crate) fn dispatch_validated_pointer_action(
+            &self,
+            target: SchemaV2WindowTarget,
+            position: SchemaV2PointerPosition,
+            cancelled: CancellationProbe,
+            dispatch: PointerDispatch,
+        ) -> Result<(), String> {
+            self.validate_pointer_target(target, position, cancelled, Some(dispatch))
+        }
+
+        fn validate_pointer_target(
+            &self,
+            target: SchemaV2WindowTarget,
+            position: SchemaV2PointerPosition,
+            cancelled: CancellationProbe,
+            dispatch: Option<PointerDispatch>,
+        ) -> Result<(), String> {
+            self.require_target_lifecycle_observation()?;
+            let registry = self.target_registry.clone();
+            let epoch = self.state.target_session_epoch.clone();
+            let deadline = Instant::now() + POINTER_OPERATION_TIMEOUT;
+            if let Some(marker) = MainThreadMarker::new() {
+                let retained = resolve_registered_target(marker, registry, &target)?;
+                return validate_pointer_target_now(
+                    &retained,
+                    &epoch,
+                    &position,
+                    cancelled.as_ref(),
+                    dispatch,
+                    deadline,
+                );
+            }
+            let bridge_cancelled = cancelled.clone();
+            match run_on_main_thread_bounded(
+                &self.app,
+                START_TIMEOUT,
+                bridge_cancelled,
+                move |gate| {
+                    let marker = MainThreadMarker::new().ok_or_else(|| {
+                        "macOS pointer validation did not run on the main thread".to_string()
+                    })?;
+                    let retained = resolve_registered_target(marker, registry, &target)?;
+                    let pointer_gate = gate.clone();
+                    gate.commit(|| {
+                        validate_pointer_target_now(
+                            &retained,
+                            &epoch,
+                            &position,
+                            &|| pointer_gate.is_cancelled(),
+                            dispatch,
+                            deadline,
+                        )
+                    })
+                },
+            )? {
+                MainThreadBridgeOutcome::Completed(()) => Ok(()),
+                MainThreadBridgeOutcome::Pending(pending) => pending.wait(START_TIMEOUT),
+            }
+        }
+
         pub(crate) fn shutdown(&self) -> Result<(), String> {
             let mut errors = Vec::new();
             self.state
@@ -2606,6 +3093,31 @@ mod native_scaffolding {
                 .to_string()
         })?;
         registry.get(marker).resolve(target)
+    }
+
+    fn validate_pointer_target_now(
+        retained: &RetainedMacSelection,
+        lifecycle_epoch: &AtomicU64,
+        position: &SchemaV2PointerPosition,
+        cancelled: &dyn Fn() -> bool,
+        dispatch: Option<PointerDispatch>,
+        deadline: Instant,
+    ) -> Result<(), String> {
+        require_pointer_operation_continues(cancelled, deadline)?;
+        let require_readback = dispatch.is_some();
+        if require_readback {
+            require_pointer_readback(position, current_cursor_point()?)?;
+        }
+        require_pointer_operation_continues(cancelled, deadline)?;
+        require_pointer_destination(retained, lifecycle_epoch, position, cancelled, deadline)?;
+        if require_readback {
+            require_pointer_readback(position, current_cursor_point()?)?;
+        }
+        require_pointer_operation_continues(cancelled, deadline)?;
+        if let Some(dispatch) = dispatch {
+            dispatch()?;
+        }
+        Ok(())
     }
 
     fn clear_target_registry(
@@ -3094,9 +3606,12 @@ mod native_scaffolding {
 
         use super::super::NativePermission;
         use super::{
-            classify_session_facts, permission_settings_url, query_secure_input,
-            run_focus_sequence, EnvironmentCapabilityState, EnvironmentEvent,
-            EnvironmentEventCommand, EnvironmentEventRuntime, EnvironmentState,
+            ax_role_is_protected, classify_session_facts, permission_settings_url,
+            pointer_points_match, query_secure_input, require_active_focus_policy,
+            require_ax_pointer_anchor_policy, require_cg_pointer_owner_from,
+            require_pointer_operation_continues, run_focus_sequence, run_pointer_move_sequence,
+            EnvironmentCapabilityState, EnvironmentEvent, EnvironmentEventCommand,
+            EnvironmentEventRuntime, EnvironmentState, MacWindowBounds, MacWindowObservation,
             NativeRunLoopThread, PermissionCapabilitySet, SecureInputMonitor,
         };
         use crate::model::{
@@ -3330,6 +3845,228 @@ mod native_scaffolding {
 
             assert!(error.contains("bounded deadline"));
             assert_eq!(focus_checks.get(), 1);
+        }
+
+        fn pointer_window(
+            window_id: u32,
+            owner_pid: u32,
+            layer: i64,
+            bounds: MacWindowBounds,
+        ) -> MacWindowObservation {
+            MacWindowObservation {
+                window_id,
+                owner_pid,
+                layer,
+                bounds,
+                title: Some("sensitive title must not enter errors".into()),
+            }
+        }
+
+        #[test]
+        fn cg_pointer_owner_rejects_covering_and_same_app_surfaces() {
+            let bounds = MacWindowBounds {
+                x: 0.0,
+                y: 0.0,
+                width: 200.0,
+                height: 100.0,
+            };
+            let selected = pointer_window(7, 41, 0, bounds);
+            assert!(
+                require_cg_pointer_owner_from(vec![selected.clone()], 7, 41, (50.0, 50.0),).is_ok()
+            );
+
+            for cover in [
+                pointer_window(8, 99, 0, bounds),
+                pointer_window(8, 41, 0, bounds),
+                pointer_window(8, 41, 3, bounds),
+            ] {
+                let error = require_cg_pointer_owner_from(
+                    vec![cover, selected.clone()],
+                    7,
+                    41,
+                    (50.0, 50.0),
+                )
+                .unwrap_err();
+                assert!(error.contains("covered by a different on-screen surface"));
+                assert!(!error.contains("sensitive title"));
+            }
+        }
+
+        #[test]
+        fn cg_pointer_owner_uses_half_open_window_bounds() {
+            let selected = pointer_window(
+                7,
+                41,
+                0,
+                MacWindowBounds {
+                    x: -100.0,
+                    y: 20.0,
+                    width: 200.0,
+                    height: 80.0,
+                },
+            );
+            assert!(
+                require_cg_pointer_owner_from(vec![selected.clone()], 7, 41, (-100.0, 20.0),)
+                    .is_ok()
+            );
+            assert!(
+                require_cg_pointer_owner_from(vec![selected], 7, 41, (100.0, 50.0))
+                    .unwrap_err()
+                    .contains("no inspectable")
+            );
+        }
+
+        #[test]
+        fn ax_pointer_anchor_policy_rejects_foreign_protected_and_overlay_hits() {
+            assert!(require_ax_pointer_anchor_policy(41, 41, false, false, true, true).is_ok());
+            assert!(
+                require_ax_pointer_anchor_policy(99, 41, false, false, true, true)
+                    .unwrap_err()
+                    .contains("different application")
+            );
+            assert!(
+                require_ax_pointer_anchor_policy(41, 41, true, false, true, true)
+                    .unwrap_err()
+                    .contains("protected")
+            );
+            assert!(
+                require_ax_pointer_anchor_policy(41, 41, false, false, false, true)
+                    .unwrap_err()
+                    .contains("same-application surface")
+            );
+            assert!(
+                require_ax_pointer_anchor_policy(41, 41, false, false, true, false)
+                    .unwrap_err()
+                    .contains("same-application window")
+            );
+            assert!(ax_role_is_protected("AXSecureTextField", None));
+            assert!(ax_role_is_protected("AXGroup", Some("AXPopover")));
+            assert!(ax_role_is_protected("AXMenu", None));
+        }
+
+        #[test]
+        fn pointer_move_sequence_reads_back_and_revalidates_after_move() {
+            let events = std::cell::RefCell::new(Vec::new());
+            run_pointer_move_sequence(
+                &|| false,
+                || {
+                    events.borrow_mut().push("before");
+                    Ok(())
+                },
+                || {
+                    events.borrow_mut().push("move");
+                    Ok(())
+                },
+                || {
+                    events.borrow_mut().push("read");
+                    Ok((20.0, 30.0))
+                },
+                |point| {
+                    events.borrow_mut().push("after");
+                    assert_eq!(point, (20.0, 30.0));
+                    Ok(())
+                },
+                || {
+                    events.borrow_mut().push("dispatch");
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                events.into_inner(),
+                ["before", "move", "read", "after", "dispatch"]
+            );
+        }
+
+        #[test]
+        fn pointer_move_sequence_cancellation_after_move_prevents_readback_and_post_gate() {
+            let cancelled = std::cell::Cell::new(false);
+            let read = std::cell::Cell::new(false);
+            let after = std::cell::Cell::new(false);
+            let dispatched = std::cell::Cell::new(false);
+            let error = run_pointer_move_sequence(
+                &|| cancelled.get(),
+                || Ok(()),
+                || {
+                    cancelled.set(true);
+                    Ok(())
+                },
+                || {
+                    read.set(true);
+                    Ok((0.0, 0.0))
+                },
+                |_| {
+                    after.set(true);
+                    Ok(())
+                },
+                || {
+                    dispatched.set(true);
+                    Ok(())
+                },
+            )
+            .unwrap_err();
+            assert!(error.contains("cancelled or emergency-stopped"));
+            assert!(!read.get());
+            assert!(!after.get());
+            assert!(!dispatched.get());
+        }
+
+        #[test]
+        fn pointer_move_sequence_cancellation_after_final_validation_prevents_dispatch() {
+            let cancelled = std::cell::Cell::new(false);
+            let dispatched = std::cell::Cell::new(false);
+            let error = run_pointer_move_sequence(
+                &|| cancelled.get(),
+                || Ok(()),
+                || Ok(()),
+                || Ok((0.0, 0.0)),
+                |_| {
+                    cancelled.set(true);
+                    Ok(())
+                },
+                || {
+                    dispatched.set(true);
+                    Ok(())
+                },
+            )
+            .unwrap_err();
+            assert!(error.contains("cancelled or emergency-stopped"));
+            assert!(!dispatched.get());
+        }
+
+        #[test]
+        fn exact_focus_policy_rejects_inactive_or_different_windows() {
+            assert!(require_active_focus_policy(true, true, true).is_ok());
+            assert!(require_active_focus_policy(false, true, true)
+                .unwrap_err()
+                .contains("application is no longer active"));
+            assert!(require_active_focus_policy(true, false, true)
+                .unwrap_err()
+                .contains("window is no longer exactly focused"));
+            assert!(require_active_focus_policy(true, true, false)
+                .unwrap_err()
+                .contains("window is no longer exactly focused"));
+        }
+
+        #[test]
+        fn pointer_deadline_prevents_late_dispatch_after_a_slow_gate() {
+            assert!(require_pointer_operation_continues(
+                &|| false,
+                std::time::Instant::now() + std::time::Duration::from_secs(1),
+            )
+            .is_ok());
+            assert!(require_pointer_operation_continues(
+                &|| false,
+                std::time::Instant::now() - std::time::Duration::from_millis(1),
+            )
+            .unwrap_err()
+            .contains("bounded deadline"));
+        }
+
+        #[test]
+        fn cursor_readback_tolerance_refuses_user_displacement() {
+            assert!(pointer_points_match((10.0, 20.0), (10.5, 19.5)));
+            assert!(!pointer_points_match((10.0, 20.0), (10.501, 20.0)));
         }
 
         #[test]
