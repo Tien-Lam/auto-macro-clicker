@@ -1,4 +1,11 @@
-use std::{collections::HashMap, marker::PhantomData, sync::Arc};
+use std::{
+    collections::HashMap,
+    marker::PhantomData,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
+};
 
 #[cfg(target_os = "macos")]
 use std::{ffi::c_void, sync::OnceLock};
@@ -40,6 +47,7 @@ use crate::{
 };
 
 const UNAVAILABLE: &str = "macOS native input is not enabled in this compatibility phase";
+const AX_FRAME_TOLERANCE_POINTS: f64 = 1.5;
 
 #[derive(Debug, Clone, PartialEq)]
 struct MacWindowObservation {
@@ -76,6 +84,14 @@ struct DiscoveredMacTarget {
     label: String,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+struct MacTargetCandidate {
+    observation: MacWindowObservation,
+    identity: MacProcessIdentity,
+    target_id: String,
+    label: String,
+}
+
 impl DiscoveredMacTarget {
     fn into_renderer_target(self) -> TargetWindow {
         TargetWindow::Macos {
@@ -90,8 +106,28 @@ fn build_macos_targets(
     observations: Vec<MacWindowObservation>,
     current_process_id: u32,
     opaque_salt: &[u8],
-    mut process_identity: impl FnMut(u32) -> Option<MacProcessIdentity>,
+    process_identity: impl FnMut(u32) -> Option<MacProcessIdentity>,
 ) -> Vec<DiscoveredMacTarget> {
+    build_macos_candidates(
+        observations,
+        current_process_id,
+        opaque_salt,
+        process_identity,
+    )
+    .into_iter()
+    .map(|candidate| DiscoveredMacTarget {
+        target_id: candidate.target_id,
+        label: candidate.label,
+    })
+    .collect()
+}
+
+fn build_macos_candidates(
+    observations: Vec<MacWindowObservation>,
+    current_process_id: u32,
+    opaque_salt: &[u8],
+    mut process_identity: impl FnMut(u32) -> Option<MacProcessIdentity>,
+) -> Vec<MacTargetCandidate> {
     let mut ordinals = HashMap::<(u32, String), usize>::new();
     let mut identities = HashMap::<u32, Option<MacProcessIdentity>>::new();
     let mut targets = Vec::new();
@@ -122,7 +158,12 @@ fn build_macos_targets(
             .or_insert(1);
         let target_id = opaque_target_id(opaque_salt, observation.window_id, &identity);
         let label = macos_target_label(&observation, &identity, *ordinal);
-        targets.push(DiscoveredMacTarget { target_id, label });
+        targets.push(MacTargetCandidate {
+            observation,
+            identity,
+            target_id,
+            label,
+        });
     }
 
     targets.sort_by(|left, right| {
@@ -134,12 +175,171 @@ fn build_macos_targets(
     targets
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TargetSessionProvenance {
+    process_instance_nonce: String,
+    lifecycle_epoch: u64,
+    user_session_id: String,
+}
+
+impl TargetSessionProvenance {
+    fn persisted_target_id(&self, selection_nonce: &str) -> String {
+        format!(
+            "macos-session:{}:{}:{}:selection:{}",
+            self.process_instance_nonce,
+            self.lifecycle_epoch,
+            self.user_session_id,
+            selection_nonce
+        )
+    }
+}
+
+struct SessionBoundTargetEntry<T> {
+    provenance: TargetSessionProvenance,
+    value: Arc<T>,
+}
+
+struct SessionBoundTargetRegistry<T> {
+    process_instance_nonce: String,
+    lifecycle_epoch: Arc<AtomicU64>,
+    entries: Mutex<HashMap<String, SessionBoundTargetEntry<T>>>,
+}
+
+impl<T> SessionBoundTargetRegistry<T> {
+    fn new(process_instance_nonce: String, lifecycle_epoch: Arc<AtomicU64>) -> Self {
+        Self {
+            process_instance_nonce,
+            lifecycle_epoch,
+            entries: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn capture_provenance(&self, user_session_id: String) -> TargetSessionProvenance {
+        TargetSessionProvenance {
+            process_instance_nonce: self.process_instance_nonce.clone(),
+            lifecycle_epoch: self.lifecycle_epoch.load(Ordering::SeqCst),
+            user_session_id,
+        }
+    }
+
+    fn insert_if_current(
+        &self,
+        selection_nonce: String,
+        provenance: TargetSessionProvenance,
+        value: T,
+    ) -> Result<Arc<T>, String> {
+        self.require_current(&provenance)?;
+        let mut entries = self.entries.lock();
+        self.require_current(&provenance)?;
+        if entries.contains_key(&selection_nonce) {
+            return Err("macOS target selection nonce was already registered".into());
+        }
+        let value = Arc::new(value);
+        entries.insert(
+            selection_nonce,
+            SessionBoundTargetEntry {
+                provenance,
+                value: value.clone(),
+            },
+        );
+        Ok(value)
+    }
+
+    fn resolve(&self, expected_persisted_target_id: &str) -> Result<Arc<T>, String> {
+        let entries = self.entries.lock();
+        let mut matching = entries.iter().filter(|(selection_nonce, entry)| {
+            entry.provenance.persisted_target_id(selection_nonce) == expected_persisted_target_id
+        });
+        let (_, entry) = matching.next().ok_or_else(|| {
+            "saved macOS target is stale; select the exact window again in this app session"
+                .to_string()
+        })?;
+        if matching.next().is_some() {
+            return Err("saved macOS target matched more than one retained selection".into());
+        }
+        self.require_current(&entry.provenance)?;
+        Ok(entry.value.clone())
+    }
+
+    fn invalidate_session(&self) {
+        self.lifecycle_epoch.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn clear(&self) {
+        self.invalidate_session();
+        self.entries.lock().clear();
+    }
+
+    fn require_current_provenance(
+        &self,
+        provenance: &TargetSessionProvenance,
+    ) -> Result<(), String> {
+        self.require_current(provenance)
+    }
+
+    fn require_current(&self, provenance: &TargetSessionProvenance) -> Result<(), String> {
+        if provenance.process_instance_nonce != self.process_instance_nonce
+            || provenance.lifecycle_epoch != self.lifecycle_epoch.load(Ordering::SeqCst)
+        {
+            Err(
+                "macOS target selection is stale after an app or login-session transition; select it again"
+                    .into(),
+            )
+        } else {
+            Ok(())
+        }
+    }
+}
+
 fn valid_window_bounds(bounds: MacWindowBounds) -> bool {
     [bounds.x, bounds.y, bounds.width, bounds.height]
         .into_iter()
         .all(f64::is_finite)
         && bounds.width > 0.0
         && bounds.height > 0.0
+}
+
+fn window_bounds_match(left: MacWindowBounds, right: MacWindowBounds) -> bool {
+    (left.x - right.x).abs() <= AX_FRAME_TOLERANCE_POINTS
+        && (left.y - right.y).abs() <= AX_FRAME_TOLERANCE_POINTS
+        && (left.width - right.width).abs() <= AX_FRAME_TOLERANCE_POINTS
+        && (left.height - right.height).abs() <= AX_FRAME_TOLERANCE_POINTS
+}
+
+fn unique_cg_window_for_correlation(
+    observations: Vec<MacWindowObservation>,
+    selected_window_id: u32,
+    owner_pid: u32,
+) -> Result<MacWindowObservation, String> {
+    let mut selected = observations.iter().filter(|observation| {
+        observation.window_id == selected_window_id
+            && observation.owner_pid == owner_pid
+            && observation.layer == 0
+            && valid_window_bounds(observation.bounds)
+    });
+    let selected_observation = selected
+        .next()
+        .cloned()
+        .ok_or_else(|| "selected Core Graphics window is no longer available".to_string())?;
+    if selected.next().is_some() {
+        return Err("selected Core Graphics window identity is ambiguous".into());
+    }
+    let same_frame_count = observations
+        .iter()
+        .filter(|observation| {
+            observation.owner_pid == owner_pid
+                && observation.layer == 0
+                && valid_window_bounds(observation.bounds)
+                && window_bounds_match(observation.bounds, selected_observation.bounds)
+        })
+        .count();
+    if same_frame_count != 1 {
+        return Err(
+            "Core Graphics window correlation is ambiguous for identical same-process bounds"
+                .into(),
+        );
+    }
+    Ok(selected_observation)
 }
 
 fn complete_process_identity(identity: &MacProcessIdentity, owner_pid: u32) -> bool {
@@ -150,6 +350,16 @@ fn complete_process_identity(identity: &MacProcessIdentity, owner_pid: u32) -> b
         && !identity.process_started_at.trim().is_empty()
         && absolute_path(&identity.bundle_path)
         && absolute_path(&identity.executable_path)
+}
+
+fn durable_process_identity_matches(left: &MacProcessIdentity, right: &MacProcessIdentity) -> bool {
+    complete_process_identity(left, left.process_id)
+        && complete_process_identity(right, right.process_id)
+        && left.process_id == right.process_id
+        && left.bundle_id == right.bundle_id
+        && left.bundle_path == right.bundle_path
+        && left.executable_path == right.executable_path
+        && left.process_started_at == right.process_started_at
 }
 
 fn absolute_path(value: &str) -> bool {
@@ -300,9 +510,8 @@ fn require_native_permission(permission: NativePermission) -> Result<(), String>
 
 #[cfg(target_os = "macos")]
 fn list_macos_targets() -> Result<Vec<TargetWindow>, String> {
-    let observations = query_window_observations()?;
     Ok(build_macos_targets(
-        observations,
+        query_window_observations()?,
         std::process::id(),
         process_target_salt(),
         query_process_identity,
@@ -321,6 +530,16 @@ fn list_macos_targets() -> Result<Vec<TargetWindow>, String> {
 fn process_target_salt() -> &'static [u8; 16] {
     static TARGET_SALT: OnceLock<[u8; 16]> = OnceLock::new();
     TARGET_SALT.get_or_init(|| *Uuid::new_v4().as_bytes())
+}
+
+#[cfg(target_os = "macos")]
+fn query_macos_candidates() -> Result<Vec<MacTargetCandidate>, String> {
+    Ok(build_macos_candidates(
+        query_window_observations()?,
+        std::process::id(),
+        process_target_salt(),
+        query_process_identity,
+    ))
 }
 
 #[cfg(target_os = "macos")]
@@ -420,8 +639,27 @@ fn dictionary_bounds(
 
 #[cfg(target_os = "macos")]
 fn query_process_identity(process_id: u32) -> Option<MacProcessIdentity> {
+    query_retained_process_identity(process_id).map(|(_, identity)| identity)
+}
+
+#[cfg(target_os = "macos")]
+fn query_retained_process_identity(
+    process_id: u32,
+) -> Option<(
+    objc2::rc::Retained<NSRunningApplication>,
+    MacProcessIdentity,
+)> {
     let pid = i32::try_from(process_id).ok()?;
     let application = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?;
+    let identity = process_identity_from_application(process_id, &application)?;
+    Some((application, identity))
+}
+
+#[cfg(target_os = "macos")]
+fn process_identity_from_application(
+    process_id: u32,
+    application: &NSRunningApplication,
+) -> Option<MacProcessIdentity> {
     if u32::try_from(application.processIdentifier()).ok()? != process_id {
         return None;
     }
@@ -620,9 +858,17 @@ impl<S> RecorderBackend for UnavailableRecorder<S> {
 
 #[cfg(test)]
 mod discovery_tests {
-    use std::{cell::Cell, collections::HashMap};
+    use std::{
+        cell::Cell,
+        collections::HashMap,
+        sync::{atomic::AtomicU64, Arc},
+    };
 
-    use super::{build_macos_targets, MacProcessIdentity, MacWindowBounds, MacWindowObservation};
+    use super::{
+        build_macos_candidates, build_macos_targets, durable_process_identity_matches,
+        unique_cg_window_for_correlation, MacProcessIdentity, MacWindowBounds,
+        MacWindowObservation, SessionBoundTargetRegistry,
+    };
 
     fn observation(window_id: u32, owner_pid: u32) -> MacWindowObservation {
         MacWindowObservation {
@@ -795,6 +1041,111 @@ mod discovery_tests {
         assert_eq!(targets.len(), 2);
         assert_eq!(query_count.get(), 1);
     }
+
+    #[test]
+    fn discovery_candidates_retain_complete_selection_inputs() {
+        let expected_observation = observation(7, 41);
+        let expected_identity = identity(41);
+        let candidates = build_macos_candidates(
+            vec![expected_observation.clone()],
+            99,
+            b"fixed salt",
+            |_| Some(expected_identity.clone()),
+        );
+
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].observation, expected_observation);
+        assert_eq!(candidates[0].identity, expected_identity);
+        assert!(candidates[0].target_id.starts_with("macos-target:"));
+    }
+
+    #[test]
+    fn retained_selection_requires_the_same_process_and_session_epoch() {
+        let epoch = Arc::new(AtomicU64::new(0));
+        let registry = SessionBoundTargetRegistry::new("process-a".into(), epoch);
+        let provenance = registry.capture_provenance("uid-501".into());
+        let persisted_id = provenance.persisted_target_id("selection-a");
+        registry
+            .insert_if_current("selection-a".into(), provenance, "retained")
+            .unwrap();
+
+        assert_eq!(
+            registry.resolve(&persisted_id).unwrap().as_ref(),
+            &"retained"
+        );
+        registry.invalidate_session();
+        assert!(registry
+            .resolve(&persisted_id)
+            .unwrap_err()
+            .contains("stale"));
+    }
+
+    #[test]
+    fn persisted_fields_cannot_recreate_a_missing_or_restarted_selection() {
+        let first_epoch = Arc::new(AtomicU64::new(0));
+        let first = SessionBoundTargetRegistry::new("process-a".into(), first_epoch);
+        let provenance = first.capture_provenance("uid-501".into());
+        let persisted_id = provenance.persisted_target_id("selection-a");
+        first
+            .insert_if_current("selection-a".into(), provenance, "retained")
+            .unwrap();
+
+        let restarted = SessionBoundTargetRegistry::<&str>::new(
+            "process-b".into(),
+            Arc::new(AtomicU64::new(0)),
+        );
+        let error = restarted.resolve(&persisted_id).unwrap_err();
+        assert!(error.contains("select the exact window again"));
+    }
+
+    #[test]
+    fn transition_during_selection_prevents_registry_commit() {
+        let registry =
+            SessionBoundTargetRegistry::new("process-a".into(), Arc::new(AtomicU64::new(0)));
+        let provenance = registry.capture_provenance("uid-501".into());
+        registry.invalidate_session();
+
+        assert!(registry
+            .insert_if_current("selection-a".into(), provenance, "retained")
+            .unwrap_err()
+            .contains("stale"));
+    }
+
+    #[test]
+    fn durable_process_identity_ignores_only_display_metadata() {
+        let baseline = identity(41);
+        let mut renamed = baseline.clone();
+        renamed.application_name = "Localized editor name".into();
+        assert!(durable_process_identity_matches(&baseline, &renamed));
+
+        let mut relaunched = baseline.clone();
+        relaunched.process_started_at = "launch-date:41d954fc50000000".into();
+        assert!(!durable_process_identity_matches(&baseline, &relaunched));
+    }
+
+    #[test]
+    fn cg_correlation_rejects_identical_same_process_window_bounds() {
+        let selected = observation(7, 41);
+        let same_process_peer = observation(8, 41);
+        let error =
+            unique_cg_window_for_correlation(vec![selected, same_process_peer], 7, 41).unwrap_err();
+        assert!(error.contains("ambiguous"));
+    }
+
+    #[test]
+    fn cg_correlation_ignores_foreign_process_bounds_but_requires_the_selected_id() {
+        let selected = observation(7, 41);
+        let foreign_peer = observation(8, 42);
+        assert_eq!(
+            unique_cg_window_for_correlation(vec![selected.clone(), foreign_peer], 7, 41,).unwrap(),
+            selected
+        );
+        assert!(
+            unique_cg_window_for_correlation(vec![observation(8, 41)], 7, 41)
+                .unwrap_err()
+                .contains("no longer available")
+        );
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -813,19 +1164,22 @@ mod native_scaffolding {
     use dispatch2::MainThreadBound;
     use objc2::{rc::Retained, runtime::AnyObject, MainThreadMarker};
     use objc2_app_kit::{
-        NSApplication, NSWorkspace, NSWorkspaceDidWakeNotification,
+        NSApplication, NSRunningApplication, NSWorkspace, NSWorkspaceDidWakeNotification,
         NSWorkspaceScreensDidSleepNotification, NSWorkspaceScreensDidWakeNotification,
         NSWorkspaceSessionDidBecomeActiveNotification,
         NSWorkspaceSessionDidResignActiveNotification, NSWorkspaceWillPowerOffNotification,
         NSWorkspaceWillSleepNotification,
     };
+    use objc2_application_services::{AXError, AXUIElement, AXValue, AXValueType};
     use objc2_core_foundation::{
-        kCFRunLoopDefaultMode, CFBoolean, CFDictionary, CFRetained, CFRunLoop, CFString, CFType,
+        kCFRunLoopDefaultMode, CFArray, CFBoolean, CFDictionary, CFRetained, CFRunLoop, CFString,
+        CFType, CGPoint, CGSize,
     };
     use objc2_core_graphics::CGSessionCopyCurrentDictionary;
     use objc2_foundation::{NSNotification, NSNotificationCenter, NSString, NSURL};
     use parking_lot::{Mutex, RwLock};
     use tauri::AppHandle;
+    use uuid::Uuid;
 
     use crate::lifecycle::{
         run_on_main_thread_bounded, CancellationProbe, MainThreadBridgeOutcome,
@@ -840,7 +1194,14 @@ mod native_scaffolding {
         UnsafeTransitionHandler,
     };
 
-    use super::{query_native_permission, NativePermission, NativePermissionStatus};
+    use super::{
+        dictionary_i64, process_identity_from_application, query_macos_candidates,
+        query_native_permission, query_retained_process_identity, query_window_observations,
+        unique_cg_window_for_correlation, window_bounds_match, MacProcessIdentity,
+        MacTargetCandidate, MacWindowBounds, MacWindowObservation, NativePermission,
+        NativePermissionStatus, SchemaV2WindowTarget, SessionBoundTargetRegistry,
+        TargetSessionProvenance,
+    };
 
     const START_TIMEOUT: Duration = Duration::from_secs(2);
     const STOP_TIMEOUT: Duration = Duration::from_secs(2);
@@ -848,6 +1209,340 @@ mod native_scaffolding {
     const PERMISSION_POLL_INTERVAL: Duration = Duration::from_millis(500);
     const CONTROL_POLL_INTERVAL: Duration = Duration::from_millis(10);
     const RUN_LOOP_SLICE_SECONDS: f64 = 0.01;
+
+    #[allow(dead_code)] // Exposed when the renderer selection command lands in TIE-177.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(crate) struct MacTargetSelection {
+        pub(crate) label: String,
+        pub(crate) target: SchemaV2WindowTarget,
+    }
+
+    struct MacSelectionSnapshot {
+        selection_nonce: String,
+        provenance: TargetSessionProvenance,
+        observation: MacWindowObservation,
+        identity: MacProcessIdentity,
+        label: String,
+        target: SchemaV2WindowTarget,
+    }
+
+    struct RetainedMacSelection {
+        snapshot: MacSelectionSnapshot,
+        application: Retained<NSRunningApplication>,
+        ax_window: CFRetained<AXUIElement>,
+    }
+
+    struct PreparedMacSelection {
+        selection_nonce: String,
+        provenance: TargetSessionProvenance,
+        retained: RetainedMacSelection,
+        selection: MacTargetSelection,
+    }
+
+    struct TargetSelectionRegistry {
+        retained: SessionBoundTargetRegistry<RetainedMacSelection>,
+    }
+
+    impl TargetSelectionRegistry {
+        fn new(lifecycle_epoch: Arc<AtomicU64>) -> Self {
+            Self {
+                retained: SessionBoundTargetRegistry::new(
+                    Uuid::new_v4().simple().to_string(),
+                    lifecycle_epoch,
+                ),
+            }
+        }
+
+        fn select(&self, discovery_target_id: &str) -> Result<MacTargetSelection, String> {
+            let prepared = self.prepare_selection(discovery_target_id)?;
+            self.commit_selection(prepared)
+        }
+
+        fn prepare_selection(
+            &self,
+            discovery_target_id: &str,
+        ) -> Result<PreparedMacSelection, String> {
+            super::require_native_permission(NativePermission::Accessibility)?;
+            let user_session_id = query_active_session_user_id()?;
+            let provenance = self.retained.capture_provenance(user_session_id);
+            let mut candidate = unique_discovery_candidate(discovery_target_id)?;
+            let (application, retained_identity) = query_retained_process_identity(
+                candidate.identity.process_id,
+            )
+            .ok_or_else(|| {
+                "macOS target process identity became incomplete during selection".to_string()
+            })?;
+            if !super::durable_process_identity_matches(&retained_identity, &candidate.identity) {
+                return Err("macOS target process identity changed during selection".into());
+            }
+            candidate.observation = unique_cg_window_for_correlation(
+                query_window_observations()?,
+                candidate.observation.window_id,
+                candidate.identity.process_id,
+            )?;
+            let ax_window = unique_ax_window(&candidate)?;
+            let selection_nonce = Uuid::new_v4().simple().to_string();
+            let persisted_target_id = provenance.persisted_target_id(&selection_nonce);
+            let title = candidate.observation.title.clone().unwrap_or_default();
+            let target = SchemaV2WindowTarget::Macos {
+                window_id: candidate.observation.window_id,
+                process_id: candidate.identity.process_id,
+                bundle_id: candidate.identity.bundle_id.clone(),
+                executable_path: candidate.identity.executable_path.clone(),
+                process_started_at: candidate.identity.process_started_at.clone(),
+                user_session_id: persisted_target_id,
+                title,
+            };
+            let retained = RetainedMacSelection {
+                snapshot: MacSelectionSnapshot {
+                    selection_nonce: selection_nonce.clone(),
+                    provenance: provenance.clone(),
+                    observation: candidate.observation,
+                    identity: candidate.identity,
+                    label: candidate.label,
+                    target: target.clone(),
+                },
+                application,
+                ax_window,
+            };
+            revalidate_retained_selection(&retained)?;
+            let selection = MacTargetSelection {
+                label: retained.snapshot.label.clone(),
+                target,
+            };
+            Ok(PreparedMacSelection {
+                selection_nonce,
+                provenance,
+                retained,
+                selection,
+            })
+        }
+
+        fn commit_selection(
+            &self,
+            prepared: PreparedMacSelection,
+        ) -> Result<MacTargetSelection, String> {
+            self.retained.insert_if_current(
+                prepared.selection_nonce,
+                prepared.provenance,
+                prepared.retained,
+            )?;
+            Ok(prepared.selection)
+        }
+
+        fn resolve_and_revalidate(
+            &self,
+            target: &SchemaV2WindowTarget,
+        ) -> Result<Arc<RetainedMacSelection>, String> {
+            let SchemaV2WindowTarget::Macos {
+                user_session_id, ..
+            } = target
+            else {
+                return Err("macOS target registry rejected a foreign platform target".into());
+            };
+            let retained = self.retained.resolve(user_session_id)?;
+            if retained
+                .snapshot
+                .provenance
+                .persisted_target_id(&retained.snapshot.selection_nonce)
+                != *user_session_id
+            {
+                return Err("saved macOS target selection nonce is inconsistent".into());
+            }
+            if retained.snapshot.target != *target {
+                return Err("saved macOS target fields do not match the retained selection".into());
+            }
+            let current_user_session_id = query_active_session_user_id()?;
+            if current_user_session_id != retained.snapshot.provenance.user_session_id {
+                return Err("saved macOS target belongs to a different login session".into());
+            }
+            revalidate_retained_selection(&retained)?;
+            self.retained
+                .require_current_provenance(&retained.snapshot.provenance)?;
+            Ok(retained)
+        }
+
+        fn clear(&self) {
+            self.retained.clear();
+        }
+    }
+
+    fn unique_discovery_candidate(target_id: &str) -> Result<MacTargetCandidate, String> {
+        let mut matches = query_macos_candidates()?
+            .into_iter()
+            .filter(|candidate| candidate.target_id == target_id);
+        let candidate = matches.next().ok_or_else(|| {
+            "macOS discovery target is stale; refresh and select the exact window again".to_string()
+        })?;
+        if matches.next().is_some() {
+            return Err("macOS discovery target identity was ambiguous".into());
+        }
+        Ok(candidate)
+    }
+
+    fn unique_ax_window(candidate: &MacTargetCandidate) -> Result<CFRetained<AXUIElement>, String> {
+        let pid = i32::try_from(candidate.identity.process_id)
+            .map_err(|_| "macOS target process ID did not fit the Accessibility API".to_string())?;
+        let mut matches = Vec::new();
+        for element in ax_target_elements(pid)? {
+            if ax_window_correlates(&element, pid, candidate.observation.bounds)? {
+                matches.push(element);
+            }
+        }
+        if matches.len() > 1 {
+            return Err("macOS target Accessibility window correlation is ambiguous".into());
+        }
+        matches.pop().ok_or_else(|| {
+            "macOS target has no complete public-API Accessibility window correlation".to_string()
+        })
+    }
+
+    fn revalidate_retained_selection(retained: &RetainedMacSelection) -> Result<(), String> {
+        let snapshot = &retained.snapshot;
+        let current_identity =
+            process_identity_from_application(snapshot.identity.process_id, &retained.application)
+                .ok_or_else(|| {
+                    "retained macOS target process identity is incomplete".to_string()
+                })?;
+        if !super::durable_process_identity_matches(&current_identity, &snapshot.identity) {
+            return Err("retained macOS target process identity changed".into());
+        }
+
+        let observation = unique_cg_window_for_correlation(
+            query_window_observations()?,
+            snapshot.observation.window_id,
+            snapshot.observation.owner_pid,
+        )?;
+        let queried_identity = super::query_process_identity(snapshot.identity.process_id)
+            .ok_or_else(|| "current macOS target process identity is incomplete".to_string())?;
+        if !super::durable_process_identity_matches(&queried_identity, &snapshot.identity) {
+            return Err(
+                "current macOS target process identity does not match the retained app".into(),
+            );
+        }
+
+        let pid = i32::try_from(snapshot.identity.process_id)
+            .map_err(|_| "macOS target process ID did not fit the Accessibility API".to_string())?;
+        let elements = ax_target_elements(pid)?;
+        let retained_is_current = elements
+            .iter()
+            .any(|element| ax_elements_equal(element, &retained.ax_window));
+        if !retained_is_current {
+            return Err(
+                "retained Accessibility window is absent from the current AXWindows list".into(),
+            );
+        }
+        let mut matching = 0;
+        for element in &elements {
+            if ax_window_correlates(element, pid, observation.bounds)? {
+                matching += 1;
+            }
+        }
+        if matching != 1 || !ax_window_correlates(&retained.ax_window, pid, observation.bounds)? {
+            return Err(if matching > 1 {
+                "retained macOS target Accessibility correlation became ambiguous".into()
+            } else {
+                "retained macOS target Accessibility correlation is no longer exact".into()
+            });
+        }
+        Ok(())
+    }
+
+    fn ax_target_elements(target_pid: i32) -> Result<Vec<CFRetained<AXUIElement>>, String> {
+        let application = unsafe { AXUIElement::new_application(target_pid) };
+        let windows = ax_copy_attribute(&application, "AXWindows")?
+            .downcast::<CFArray>()
+            .map_err(|_| "AXWindows was not a CFArray".to_string())?;
+        let windows = unsafe { windows.cast_unchecked::<AXUIElement>() };
+        Ok(windows.iter().collect())
+    }
+
+    fn ax_window_correlates(
+        element: &AXUIElement,
+        target_pid: i32,
+        bounds: MacWindowBounds,
+    ) -> Result<bool, String> {
+        if ax_element_pid(element)? != target_pid {
+            return Err("AXWindows contained an element owned by a different process".into());
+        }
+        let role = ax_string_attribute(element, "AXRole")?
+            .ok_or_else(|| "AX window role was missing or not a string".to_string())?;
+        let subrole = ax_string_attribute(element, "AXSubrole")?
+            .ok_or_else(|| "AX window subrole was missing or not a string".to_string())?;
+        if role != "AXWindow" || subrole != "AXStandardWindow" {
+            return Ok(false);
+        }
+        Ok(window_bounds_match(ax_frame(element)?, bounds))
+    }
+
+    fn ax_copy_attribute(
+        element: &AXUIElement,
+        attribute: &str,
+    ) -> Result<CFRetained<CFType>, String> {
+        let attribute = CFString::from_str(attribute);
+        let mut raw: *const CFType = std::ptr::null();
+        let error = unsafe { element.copy_attribute_value(&attribute, NonNull::from(&mut raw)) };
+        if error != AXError::Success {
+            return Err(format!("{attribute} failed with AX error {}", error.0));
+        }
+        let raw = NonNull::new(raw.cast_mut())
+            .ok_or_else(|| format!("{attribute} returned success with a null value"))?;
+        Ok(unsafe { CFRetained::from_raw(raw) })
+    }
+
+    fn ax_element_pid(element: &AXUIElement) -> Result<i32, String> {
+        let mut pid = 0;
+        let error = unsafe { element.pid(NonNull::from(&mut pid)) };
+        if error == AXError::Success && pid > 0 {
+            Ok(pid)
+        } else {
+            Err(format!(
+                "AXUIElementGetPid failed with AX error {}",
+                error.0
+            ))
+        }
+    }
+
+    fn ax_string_attribute(
+        element: &AXUIElement,
+        attribute: &str,
+    ) -> Result<Option<String>, String> {
+        let value = ax_copy_attribute(element, attribute)?;
+        Ok(value
+            .downcast::<CFString>()
+            .ok()
+            .map(|value| value.to_string()))
+    }
+
+    fn ax_frame(element: &AXUIElement) -> Result<MacWindowBounds, String> {
+        let position = ax_copy_attribute(element, "AXPosition")?
+            .downcast::<AXValue>()
+            .map_err(|_| "AXPosition was not AXValue".to_string())?;
+        let size = ax_copy_attribute(element, "AXSize")?
+            .downcast::<AXValue>()
+            .map_err(|_| "AXSize was not AXValue".to_string())?;
+        let mut point = CGPoint::ZERO;
+        let mut dimensions = CGSize::ZERO;
+        let point_ok =
+            unsafe { position.value(AXValueType::CGPoint, NonNull::from(&mut point).cast()) };
+        let size_ok =
+            unsafe { size.value(AXValueType::CGSize, NonNull::from(&mut dimensions).cast()) };
+        if !point_ok || !size_ok {
+            return Err("AX position or size could not be decoded".into());
+        }
+        Ok(MacWindowBounds {
+            x: point.x,
+            y: point.y,
+            width: dimensions.width,
+            height: dimensions.height,
+        })
+    }
+
+    fn ax_elements_equal(left: &AXUIElement, right: &AXUIElement) -> bool {
+        let left: &CFType = left;
+        let right: &CFType = right;
+        left == right
+    }
 
     pub(crate) fn open_permission_settings(
         app: &AppHandle,
@@ -909,6 +1604,7 @@ mod native_scaffolding {
         lifecycle_unsafe: AtomicBool,
         lifecycle_observation_epoch: AtomicU64,
         lifecycle_classified_epoch: AtomicU64,
+        target_session_epoch: Arc<AtomicU64>,
         unsafe_transition: UnsafeTransitionHandler,
         permission_loss: PermissionLossHandler,
         capability_changed: CapabilityChangedHandler,
@@ -1030,6 +1726,9 @@ mod native_scaffolding {
         }
 
         fn signal_event(&self, event: EnvironmentEvent) -> u64 {
+            // Retained target capabilities become unusable synchronously with
+            // the AppKit notification, before deferred lifecycle work runs.
+            self.target_session_epoch.fetch_add(1, Ordering::SeqCst);
             let observation_epoch = self
                 .lifecycle_observation_epoch
                 .fetch_add(1, Ordering::SeqCst)
@@ -1348,6 +2047,7 @@ mod native_scaffolding {
         environment_events: EnvironmentEventRuntime,
         secure_input_monitor: SecureInputMonitor,
         pending_initialization: Mutex<Option<PendingMainThreadOperation<()>>>,
+        target_registry: Arc<Mutex<Option<MainThreadBound<TargetSelectionRegistry>>>>,
     }
 
     impl Environment {
@@ -1360,6 +2060,7 @@ mod native_scaffolding {
         ) -> Self {
             let initial_secure_input = query_secure_input();
             let initial_permissions = query_permissions();
+            let target_session_epoch = Arc::new(AtomicU64::new(0));
             let state = Arc::new(EnvironmentState {
                 capabilities: RwLock::new(EnvironmentCapabilityState {
                     permissions: initial_permissions,
@@ -1371,6 +2072,7 @@ mod native_scaffolding {
                 lifecycle_unsafe: AtomicBool::new(false),
                 lifecycle_observation_epoch: AtomicU64::new(0),
                 lifecycle_classified_epoch: AtomicU64::new(0),
+                target_session_epoch: target_session_epoch.clone(),
                 unsafe_transition,
                 permission_loss,
                 capability_changed,
@@ -1391,6 +2093,7 @@ mod native_scaffolding {
                 environment_events,
                 secure_input_monitor,
                 pending_initialization: Mutex::new(None),
+                target_registry: Arc::new(Mutex::new(None)),
             };
             let Some(event_sender) = environment.environment_events.sender() else {
                 return environment;
@@ -1466,8 +2169,75 @@ mod native_scaffolding {
             self.state.observe_permissions(query_permissions());
         }
 
+        #[allow(dead_code)] // Connected to renderer target selection in TIE-177.
+        pub(crate) fn select_target(
+            &self,
+            discovery_target_id: String,
+        ) -> Result<MacTargetSelection, String> {
+            self.require_target_lifecycle_observation()?;
+            let registry = self.target_registry.clone();
+            let epoch = self.state.target_session_epoch.clone();
+            if let Some(marker) = MainThreadMarker::new() {
+                return with_target_registry(marker, registry, epoch, |registry| {
+                    registry.select(&discovery_target_id)
+                });
+            }
+            match run_on_main_thread_bounded(
+                &self.app,
+                START_TIMEOUT,
+                Arc::new(|| false),
+                move |gate| {
+                    let marker = MainThreadMarker::new().ok_or_else(|| {
+                        "macOS target selection did not run on the main thread".to_string()
+                    })?;
+                    with_target_registry(marker, registry, epoch, |registry| {
+                        let prepared = registry.prepare_selection(&discovery_target_id)?;
+                        gate.commit(|| registry.commit_selection(prepared))
+                    })
+                },
+            )? {
+                MainThreadBridgeOutcome::Completed(selection) => Ok(selection),
+                MainThreadBridgeOutcome::Pending(pending) => pending.wait(START_TIMEOUT),
+            }
+        }
+
+        #[allow(dead_code)] // Consumed by bounded focus/revalidation in TIE-158.
+        pub(crate) fn revalidate_target(&self, target: SchemaV2WindowTarget) -> Result<(), String> {
+            self.require_target_lifecycle_observation()?;
+            let registry = self.target_registry.clone();
+            let epoch = self.state.target_session_epoch.clone();
+            if let Some(marker) = MainThreadMarker::new() {
+                return with_target_registry(marker, registry, epoch, |registry| {
+                    registry.resolve_and_revalidate(&target).map(|_| ())
+                });
+            }
+            match run_on_main_thread_bounded(
+                &self.app,
+                START_TIMEOUT,
+                Arc::new(|| false),
+                move |gate| {
+                    let marker = MainThreadMarker::new().ok_or_else(|| {
+                        "macOS target revalidation did not run on the main thread".to_string()
+                    })?;
+                    with_target_registry(marker, registry, epoch, |registry| {
+                        registry.resolve_and_revalidate(&target)?;
+                        gate.commit(|| Ok(()))
+                    })
+                },
+            )? {
+                MainThreadBridgeOutcome::Completed(()) => Ok(()),
+                MainThreadBridgeOutcome::Pending(pending) => pending.wait(START_TIMEOUT),
+            }
+        }
+
         pub(crate) fn shutdown(&self) -> Result<(), String> {
             let mut errors = Vec::new();
+            self.state
+                .target_session_epoch
+                .fetch_add(1, Ordering::SeqCst);
+            if let Err(error) = clear_target_registry(&self.app, self.target_registry.clone()) {
+                errors.push(error);
+            }
             {
                 let mut pending = self.pending_initialization.lock();
                 if let Some(operation) = pending.as_ref() {
@@ -1528,6 +2298,66 @@ mod native_scaffolding {
             }
             self.state.initialization_error.read().clone()
         }
+
+        fn require_target_lifecycle_observation(&self) -> Result<(), String> {
+            match self.initialization_failure() {
+                Some(error) => Err(format!(
+                    "macOS target selection is unavailable until lifecycle observation is ready: {error}"
+                )),
+                None => Ok(()),
+            }
+        }
+    }
+
+    fn with_target_registry<T>(
+        marker: MainThreadMarker,
+        registry: Arc<Mutex<Option<MainThreadBound<TargetSelectionRegistry>>>>,
+        lifecycle_epoch: Arc<AtomicU64>,
+        operation: impl FnOnce(&TargetSelectionRegistry) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut registry = registry.lock();
+        if registry.is_none() {
+            *registry = Some(MainThreadBound::new(
+                TargetSelectionRegistry::new(lifecycle_epoch),
+                marker,
+            ));
+        }
+        operation(
+            registry
+                .as_ref()
+                .expect("target registry was initialized")
+                .get(marker),
+        )
+    }
+
+    fn clear_target_registry(
+        app: &AppHandle,
+        registry: Arc<Mutex<Option<MainThreadBound<TargetSelectionRegistry>>>>,
+    ) -> Result<(), String> {
+        if let Some(marker) = MainThreadMarker::new() {
+            return clear_target_registry_on_main(marker, registry);
+        }
+        match run_on_main_thread_bounded(app, STOP_TIMEOUT, Arc::new(|| false), move |gate| {
+            gate.commit(|| {
+                let marker = MainThreadMarker::new().ok_or_else(|| {
+                    "macOS target registry cleanup did not run on the main thread".to_string()
+                })?;
+                clear_target_registry_on_main(marker, registry)
+            })
+        })? {
+            MainThreadBridgeOutcome::Completed(()) => Ok(()),
+            MainThreadBridgeOutcome::Pending(pending) => pending.wait(STOP_TIMEOUT),
+        }
+    }
+
+    fn clear_target_registry_on_main(
+        marker: MainThreadMarker,
+        registry: Arc<Mutex<Option<MainThreadBound<TargetSelectionRegistry>>>>,
+    ) -> Result<(), String> {
+        if let Some(registry) = registry.lock().as_ref() {
+            registry.get(marker).clear();
+        }
+        Ok(())
     }
 
     fn query_secure_input() -> SecureInputCapability {
@@ -1607,6 +2437,24 @@ mod native_scaffolding {
         let on_console = session_boolean(&dictionary, "kCGSSessionOnConsoleKey");
         let login_done = session_boolean(&dictionary, "kCGSessionLoginDoneKey");
         classify_session_facts(on_console, login_done)
+    }
+
+    fn query_active_session_user_id() -> Result<String, String> {
+        let dictionary = CGSessionCopyCurrentDictionary()
+            .ok_or_else(|| "no active Quartz GUI session is available".to_string())?;
+        let dictionary: CFRetained<CFDictionary<CFString, CFType>> =
+            unsafe { CFRetained::cast_unchecked(dictionary) };
+        if session_boolean(&dictionary, "kCGSSessionOnConsoleKey")? != Some(true)
+            || session_boolean(&dictionary, "kCGSessionLoginDoneKey")? != Some(true)
+        {
+            return Err("active console login session could not be proven".into());
+        }
+        // CGSession.h publicly maps kCGSessionUserIDKey to this CFString.
+        let key = CFString::from_static_str("kCGSSessionUserIDKey");
+        let user_id = dictionary_i64(&dictionary, &key)
+            .filter(|value| *value >= 0)
+            .ok_or_else(|| "Quartz did not provide a valid login-session user ID".to_string())?;
+        Ok(format!("uid-{user_id}"))
     }
 
     fn session_boolean(
@@ -2034,6 +2882,7 @@ mod native_scaffolding {
                 lifecycle_unsafe: AtomicBool::new(false),
                 lifecycle_observation_epoch: AtomicU64::new(0),
                 lifecycle_classified_epoch: AtomicU64::new(0),
+                target_session_epoch: Arc::new(AtomicU64::new(0)),
                 unsafe_transition: Arc::new(|_| {}),
                 permission_loss: Arc::new(|_| {}),
                 capability_changed: Arc::new(|| {}),
@@ -2082,6 +2931,7 @@ mod native_scaffolding {
                 lifecycle_unsafe: AtomicBool::new(false),
                 lifecycle_observation_epoch: AtomicU64::new(0),
                 lifecycle_classified_epoch: AtomicU64::new(0),
+                target_session_epoch: Arc::new(AtomicU64::new(0)),
                 unsafe_transition: Arc::new(move |reason| captured.lock().push(reason)),
                 permission_loss: Arc::new(|_| {}),
                 capability_changed: Arc::new(|| {}),
@@ -2117,6 +2967,7 @@ mod native_scaffolding {
                 lifecycle_unsafe: AtomicBool::new(false),
                 lifecycle_observation_epoch: AtomicU64::new(0),
                 lifecycle_classified_epoch: AtomicU64::new(0),
+                target_session_epoch: Arc::new(AtomicU64::new(0)),
                 unsafe_transition: Arc::new(|_| {}),
                 permission_loss: Arc::new(|_| {}),
                 capability_changed: Arc::new(|| {}),
@@ -2159,6 +3010,7 @@ mod native_scaffolding {
                 lifecycle_unsafe: AtomicBool::new(false),
                 lifecycle_observation_epoch: AtomicU64::new(0),
                 lifecycle_classified_epoch: AtomicU64::new(0),
+                target_session_epoch: Arc::new(AtomicU64::new(0)),
                 unsafe_transition: Arc::new(|_| {}),
                 permission_loss: Arc::new(|_| {}),
                 capability_changed: Arc::new(|| {}),
@@ -2183,6 +3035,7 @@ mod native_scaffolding {
         fn lifecycle_signal_precedes_owned_delivery_and_shutdown() {
             let stops = Arc::new(Mutex::new(Vec::new()));
             let captured = stops.clone();
+            let target_session_epoch = Arc::new(AtomicU64::new(0));
             let state = Arc::new(EnvironmentState {
                 capabilities: RwLock::new(EnvironmentCapabilityState {
                     permissions: available_permissions(),
@@ -2194,6 +3047,7 @@ mod native_scaffolding {
                 lifecycle_unsafe: AtomicBool::new(false),
                 lifecycle_observation_epoch: AtomicU64::new(0),
                 lifecycle_classified_epoch: AtomicU64::new(0),
+                target_session_epoch: target_session_epoch.clone(),
                 unsafe_transition: Arc::new(move |reason| captured.lock().push(reason)),
                 permission_loss: Arc::new(|_| {}),
                 capability_changed: Arc::new(|| {}),
@@ -2202,6 +3056,7 @@ mod native_scaffolding {
 
             runtime.start(state.clone()).unwrap();
             let observation_epoch = state.signal_event(EnvironmentEvent::WillSleep);
+            assert_eq!(target_session_epoch.load(Ordering::SeqCst), 1);
             assert_eq!(
                 stops.lock().as_slice(),
                 ["the system is preparing to sleep"]
@@ -2247,6 +3102,7 @@ mod native_scaffolding {
                 lifecycle_unsafe: AtomicBool::new(false),
                 lifecycle_observation_epoch: AtomicU64::new(0),
                 lifecycle_classified_epoch: AtomicU64::new(0),
+                target_session_epoch: Arc::new(AtomicU64::new(0)),
                 unsafe_transition: Arc::new(move |reason| captured.lock().push(reason)),
                 permission_loss: Arc::new(|_| {}),
                 capability_changed: Arc::new(|| {}),
@@ -2284,6 +3140,7 @@ mod native_scaffolding {
                 lifecycle_unsafe: AtomicBool::new(false),
                 lifecycle_observation_epoch: AtomicU64::new(0),
                 lifecycle_classified_epoch: AtomicU64::new(0),
+                target_session_epoch: Arc::new(AtomicU64::new(0)),
                 unsafe_transition: Arc::new(|_| {}),
                 permission_loss: Arc::new(move |reason| captured_stops.lock().push(reason)),
                 capability_changed: Arc::new(move || {

@@ -56,12 +56,16 @@ objc2-app-kit = { version = "=0.3.2", default-features = false, features = [
   "NSWorkspace"
 ] }
 objc2-application-services = { version = "=0.3.2", default-features = false, features = [
+  "libc",
   "std",
+  "AXError",
   "AXUIElement",
+  "AXValue",
   "HIServices"
 ] }
 objc2-core-foundation = { version = "=0.3.2", default-features = false, features = [
   "std",
+  "CFArray",
   "CFDate",
   "CFDictionary",
   "CFNumber",
