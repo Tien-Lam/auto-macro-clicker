@@ -39,6 +39,14 @@ change, login transition, screen lock, Fast User Switch, sleep/wake cycle, or
 Secure Input activation. Those live observations remain native acceptance
 evidence.
 
+The Phase 3 target-safety matrix is stored as machine-readable test data at
+`src-tauri/tests/fixtures/macos-target-safety-matrix.json`. Required CI parses
+and validates that contract with the `native-test-harness` feature, but the job
+is explicitly build-only: it does not sign a helper, open a GUI target, request
+permission, move the pointer, or post input. Entries marked `pendingLive` remain
+unverified until their separate live evidence is attached; their presence in
+the matrix is not a passing result.
+
 Compatibility fixtures in `src-tauri/tests/fixtures/` are durable schema test data. The automated storage matrix loads the Windows v1 boundary fixture only on Windows, preserves it unchanged on macOS, round-trips complete Windows and macOS v2 profiles as inactive raw data on owning and foreign hosts, rejects unknown imported behavior without mutation, and retains unsupported siblings through later writes. Required CI runs the Rust suite on both Windows and macOS so real host detection and platform-specific storage code stay covered; the TypeScript validator consumes the same complete v2 fixtures. Keep these fixtures synchronized with the canonical contracts in `docs/macro-schema.md`; they are not native-input scripts and must never be dispatched.
 
 `ipc-v1-windows-status-contract.json` and the Windows v1 boundary fixture form
@@ -76,6 +84,38 @@ emergency registration, or end-user stop timing passed on a particular machine.
 Shared Rust tests cover emergency epochs, stale trigger rejection, cancellation,
 and shutdown ordering without dispatching native input; live recording and
 emergency-hotkey behavior still require the manual checklist below.
+
+## Interactive macOS target-safety harness
+
+The ignored macOS runner executes exactly one named matrix case through the
+isolated signed helper under `tools/macos-phase0/`. It never links that helper's
+posting code into the production app. Run it only in a disposable, unlocked GUI
+session after reviewing the selected matrix entry and its operator-interaction
+flag. Every invocation is serialized and writes the helper's JSONL/plist
+observations plus a machine-readable `matrix-receipt.json` under
+`test-results/macos-target-safety/`. The receipt lists each adjacent evidence
+artifact by relative path and SHA-256 digest so the receipt cannot be separated
+from, or silently relabeled over, different helper output.
+
+For a non-posting signed case:
+
+```sh
+AMC_NATIVE_INTEGRATION=1 \
+AMC_MACOS_ACCEPTANCE_CASE=protected-system-surface \
+mise exec rust@1.88.0 -- cargo test --manifest-path src-tauri/Cargo.toml \
+  --features native-test-harness --test macos_native_input \
+  signed_gui_target_safety_case -- --ignored --exact --test-threads=1
+```
+
+Cases whose matrix entry has `postsInput: true` require the separate
+`AMC_MACOS_PHASE0_POST=1` opt-in. Cases with `operatorInteraction: true` may wait
+for a permission, display, or lifecycle change and must not be run unattended.
+When `requiredVariants` is non-empty, set `AMC_MACOS_ACCEPTANCE_VARIANT` to one
+listed value and record each variant as a separate run.
+The runner refuses all live execution when `CI` is set and refuses commands not
+in its fixed allowlist. A successful receipt proves only that one named harness
+command and evidence check ran on the recorded host; it does not complete other
+required variants or establish minimum/current OS or CPU claims.
 
 ## Required safety contracts
 

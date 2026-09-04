@@ -729,9 +729,6 @@ impl InputBackend for Backend {
         _step: &Self::Step,
         _is_cancelled: &dyn Fn() -> bool,
     ) -> Result<bool, DispatchError> {
-        require_native_permission(NativePermission::EventPosting)
-            .and_then(|()| require_native_permission(NativePermission::Accessibility))
-            .map_err(DispatchError::definitely_not_dispatched)?;
         Err(DispatchError::definitely_not_dispatched(format!(
             "{UNAVAILABLE}; dispatch is disabled"
         )))
@@ -780,9 +777,6 @@ impl InputBackend for LegacyBackend {
         _step: &Self::Step,
         _is_cancelled: &dyn Fn() -> bool,
     ) -> Result<bool, DispatchError> {
-        require_native_permission(NativePermission::EventPosting)
-            .and_then(|()| require_native_permission(NativePermission::Accessibility))
-            .map_err(DispatchError::definitely_not_dispatched)?;
         Err(DispatchError::definitely_not_dispatched(format!(
             "{UNAVAILABLE}; dispatch is disabled"
         )))
@@ -940,6 +934,18 @@ mod discovery_tests {
             first[0].label,
             "Editor · Release notes · Window 1 · 1280×720 at -1440,24"
         );
+    }
+
+    #[test]
+    fn discovery_title_change_preserves_opaque_identity() {
+        let original = observation(7_777, 41);
+        let mut renamed = original.clone();
+        renamed.title = Some("A different document title".into());
+        let original = discover(vec![original], vec![identity(41)], b"fixed salt");
+        let renamed = discover(vec![renamed], vec![identity(41)], b"fixed salt");
+
+        assert_eq!(original[0].target_id, renamed[0].target_id);
+        assert_ne!(original[0].label, renamed[0].label);
     }
 
     #[test]
