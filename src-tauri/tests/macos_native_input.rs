@@ -15,6 +15,7 @@ use sha2::{Digest, Sha256};
 
 static NATIVE_TEST_LOCK: Mutex<()> = Mutex::new(());
 const MATRIX_JSON: &str = include_str!("fixtures/macos-target-safety-matrix.json");
+const BUILD_GIT_COMMIT: &str = env!("AMC_BUILD_GIT_COMMIT");
 const MACOS_IMPLEMENTATION_SOURCE: &str = include_str!("../src/macos_impl.rs");
 const PLATFORM_SOURCE: &str = include_str!("../src/platform.rs");
 const ALLOWED_HARNESS_COMMANDS: &[&str] = &[
@@ -109,6 +110,11 @@ struct MatrixCase {
 struct LiveReceipt<'a> {
     schema_version: u32,
     suite: &'a str,
+    created_at_unix_ms: u64,
+    source_commit: String,
+    source_tree_clean: bool,
+    matrix_sha256: String,
+    runner_executable_sha256: String,
     case_id: &'a str,
     requirement: &'a str,
     evidence_mode: EvidenceMode,
@@ -120,8 +126,17 @@ struct LiveReceipt<'a> {
     machine_readable_helper_evidence: bool,
     harness_command_passed: bool,
     artifacts: Vec<ArtifactDigest>,
-    os: &'static str,
-    architecture: &'static str,
+    host: ReceiptHost,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReceiptHost {
+    product_name: String,
+    product_version: String,
+    build_version: String,
+    process_architecture: String,
+    apple_silicon_capable: bool,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -243,6 +258,23 @@ fn matrix_contract_is_complete_and_hosted_ci_is_build_only() {
 }
 
 #[test]
+fn compiled_runner_matches_the_checked_out_commit_and_matrix() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("src-tauri must have a repository parent");
+    let head = git_output(repository, &["rev-parse", "HEAD"]);
+    assert_eq!(BUILD_GIT_COMMIT, head);
+    assert_eq!(
+        git_blob(
+            repository,
+            &head,
+            "src-tauri/tests/fixtures/macos-target-safety-matrix.json",
+        ),
+        MATRIX_JSON.as_bytes()
+    );
+}
+
+#[test]
 fn receipt_artifacts_use_relative_paths_and_content_digests() {
     let root = env::temp_dir().join(format!(
         "auto-macro-clicker-matrix-artifacts-{}-{}",
@@ -269,6 +301,52 @@ fn receipt_artifacts_use_relative_paths_and_content_digests() {
     assert!(!receipt_artifacts_match(&root, &artifacts));
 
     fs::remove_dir_all(&root).expect("remove temporary evidence directory");
+}
+
+#[test]
+fn receipt_schema_includes_reproducible_source_and_host_provenance() {
+    let source_commit = "0123456789abcdef0123456789abcdef01234567".to_string();
+    let receipt = LiveReceipt {
+        schema_version: 2,
+        suite: "macos-phase3-target-safety",
+        created_at_unix_ms: 1_788_486_956_990,
+        source_commit: source_commit.clone(),
+        source_tree_clean: true,
+        matrix_sha256: "a".repeat(64),
+        runner_executable_sha256: "b".repeat(64),
+        case_id: "stale-process-identity",
+        requirement: "staleProcessIdentity",
+        evidence_mode: EvidenceMode::SignedGui,
+        hosted_ci: false,
+        production_dispatch_enabled: false,
+        harness_command: "stale-identity",
+        expected_verdict: "refused",
+        variant: None,
+        machine_readable_helper_evidence: true,
+        harness_command_passed: true,
+        artifacts: vec![ArtifactDigest {
+            relative_path: "native/harness.jsonl".into(),
+            sha256: "c".repeat(64),
+        }],
+        host: ReceiptHost {
+            product_name: "macOS".into(),
+            product_version: "26.6.2".into(),
+            build_version: "25G83".into(),
+            process_architecture: "arm64".into(),
+            apple_silicon_capable: true,
+        },
+    };
+
+    let json = serde_json::to_value(receipt).expect("serialize provenance receipt contract");
+    assert_eq!(json["schemaVersion"], 2);
+    assert_eq!(json["sourceCommit"], source_commit);
+    assert_eq!(json["sourceTreeClean"], true);
+    assert_eq!(json["matrixSha256"].as_str().unwrap().len(), 64);
+    assert_eq!(json["runnerExecutableSha256"].as_str().unwrap().len(), 64);
+    assert_eq!(json["host"]["productVersion"], "26.6.2");
+    assert_eq!(json["host"]["buildVersion"], "25G83");
+    assert_eq!(json["host"]["processArchitecture"], "arm64");
+    assert_eq!(json["host"]["appleSiliconCapable"], true);
 }
 
 #[test]
@@ -318,6 +396,12 @@ fn signed_gui_target_safety_case() {
             "unknown variant for {}: {variant}",
             case.id
         );
+    } else {
+        assert!(
+            selected_variant.is_none(),
+            "{} has no variants; remove AMC_MACOS_ACCEPTANCE_VARIANT",
+            case.id
+        );
     }
     if case.posts_input {
         assert_eq!(
@@ -330,6 +414,38 @@ fn signed_gui_target_safety_case() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("src-tauri must have a repository parent");
+    let source_commit = git_output(repository, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        source_commit.len(),
+        40,
+        "live evidence requires a full Git commit identity"
+    );
+    assert!(
+        source_commit.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        "live evidence requires a hexadecimal Git commit identity"
+    );
+    assert_eq!(
+        BUILD_GIT_COMMIT, source_commit,
+        "the compiled live runner does not match the checked-out Git commit"
+    );
+    let committed_matrix = git_blob(
+        repository,
+        &source_commit,
+        "src-tauri/tests/fixtures/macos-target-safety-matrix.json",
+    );
+    assert_eq!(
+        committed_matrix,
+        MATRIX_JSON.as_bytes(),
+        "the embedded matrix does not match the recorded Git commit"
+    );
+    let source_tree_clean = git_output(repository, &["status", "--porcelain"]).is_empty();
+    assert!(
+        source_tree_clean,
+        "live evidence requires a clean source tree so the tested code is reproducible"
+    );
+    let host = receipt_host();
+    let runner_executable = env::current_exe().expect("resolve live runner executable");
+    let runner_executable_sha256 = sha256_file(&runner_executable);
     let evidence_dir = evidence_directory(repository, &case.id);
     fs::create_dir_all(
         evidence_dir
@@ -369,10 +485,24 @@ fn signed_gui_target_safety_case() {
     let machine_readable_helper_evidence =
         helper_evidence_present(harness_command, &native_dir, &evidence_file);
     let artifacts = evidence_artifacts(&evidence_dir);
+    assert_eq!(
+        git_output(repository, &["rev-parse", "HEAD"]),
+        source_commit,
+        "source commit changed while the live case was running"
+    );
+    assert!(
+        git_output(repository, &["status", "--porcelain"]).is_empty(),
+        "source tree changed while the live case was running"
+    );
 
     let receipt = LiveReceipt {
-        schema_version: 1,
+        schema_version: 2,
         suite: &matrix.suite,
+        created_at_unix_ms: unix_time_millis(),
+        source_commit,
+        source_tree_clean,
+        matrix_sha256: sha256_bytes(MATRIX_JSON.as_bytes()),
+        runner_executable_sha256,
         case_id: &case.id,
         requirement: &case.requirement,
         evidence_mode: case.evidence_mode,
@@ -384,14 +514,17 @@ fn signed_gui_target_safety_case() {
         machine_readable_helper_evidence,
         harness_command_passed: status.success() && machine_readable_helper_evidence,
         artifacts,
-        os: std::env::consts::OS,
-        architecture: std::env::consts::ARCH,
+        host,
     };
+    let receipt_bytes = serde_json::to_vec_pretty(&receipt).expect("serialize matrix receipt");
+    fs::write(evidence_dir.join("matrix-receipt.json"), &receipt_bytes)
+        .expect("write matrix receipt");
+    let receipt_sha256 = sha256_bytes(&receipt_bytes);
     fs::write(
-        evidence_dir.join("matrix-receipt.json"),
-        serde_json::to_vec_pretty(&receipt).expect("serialize matrix receipt"),
+        evidence_dir.join("matrix-receipt.sha256"),
+        format!("{receipt_sha256}  matrix-receipt.json\n"),
     )
-    .expect("write matrix receipt");
+    .expect("write matrix receipt digest");
     assert!(
         receipt_artifacts_match(&evidence_dir, &receipt.artifacts),
         "matrix receipt does not match its evidence artifacts"
@@ -429,7 +562,10 @@ fn collect_evidence_files(root: &Path, directory: &Path, artifacts: &mut Vec<Art
                 .expect("evidence artifact must remain inside its run directory")
                 .to_string_lossy()
                 .replace('\\', "/");
-            if relative_path == "matrix-receipt.json" {
+            if matches!(
+                relative_path.as_str(),
+                "matrix-receipt.json" | "matrix-receipt.sha256"
+            ) {
                 continue;
             }
             artifacts.push(ArtifactDigest {
@@ -454,6 +590,83 @@ fn sha256_file(path: &Path) -> String {
         digest.update(&buffer[..read]);
     }
     format!("{:x}", digest.finalize())
+}
+
+fn sha256_bytes(bytes: &[u8]) -> String {
+    let mut digest = Sha256::new();
+    digest.update(bytes);
+    format!("{:x}", digest.finalize())
+}
+
+fn git_output(repository: &Path, args: &[&str]) -> String {
+    let output = Command::new("/usr/bin/git")
+        .arg("-C")
+        .arg(repository)
+        .args(args)
+        .output()
+        .expect("run Git for live evidence provenance");
+    assert!(
+        output.status.success(),
+        "Git could not establish live evidence provenance: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    String::from_utf8(output.stdout)
+        .expect("Git provenance output must be UTF-8")
+        .trim()
+        .to_string()
+}
+
+fn git_blob(repository: &Path, commit: &str, path: &str) -> Vec<u8> {
+    let output = Command::new("/usr/bin/git")
+        .arg("-C")
+        .arg(repository)
+        .args(["show", &format!("{commit}:{path}")])
+        .output()
+        .expect("read committed source for live evidence provenance");
+    assert!(
+        output.status.success(),
+        "Git could not read committed evidence input: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    output.stdout
+}
+
+fn receipt_host() -> ReceiptHost {
+    ReceiptHost {
+        product_name: system_output("/usr/bin/sw_vers", &["-productName"]),
+        product_version: system_output("/usr/bin/sw_vers", &["-productVersion"]),
+        build_version: system_output("/usr/bin/sw_vers", &["-buildVersion"]),
+        process_architecture: system_output("/usr/bin/uname", &["-m"]),
+        apple_silicon_capable: system_output("/usr/sbin/sysctl", &["-n", "hw.optional.arm64"])
+            == "1",
+    }
+}
+
+fn system_output(program: &str, args: &[&str]) -> String {
+    let output = Command::new(program)
+        .args(args)
+        .output()
+        .unwrap_or_else(|error| panic!("run {program} for live evidence provenance: {error}"));
+    assert!(
+        output.status.success(),
+        "{program} could not establish live evidence provenance: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    let value = String::from_utf8(output.stdout)
+        .expect("system provenance output must be UTF-8")
+        .trim()
+        .to_string();
+    assert!(!value.is_empty(), "{program} returned empty provenance");
+    value
+}
+
+fn unix_time_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock must be after Unix epoch")
+        .as_millis()
+        .try_into()
+        .expect("current Unix time must fit in u64 milliseconds")
 }
 
 fn assert_required_variants(matrix: &Matrix, requirement: &str, expected: &[&str]) {

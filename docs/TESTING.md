@@ -94,8 +94,15 @@ session after reviewing the selected matrix entry and its operator-interaction
 flag. Every invocation is serialized and writes the helper's JSONL/plist
 observations plus a machine-readable `matrix-receipt.json` under
 `test-results/macos-target-safety/`. The receipt lists each adjacent evidence
-artifact by relative path and SHA-256 digest so the receipt cannot be separated
-from, or silently relabeled over, different helper output.
+artifact by relative path and SHA-256 digest. It also records and verifies the
+compiled runner's Git commit, requires a clean source tree before and after the
+case, hashes the committed matrix and runner executable, and captures the exact
+macOS product/build version, process architecture, and Apple Silicon capability.
+The adjacent `matrix-receipt.sha256` detects receipt changes but is not an
+independent trust anchor: copy that digest into the pull request or Linear
+evidence comment when attaching the receipt. Do not accept a receipt whose
+externally recorded digest, embedded artifact set, commit, or matrix hash fails
+verification.
 
 For a non-posting signed case:
 
