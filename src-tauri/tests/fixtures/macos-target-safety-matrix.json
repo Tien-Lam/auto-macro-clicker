@@ -1,0 +1,256 @@
+{
+  "schemaVersion": 1,
+  "suite": "macos-phase3-target-safety",
+  "hostedCiClassification": "buildOnly",
+  "productionDispatchEnabled": false,
+  "serial": true,
+  "optInEnvironment": "AMC_NATIVE_INTEGRATION",
+  "liveEvidenceIssue": "TIE-263",
+  "cases": [
+    {
+      "id": "stale-cg-window-id",
+      "requirement": "staleWindowId",
+      "evidenceMode": "signedGui",
+      "harnessCommand": "window-recreation-refusal",
+      "postsInput": true,
+      "operatorInteraction": false,
+      "expectedVerdict": "refusedBeforeDispatch"
+    },
+    {
+      "id": "recycled-cg-window-id",
+      "requirement": "recycledWindowId",
+      "evidenceMode": "pendingLive",
+      "harnessCommand": null,
+      "postsInput": false,
+      "operatorInteraction": true,
+      "expectedVerdict": "refused"
+    },
+    {
+      "id": "recycled-pid",
+      "requirement": "recycledPid",
+      "evidenceMode": "pendingLive",
+      "harnessCommand": null,
+      "postsInput": false,
+      "operatorInteraction": true,
+      "expectedVerdict": "refused"
+    },
+    {
+      "id": "process-relaunch",
+      "requirement": "processRelaunch",
+      "evidenceMode": "signedGui",
+      "harnessCommand": "process-relaunch-refusal",
+      "postsInput": true,
+      "operatorInteraction": false,
+      "expectedVerdict": "refusedBeforeDispatch"
+    },
+    {
+      "id": "stale-process-identity",
+      "requirement": "staleProcessIdentity",
+      "evidenceMode": "signedGui",
+      "harnessCommand": "stale-identity",
+      "postsInput": false,
+      "operatorInteraction": false,
+      "expectedVerdict": "refused"
+    },
+    {
+      "id": "same-pid-exec",
+      "requirement": "samePidExec",
+      "evidenceMode": "signedGui",
+      "harnessCommand": "same-pid-exec-refusal",
+      "postsInput": true,
+      "operatorInteraction": false,
+      "expectedVerdict": "refusedBeforeDispatch"
+    },
+    {
+      "id": "window-recreation",
+      "requirement": "windowRecreation",
+      "evidenceMode": "signedGui",
+      "harnessCommand": "window-recreation-refusal",
+      "postsInput": true,
+      "operatorInteraction": false,
+      "expectedVerdict": "refusedBeforeDispatch"
+    },
+    {
+      "id": "app-restart",
+      "requirement": "appRestart",
+      "evidenceMode": "automatedContract",
+      "harnessCommand": null,
+      "automatedContract": "persisted_fields_cannot_recreate_a_missing_or_restarted_selection",
+      "postsInput": false,
+      "operatorInteraction": false,
+      "expectedVerdict": "reselectionRequired"
+    },
+    {
+      "id": "wrong-same-app-window",
+      "requirement": "wrongSameAppWindow",
+      "evidenceMode": "signedGui",
+      "harnessCommand": "same-process-focus-refusal",
+      "postsInput": true,
+      "operatorInteraction": false,
+      "expectedVerdict": "refusedBeforeDispatch"
+    },
+    {
+      "id": "identical-candidates",
+      "requirement": "identicalCandidates",
+      "evidenceMode": "signedGui",
+      "harnessCommand": "ambiguity-refusal",
+      "postsInput": false,
+      "operatorInteraction": false,
+      "expectedVerdict": "refused"
+    },
+    {
+      "id": "title-change",
+      "requirement": "titleChange",
+      "evidenceMode": "automatedContract",
+      "harnessCommand": null,
+      "automatedContract": "discovery_title_change_preserves_opaque_identity",
+      "postsInput": false,
+      "operatorInteraction": false,
+      "expectedVerdict": "identityRetained"
+    },
+    {
+      "id": "foreign-overlay",
+      "requirement": "overlay",
+      "evidenceMode": "signedGui",
+      "harnessCommand": "pointer-overlay-refusal",
+      "postsInput": true,
+      "operatorInteraction": false,
+      "expectedVerdict": "refusedBeforeDispatch"
+    },
+    {
+      "id": "modal-sheet-or-popover",
+      "requirement": "modalSheet",
+      "evidenceMode": "pendingLive",
+      "harnessCommand": null,
+      "requiredVariants": ["sheet", "popover", "menu", "same-window-overlay"],
+      "postsInput": false,
+      "operatorInteraction": true,
+      "expectedVerdict": "refused"
+    },
+    {
+      "id": "focus-refusal",
+      "requirement": "focusRefusal",
+      "evidenceMode": "signedGui",
+      "harnessCommand": "same-process-focus-refusal",
+      "postsInput": true,
+      "operatorInteraction": false,
+      "expectedVerdict": "refusedBeforeDispatch"
+    },
+    {
+      "id": "space-change",
+      "requirement": "spaceChange",
+      "evidenceMode": "pendingLive",
+      "harnessCommand": null,
+      "requiredVariants": ["selected-space-unavailable", "selected-space-returned"],
+      "postsInput": false,
+      "operatorInteraction": true,
+      "expectedVerdict": "refused"
+    },
+    {
+      "id": "pointer-displacement",
+      "requirement": "pointerDisplacement",
+      "evidenceMode": "automatedContract",
+      "harnessCommand": null,
+      "automatedContract": "cursor_readback_tolerance_refuses_user_displacement",
+      "postsInput": false,
+      "operatorInteraction": false,
+      "expectedVerdict": "refused"
+    },
+    {
+      "id": "protected-system-surface",
+      "requirement": "protectedSystemSurface",
+      "evidenceMode": "signedGui",
+      "harnessCommand": "protected-refusal",
+      "postsInput": false,
+      "operatorInteraction": false,
+      "expectedVerdict": "refused"
+    },
+    {
+      "id": "permission-revoked",
+      "requirement": "permissionRevoked",
+      "evidenceMode": "operatorLive",
+      "harnessCommand": "permission-monitor",
+      "postsInput": false,
+      "operatorInteraction": true,
+      "expectedVerdict": "lossObserved"
+    },
+    {
+      "id": "tcc-fresh-denied-granted",
+      "requirement": "tccStates",
+      "evidenceMode": "pendingLive",
+      "harnessCommand": null,
+      "requiredVariants": ["fresh", "denied", "granted", "revoked"],
+      "postsInput": false,
+      "operatorInteraction": true,
+      "expectedVerdict": "stateObserved"
+    },
+    {
+      "id": "tcc-preflight-snapshot",
+      "requirement": "tccPreflightSnapshot",
+      "evidenceMode": "operatorLive",
+      "harnessCommand": "preflight",
+      "postsInput": false,
+      "operatorInteraction": true,
+      "expectedVerdict": "stateObserved"
+    },
+    {
+      "id": "secure-input-transition",
+      "requirement": "secureInputTransition",
+      "evidenceMode": "pendingLive",
+      "harnessCommand": null,
+      "requiredVariants": ["clear", "active", "indeterminate"],
+      "postsInput": false,
+      "operatorInteraction": true,
+      "expectedVerdict": "refused"
+    },
+    {
+      "id": "gui-session-transition",
+      "requirement": "sessionTransition",
+      "evidenceMode": "operatorLive",
+      "harnessCommand": "lifecycle-probe",
+      "requiredVariants": ["session-resign", "screens-sleep", "will-sleep", "will-power-off"],
+      "postsInput": false,
+      "operatorInteraction": true,
+      "expectedVerdict": "transitionObserved"
+    },
+    {
+      "id": "display-topology-change",
+      "requirement": "displayTopologyChange",
+      "evidenceMode": "operatorLive",
+      "harnessCommand": "display-monitor",
+      "postsInput": false,
+      "operatorInteraction": true,
+      "expectedVerdict": "changeObserved"
+    },
+    {
+      "id": "display-layouts",
+      "requirement": "displayLayouts",
+      "evidenceMode": "pendingLive",
+      "harnessCommand": null,
+      "requiredVariants": ["single-retina", "mixed-scale", "external-left", "external-above"],
+      "postsInput": false,
+      "operatorInteraction": true,
+      "expectedVerdict": "layoutObserved"
+    },
+    {
+      "id": "production-native-disabled",
+      "requirement": "productionNativeDisabled",
+      "evidenceMode": "automatedContract",
+      "harnessCommand": null,
+      "automatedContract": "macos_uses_explicit_fail_closed_backend_instead_of_fallback",
+      "postsInput": false,
+      "operatorInteraction": false,
+      "expectedVerdict": "recordingAndDispatchDisabled"
+    },
+    {
+      "id": "minimum-current-os-apple-silicon",
+      "requirement": "hardwareOsGate",
+      "evidenceMode": "pendingLive",
+      "harnessCommand": null,
+      "requiredVariants": ["minimum-supported-apple-silicon", "current-apple-silicon"],
+      "postsInput": false,
+      "operatorInteraction": true,
+      "expectedVerdict": "allClaimedHostsPass"
+    }
+  ]
+}

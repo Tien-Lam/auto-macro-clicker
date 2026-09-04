@@ -158,6 +158,12 @@ jobs:
           mise exec rust@1.88.0 -- cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
           mise exec rust@1.88.0 -- cargo test --locked --manifest-path src-tauri/Cargo.toml --test integration
 
+      - name: Validate macOS target-safety matrix contract (build-only)
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "14.0"
+        run: |
+          mise exec rust@1.88.0 -- cargo test --locked --manifest-path src-tauri/Cargo.toml --features native-test-harness --test macos_native_input
+
       - name: Build and smoke unsigned macOS app bundle
         env:
           MACOSX_DEPLOYMENT_TARGET: "14.0"

@@ -844,6 +844,11 @@ mod tests {
         let target = TargetSpec::Global;
         let step = test_step();
 
+        let native_targets: Result<Vec<crate::schema_v2::SchemaV2WindowTarget>, String> =
+            list_targets_with(&backend());
+        assert!(native_targets
+            .unwrap_err()
+            .contains("native schema-v2 target selection is disabled"));
         assert!(focus_target(&target).unwrap_err().contains("macOS"));
         assert!(before_play_step(&target, &step)
             .unwrap_err()
@@ -851,8 +856,14 @@ mod tests {
         assert!(play_step(&target, &step, || false)
             .unwrap_err()
             .into_message()
-            .contains("macOS"));
+            .contains("dispatch is disabled"));
         assert!(release_step(&step).unwrap_err().contains("macOS"));
+
+        let recorder = Recorder::new();
+        let (preview, _receiver) = crate::lifecycle::bounded_callback_channel(1).unwrap();
+        assert!(start_recorder(&recorder, "macro".into(), preview)
+            .unwrap_err()
+            .contains("recording is disabled"));
 
         let foreign_profile: crate::schema_v2::SchemaV2MacroProfile = serde_json::from_str(
             include_str!("../tests/fixtures/schema-v2-windows-profile.json"),
