@@ -14,10 +14,12 @@ use std::collections::HashMap;
 use std::sync::atomic::AtomicU8;
 
 use gilrs::{EventType, Gilrs};
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use parking_lot::Mutex;
 use parking_lot::RwLock;
 use tauri::{AppHandle, Emitter};
+#[cfg(target_os = "macos")]
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut as PluginShortcut, ShortcutState};
 
 use crate::model::{
     EmergencyStopHotkeyStatus, GamepadAvailability, GamepadInfo, GamepadRegistrationStatus,
@@ -758,7 +760,7 @@ impl SafetyStopSignal {
         self.signal(SafetyStopCause::PermissionLoss(reason))
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     fn signal_emergency(&self) -> Result<(), String> {
         self.signal(SafetyStopCause::EmergencyHotkey)
     }
@@ -915,8 +917,23 @@ impl HotkeyBackend for HotkeyRuntime {
 #[cfg(target_os = "macos")]
 #[derive(Clone)]
 struct MacosHotkeyRuntime {
+    app: AppHandle,
+    emergency_stop_status: Arc<RwLock<EmergencyStopHotkeyStatus>>,
     registration_statuses: Arc<RwLock<Vec<HotkeyRegistrationStatus>>>,
     emergency_generation: Arc<AtomicU64>,
+    emergency_registered: Arc<AtomicBool>,
+    emergency_pending: Arc<AtomicBool>,
+    emergency_signal_epoch: Arc<AtomicU64>,
+    trigger_dispatch: TriggerDispatch,
+    ordinary: Arc<Mutex<Vec<MacosRegisteredHotkey>>>,
+    shutdown_started: Arc<AtomicBool>,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone)]
+struct MacosRegisteredHotkey {
+    shortcut: PluginShortcut,
+    binding: HotkeyBinding,
 }
 
 #[cfg(target_os = "macos")]
@@ -932,8 +949,252 @@ struct UnsupportedHotkeyRuntime {
 #[cfg(not(any(windows, target_os = "macos")))]
 type HotkeyRuntime = UnsupportedHotkeyRuntime;
 
-#[cfg(not(windows))]
-impl HotkeyRuntime {
+#[cfg(target_os = "macos")]
+impl MacosHotkeyRuntime {
+    fn new(
+        app: AppHandle,
+        emergency_stop: SafetyStopSignal,
+        emergency_generation: Arc<AtomicU64>,
+        trigger_dispatch: TriggerDispatch,
+    ) -> Self {
+        let emergency_registered = Arc::new(AtomicBool::new(false));
+        let emergency_pending = emergency_stop.pending.clone();
+        let emergency_signal_epoch = emergency_stop.signal_epoch.clone();
+        let emergency_callback = emergency_stop.clone();
+        let emergency_stop_status = Arc::new(RwLock::new(EmergencyStopHotkeyStatus {
+            hotkey: emergency_stop_display(ShortcutPlatform::Macos),
+            generation: emergency_generation.load(Ordering::SeqCst),
+            registered: false,
+            error: Some("emergency stop hotkey has not been registered yet".into()),
+        }));
+
+        // The emergency registration is deliberately the first native ownership
+        // attempted by this runtime. Ordinary bindings are not touched here.
+        let registration = app.global_shortcut().on_shortcut(
+            DEFAULT_EMERGENCY_STOP_HOTKEY,
+            move |_app, _shortcut, event| {
+                if event.state == ShortcutState::Pressed {
+                    let _ = emergency_callback.signal_emergency();
+                }
+            },
+        );
+        let status = macos_emergency_registration_status(
+            registration.map_err(|error| error.to_string()),
+            emergency_generation.load(Ordering::SeqCst),
+        );
+        emergency_registered.store(status.registered, Ordering::SeqCst);
+        *emergency_stop_status.write() = status.clone();
+        if let Some(error) = &status.error {
+            let _ = app.emit("error", format!("emergency stop unavailable: {error}"));
+        }
+        let _ = app.emit("emergency-stop:status", status);
+
+        Self {
+            app,
+            emergency_stop_status,
+            registration_statuses: Arc::new(RwLock::new(Vec::new())),
+            emergency_generation,
+            emergency_registered,
+            emergency_pending,
+            emergency_signal_epoch,
+            trigger_dispatch,
+            ordinary: Arc::new(Mutex::new(Vec::new())),
+            shutdown_started: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn refresh(&self, bindings: Vec<HotkeyBinding>) -> Result<HotkeyRefreshOutcome, String> {
+        if self.shutdown_started.load(Ordering::SeqCst) {
+            return Err("macOS hotkey runtime is shutting down".into());
+        }
+
+        let app = self.app.clone();
+        let emergency_pending = self.emergency_pending();
+        let emergency_epoch = self.emergency_epoch();
+        let dispatch = self.trigger_dispatch();
+        let (statuses, mut registration_errors) = refresh_macos_hotkey_bindings(
+            &mut self.ordinary.lock(),
+            bindings,
+            |shortcut| {
+                app.global_shortcut()
+                    .unregister(*shortcut)
+                    .map_err(|error| error.to_string())
+            },
+            |shortcut, binding| {
+                let binding = binding.clone();
+                let pending = emergency_pending.clone();
+                let epoch = emergency_epoch.clone();
+                let trigger_dispatch = dispatch.clone();
+                app.global_shortcut()
+                    .on_shortcut(shortcut, move |app, _shortcut, event| {
+                        if event.state != ShortcutState::Pressed {
+                            return;
+                        }
+                        if let Some((generation, trigger_revision)) =
+                            trigger_event_snapshot(&pending, &epoch, &trigger_dispatch)
+                        {
+                            let _ = app.emit(
+                                "trigger:fired",
+                                TriggerFired {
+                                    macro_id: binding.macro_id.clone(),
+                                    source: format!("hotkey:{}", binding.combo),
+                                    generation,
+                                    trigger_revision,
+                                },
+                            );
+                        }
+                    })
+                    .map_err(|error| error.to_string())
+            },
+        );
+        *self.registration_statuses.write() = statuses;
+        let statuses = self.registration_statuses.read().clone();
+        let _ = self.app.emit("trigger:status", statuses.clone());
+        registration_errors.extend(statuses.iter().filter_map(|status| {
+            status
+                .error
+                .as_ref()
+                .map(|error| format!("{} ({error})", status.combo))
+        }));
+        Ok(HotkeyRefreshOutcome {
+            registration_errors,
+        })
+    }
+
+    fn emergency_stop_hotkey_status(&self) -> EmergencyStopHotkeyStatus {
+        let mut status = self.emergency_stop_status.read().clone();
+        status.generation = self.emergency_generation.load(Ordering::SeqCst);
+        status
+    }
+
+    fn registration_statuses(&self) -> Vec<HotkeyRegistrationStatus> {
+        self.registration_statuses.read().clone()
+    }
+
+    fn emergency_pending(&self) -> Arc<AtomicBool> {
+        self.emergency_pending.clone()
+    }
+
+    fn emergency_epoch(&self) -> Arc<AtomicU64> {
+        self.emergency_signal_epoch.clone()
+    }
+
+    fn trigger_dispatch(&self) -> TriggerDispatch {
+        self.trigger_dispatch.clone()
+    }
+
+    fn shutdown(&self) -> Result<(), String> {
+        self.shutdown_started.store(true, Ordering::SeqCst);
+        let mut errors = Vec::new();
+        let mut ordinary = self.ordinary.lock();
+        ordinary.retain(|registered| {
+            match self.app.global_shortcut().unregister(registered.shortcut) {
+                Ok(()) => false,
+                Err(error) => {
+                    errors.push(format!(
+                        "failed to unregister ordinary hotkey {}: {error}",
+                        registered.binding.combo
+                    ));
+                    true
+                }
+            }
+        });
+        drop(ordinary);
+
+        if errors.is_empty()
+            && self.ordinary.lock().is_empty()
+            && self.emergency_registered.load(Ordering::SeqCst)
+        {
+            match self
+                .app
+                .global_shortcut()
+                .unregister(DEFAULT_EMERGENCY_STOP_HOTKEY)
+            {
+                Ok(()) => self.emergency_registered.store(false, Ordering::SeqCst),
+                Err(error) => errors.push(format!(
+                    "failed to unregister the emergency stop hotkey: {error}"
+                )),
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("; "))
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_emergency_registration_status(
+    registration: Result<(), String>,
+    generation: u64,
+) -> EmergencyStopHotkeyStatus {
+    match registration {
+        Ok(()) => EmergencyStopHotkeyStatus {
+            hotkey: emergency_stop_display(ShortcutPlatform::Macos),
+            generation,
+            registered: true,
+            error: None,
+        },
+        Err(error) => EmergencyStopHotkeyStatus {
+            hotkey: emergency_stop_display(ShortcutPlatform::Macos),
+            generation,
+            registered: false,
+            error: Some(format!(
+                "failed to register the emergency shortcut: {error}"
+            )),
+        },
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn refresh_macos_hotkey_bindings(
+    registered: &mut Vec<MacosRegisteredHotkey>,
+    bindings: Vec<HotkeyBinding>,
+    mut unregister: impl FnMut(&PluginShortcut) -> Result<(), String>,
+    mut register: impl FnMut(PluginShortcut, &HotkeyBinding) -> Result<(), String>,
+) -> (Vec<HotkeyRegistrationStatus>, Vec<String>) {
+    let mut maintenance_errors = Vec::new();
+    registered.retain(|existing| match unregister(&existing.shortcut) {
+        Ok(()) => false,
+        Err(error) => {
+            maintenance_errors.push(format!(
+                "{} (failed to unregister previous binding: {error})",
+                existing.binding.combo
+            ));
+            true
+        }
+    });
+
+    let mut statuses = Vec::with_capacity(bindings.len());
+    for binding in bindings {
+        let registration = validate_registration(&binding.combo, ShortcutPlatform::Macos)
+            .map(|shortcut| shortcut.storage_combo())
+            .and_then(|combo| {
+                combo
+                    .parse::<PluginShortcut>()
+                    .map_err(|error| format!("unsupported macOS global shortcut: {error}"))
+            })
+            .and_then(|shortcut| {
+                register(shortcut, &binding)?;
+                registered.push(MacosRegisteredHotkey {
+                    shortcut,
+                    binding: binding.clone(),
+                });
+                Ok(())
+            });
+        statuses.push(HotkeyRegistrationStatus {
+            macro_id: binding.macro_id,
+            combo: binding.combo,
+            registered: registration.is_ok(),
+            error: registration.err(),
+        });
+    }
+    (statuses, maintenance_errors)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+impl UnsupportedHotkeyRuntime {
     fn new(
         _app: AppHandle,
         _emergency_stop: SafetyStopSignal,
@@ -947,9 +1208,6 @@ impl HotkeyRuntime {
     }
 
     fn refresh(&self, bindings: Vec<HotkeyBinding>) -> Result<HotkeyRefreshOutcome, String> {
-        #[cfg(target_os = "macos")]
-        let unavailable = "global hotkeys are not enabled in this macOS compatibility phase";
-        #[cfg(not(any(windows, target_os = "macos")))]
         let unavailable = "global hotkeys are unsupported on this operating system";
         let statuses = bindings
             .into_iter()
@@ -971,15 +1229,11 @@ impl HotkeyRuntime {
     }
 
     fn emergency_stop_hotkey_status(&self) -> EmergencyStopHotkeyStatus {
-        #[cfg(target_os = "macos")]
-        let hotkey = emergency_stop_display(ShortcutPlatform::Macos);
-        #[cfg(not(target_os = "macos"))]
-        let hotkey = DEFAULT_EMERGENCY_STOP_HOTKEY.to_string();
         EmergencyStopHotkeyStatus {
-            hotkey,
+            hotkey: DEFAULT_EMERGENCY_STOP_HOTKEY.to_string(),
             generation: self.emergency_generation.load(Ordering::SeqCst),
             registered: false,
-            error: Some("global emergency stop is only implemented on Windows in v1".into()),
+            error: Some("global emergency stop is unsupported on this operating system".into()),
         }
     }
 
@@ -988,7 +1242,29 @@ impl HotkeyRuntime {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+impl HotkeyBackend for HotkeyRuntime {
+    type Binding = HotkeyBinding;
+    type RefreshOutcome = HotkeyRefreshOutcome;
+    type Health = HotkeyBackendHealth;
+
+    fn refresh(&self, bindings: Vec<HotkeyBinding>) -> Result<HotkeyRefreshOutcome, String> {
+        HotkeyRuntime::refresh(self, bindings)
+    }
+
+    fn health(&self) -> HotkeyBackendHealth {
+        HotkeyBackendHealth {
+            emergency: self.emergency_stop_hotkey_status(),
+            registrations: self.registration_statuses(),
+        }
+    }
+
+    fn shutdown(&self) -> Result<(), String> {
+        self.shutdown()
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 impl HotkeyBackend for HotkeyRuntime {
     type Binding = HotkeyBinding;
     type RefreshOutcome = HotkeyRefreshOutcome;
@@ -1376,9 +1652,9 @@ mod safety_stop_tests {
 
     use super::{SafetyStopCause, SafetyStopSignal};
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     use super::HotkeyRuntime;
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     use parking_lot::RwLock;
 
     #[test]
@@ -1429,7 +1705,7 @@ mod safety_stop_tests {
         ));
     }
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     #[test]
     fn non_windows_hotkey_health_reports_the_committed_safety_generation() {
         let generation = Arc::new(AtomicU64::new(11));
@@ -1441,6 +1717,180 @@ mod safety_stop_tests {
         assert_eq!(runtime.emergency_stop_hotkey_status().generation, 11);
         generation.store(12, Ordering::SeqCst);
         assert_eq!(runtime.emergency_stop_hotkey_status().generation, 12);
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod macos_hotkey_tests {
+    use super::*;
+
+    #[test]
+    fn refresh_is_fault_isolated_and_keeps_only_successful_bindings() {
+        let mut registered = Vec::new();
+        let bindings = vec![
+            HotkeyBinding {
+                macro_id: "ok".into(),
+                combo: "Cmd+P".into(),
+            },
+            HotkeyBinding {
+                macro_id: "bad".into(),
+                combo: "Fn+F1".into(),
+            },
+            HotkeyBinding {
+                macro_id: "collision".into(),
+                combo: DEFAULT_EMERGENCY_STOP_HOTKEY.into(),
+            },
+            HotkeyBinding {
+                macro_id: "native-failure".into(),
+                combo: "Shift+F8".into(),
+            },
+        ];
+        let (statuses, maintenance_errors) = refresh_macos_hotkey_bindings(
+            &mut registered,
+            bindings,
+            |_| Ok(()),
+            |_, binding| {
+                (binding.macro_id != "native-failure")
+                    .then_some(())
+                    .ok_or_else(|| "native registration failed".into())
+            },
+        );
+
+        assert!(maintenance_errors.is_empty());
+        assert!(statuses[0].registered);
+        assert!(statuses[1]
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("Function")));
+        assert!(statuses[2]
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("reserved")));
+        assert!(statuses[3]
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("native registration failed")));
+        assert_eq!(registered.len(), 1);
+        assert_eq!(registered[0].binding.macro_id, "ok");
+    }
+
+    #[test]
+    fn emergency_registration_failures_are_visible_and_never_report_health() {
+        let success = macos_emergency_registration_status(Ok(()), 7);
+        assert!(success.registered);
+        assert_eq!(success.generation, 7);
+        assert_eq!(success.hotkey, "Control+Option+Escape");
+
+        for error in [
+            "already registered",
+            "permission denied",
+            "backend unavailable",
+        ] {
+            let failed = macos_emergency_registration_status(Err(error.into()), 8);
+            assert!(!failed.registered);
+            assert_eq!(failed.generation, 8);
+            assert!(failed
+                .error
+                .as_deref()
+                .is_some_and(|value| value.contains(error)));
+        }
+    }
+
+    #[test]
+    fn refresh_attempts_every_unregister_without_touching_emergency_identity() {
+        let ordinary: PluginShortcut = "Cmd+P".parse().unwrap();
+        let second: PluginShortcut = "Shift+F8".parse().unwrap();
+        let mut registered = vec![
+            MacosRegisteredHotkey {
+                shortcut: ordinary,
+                binding: HotkeyBinding {
+                    macro_id: "one".into(),
+                    combo: "Cmd+P".into(),
+                },
+            },
+            MacosRegisteredHotkey {
+                shortcut: second,
+                binding: HotkeyBinding {
+                    macro_id: "two".into(),
+                    combo: "Shift+F8".into(),
+                },
+            },
+        ];
+        let mut attempted = Vec::new();
+        let (_, errors) = refresh_macos_hotkey_bindings(
+            &mut registered,
+            Vec::new(),
+            |shortcut| {
+                attempted.push(shortcut.id);
+                if shortcut.id == ordinary.id {
+                    Err("busy".into())
+                } else {
+                    Ok(())
+                }
+            },
+            |_, _| unreachable!(),
+        );
+
+        assert_eq!(attempted.len(), 2);
+        assert_eq!(registered.len(), 1);
+        assert_eq!(registered[0].shortcut, ordinary);
+        assert_eq!(errors.len(), 1);
+        let emergency: PluginShortcut = DEFAULT_EMERGENCY_STOP_HOTKEY.parse().unwrap();
+        assert!(!attempted.contains(&emergency.id));
+    }
+
+    #[test]
+    fn emergency_signal_commits_pending_and_epoch_before_queue_delivery() {
+        let (tx, rx) = mpsc::channel();
+        let epoch = Arc::new(AtomicU64::new(9));
+        let pending = Arc::new(AtomicBool::new(false));
+        let signal = SafetyStopSignal::new(tx, epoch.clone(), pending.clone());
+
+        signal.signal_emergency().unwrap();
+
+        assert!(pending.load(Ordering::SeqCst));
+        assert_eq!(epoch.load(Ordering::SeqCst), 10);
+        assert_eq!(rx.recv().unwrap().generation, 10);
+    }
+
+    #[test]
+    fn macos_binding_cap_preserves_emergency_capacity() {
+        validate_hotkey_binding_count(MAX_HOTKEY_BINDINGS).unwrap();
+        assert!(validate_hotkey_binding_count(MAX_HOTKEY_BINDINGS + 1)
+            .unwrap_err()
+            .contains("too many global hotkey triggers"));
+    }
+
+    #[test]
+    fn refresh_revision_rejects_stale_ordinary_shortcut_callbacks() {
+        let mut state = TriggerDispatchState::new();
+        state.begin_refresh();
+        state.complete_refresh(true);
+        let registered_revision = state.event_revision().unwrap();
+        assert!(state.validate_event(registered_revision).is_ok());
+
+        state.begin_refresh();
+        assert!(state.event_revision().is_none());
+        assert!(state
+            .validate_event(registered_revision)
+            .unwrap_err()
+            .contains("not active"));
+        state.complete_refresh(true);
+        assert!(state
+            .validate_event(registered_revision)
+            .unwrap_err()
+            .contains("configuration changed"));
+    }
+
+    #[test]
+    fn emergency_pending_closes_the_ordinary_callback_gate() {
+        let pending = AtomicBool::new(false);
+        let epoch = AtomicU64::new(12);
+        assert_eq!(trigger_event_generation(&pending, &epoch), Some(12));
+
+        pending.store(true, Ordering::SeqCst);
+        epoch.store(13, Ordering::SeqCst);
+        assert_eq!(trigger_event_generation(&pending, &epoch), None);
     }
 }
 

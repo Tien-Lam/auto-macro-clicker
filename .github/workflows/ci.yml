@@ -164,6 +164,12 @@ jobs:
         run: |
           mise exec rust@1.88.0 -- cargo test --locked --manifest-path src-tauri/Cargo.toml --features native-test-harness --test macos_native_input
 
+      - name: Validate macOS emergency-recording matrix contract (build-only)
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "14.0"
+        run: |
+          mise exec rust@1.88.0 -- cargo test --locked --manifest-path src-tauri/Cargo.toml --features native-test-harness --test macos_emergency_recording
+
       - name: Build and smoke unsigned macOS app bundle
         env:
           MACOSX_DEPLOYMENT_TARGET: "14.0"

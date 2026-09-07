@@ -1,4 +1,5 @@
 mod lifecycle;
+mod macos_recording;
 pub mod model;
 mod platform;
 mod playback;
@@ -20,6 +21,9 @@ use std::{
 #[doc(hidden)]
 pub mod native_test {
     use std::sync::{atomic::AtomicBool, Arc};
+
+    #[cfg(target_os = "macos")]
+    use std::{collections::HashSet, sync::atomic::AtomicU64};
 
     use crate::{
         model::{InputStep, MacroProfile},
@@ -58,6 +62,95 @@ pub mod native_test {
     #[cfg(windows)]
     pub fn target_process_identity(process_id: u32) -> Option<(String, String)> {
         crate::platform::process_identity_for_native_test(process_id)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn current_macos_display_topology(
+    ) -> Result<crate::schema_v2::SchemaV2DisplayTopology, String> {
+        crate::platform::current_display_topology_for_native_test()
+    }
+
+    /// Opt-in harness facade for the Phase 4 recorder. It compiles the real
+    /// listen-only event-tap adapter without enabling the shipping recorder.
+    #[cfg(target_os = "macos")]
+    pub struct MacosRecordingHarness {
+        recorder: crate::macos_recording::MacosRecorderCore<
+            crate::macos_recording::NativeSessionEventTapAdapter,
+        >,
+        emergency_epoch: Arc<AtomicU64>,
+    }
+
+    #[cfg(target_os = "macos")]
+    impl MacosRecordingHarness {
+        pub fn new(
+            topology: crate::schema_v2::SchemaV2DisplayTopology,
+            own_window_ids: HashSet<u32>,
+            app_frontmost: Arc<AtomicBool>,
+        ) -> Self {
+            let emergency_epoch = Arc::new(AtomicU64::new(0));
+            let adapter = crate::macos_recording::NativeSessionEventTapAdapter::new(
+                topology,
+                std::process::id(),
+                Arc::new(own_window_ids),
+                app_frontmost,
+            );
+            Self {
+                recorder: crate::macos_recording::MacosRecorderCore::new(
+                    adapter,
+                    emergency_epoch.clone(),
+                    std::process::id(),
+                ),
+                emergency_epoch,
+            }
+        }
+
+        pub fn start(
+            &self,
+            macro_id: String,
+            keyboard_layout_diagnostic: Option<String>,
+            emergency_registered: bool,
+            input_monitoring_granted: bool,
+            secure_input_clear: bool,
+            gui_session_active: bool,
+        ) -> Result<String, String> {
+            self.recorder.start(
+                macro_id,
+                keyboard_layout_diagnostic,
+                crate::macos_recording::CapturePreflight {
+                    emergency_registered,
+                    input_monitoring_granted,
+                    secure_input_clear,
+                    gui_session_active,
+                    playback_active: false,
+                    emergency_epoch: self
+                        .emergency_epoch
+                        .load(std::sync::atomic::Ordering::SeqCst),
+                },
+            )
+        }
+
+        pub fn finish(
+            &self,
+            macro_id: &str,
+            session_id: &str,
+        ) -> Result<Vec<crate::schema_v2::SchemaV2InputStep>, String> {
+            self.recorder.capture_for_finalization(macro_id, session_id)
+        }
+
+        pub fn complete_finalization(&self) -> Result<(), String> {
+            self.recorder.complete_finalization()
+        }
+
+        pub fn discard(&self) -> Result<bool, String> {
+            self.recorder.discard()
+        }
+
+        pub fn emergency_stop(&self) {
+            self.emergency_epoch
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.recorder
+                .signal_discontinuity(crate::macos_recording::CaptureDiscontinuity::EmergencyStop);
+        }
     }
 }
 

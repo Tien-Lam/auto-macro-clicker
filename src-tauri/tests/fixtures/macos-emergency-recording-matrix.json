@@ -1,0 +1,147 @@
+{
+  "schemaVersion": 1,
+  "suite": "macos-phase4-emergency-recording",
+  "hostedCiClassification": "buildOnly",
+  "productionRecordingEnabled": false,
+  "serial": true,
+  "optInEnvironment": "AMC_NATIVE_INTEGRATION",
+  "liveEvidenceIssue": "TIE-264",
+  "cases": [
+    {
+      "id": "emergency-ordering-contract",
+      "requirement": "emergencyRegistrationOrdering",
+      "evidenceMode": "automatedContract",
+      "automatedContract": "emergency_signal_commits_pending_and_epoch_before_queue_delivery",
+      "operatorInteraction": false,
+      "expectedVerdict": "pending and epoch commit before queued safety work"
+    },
+    {
+      "id": "emergency-health-contract",
+      "requirement": "emergencyRegistrationHealth",
+      "evidenceMode": "automatedContract",
+      "automatedContract": "emergency_registration_failures_are_visible_and_never_report_health",
+      "operatorInteraction": false,
+      "expectedVerdict": "success and every registration failure produce explicit health"
+    },
+    {
+      "id": "ordinary-shortcut-isolation-contract",
+      "requirement": "ordinaryShortcutFaultIsolation",
+      "evidenceMode": "automatedContract",
+      "automatedContract": "refresh_is_fault_isolated_and_keeps_only_successful_bindings",
+      "operatorInteraction": false,
+      "expectedVerdict": "one invalid binding cannot mask emergency or healthy bindings"
+    },
+    {
+      "id": "stale-shortcut-contract",
+      "requirement": "staleShortcutRejection",
+      "evidenceMode": "automatedContract",
+      "automatedContract": "refresh_revision_rejects_stale_ordinary_shortcut_callbacks",
+      "operatorInteraction": false,
+      "expectedVerdict": "queued callbacks cannot cross refresh revision boundaries"
+    },
+    {
+      "id": "shortcut-cap-contract",
+      "requirement": "ordinaryShortcutCap",
+      "evidenceMode": "automatedContract",
+      "automatedContract": "macos_binding_cap_preserves_emergency_capacity",
+      "operatorInteraction": false,
+      "expectedVerdict": "ordinary bindings are capped at 256 independently of emergency"
+    },
+    {
+      "id": "capture-translation-contract",
+      "requirement": "physicalNativeTranslation",
+      "evidenceMode": "automatedContract",
+      "automatedContract": "physical_keys_use_native_codes_and_ignore_autorepeat",
+      "operatorInteraction": false,
+      "expectedVerdict": "native key identity and bounded capture policy are preserved"
+    },
+    {
+      "id": "modifier-pair-contract",
+      "requirement": "modifierPairCoherence",
+      "evidenceMode": "automatedContract",
+      "automatedContract": "flags_changed_preserves_left_right_and_caps_lock_pairs",
+      "operatorInteraction": false,
+      "expectedVerdict": "left, right, and Caps Lock transitions remain coherent"
+    },
+    {
+      "id": "unsupported-key-semantics-contract",
+      "requirement": "unsupportedKeySemantics",
+      "evidenceMode": "automatedContract",
+      "automatedContract": "dead_key_labels_are_diagnostic_and_function_transitions_are_ignored",
+      "operatorInteraction": false,
+      "expectedVerdict": "physical identity survives without inventing Fn, media, or dead-key semantics"
+    },
+    {
+      "id": "self-input-exclusion-contract",
+      "requirement": "syntheticAndAppControlExclusion",
+      "evidenceMode": "automatedContract",
+      "automatedContract": "synthetic_and_new_app_control_input_is_excluded_but_release_pair_is_retained",
+      "operatorInteraction": false,
+      "expectedVerdict": "self input is excluded without creating unmatched external pairs"
+    },
+    {
+      "id": "stale-session-contract",
+      "requirement": "staleSessionRejection",
+      "evidenceMode": "automatedContract",
+      "automatedContract": "stale_session_events_and_commands_are_rejected",
+      "operatorInteraction": false,
+      "expectedVerdict": "stale events, previews, and finalize commands are rejected"
+    },
+    {
+      "id": "discontinuity-contract",
+      "requirement": "captureDiscontinuity",
+      "evidenceMode": "automatedContract",
+      "automatedContract": "every_discontinuity_is_distinct_and_never_auto_reenables",
+      "operatorInteraction": false,
+      "expectedVerdict": "hidden gaps retain an incomplete draft and never auto-reenable"
+    },
+    {
+      "id": "bounded-queue-contract",
+      "requirement": "boundedCallbackQueue",
+      "evidenceMode": "automatedContract",
+      "automatedContract": "callback_queue_overflow_marks_the_session_and_stops_accepting",
+      "operatorInteraction": false,
+      "expectedVerdict": "overflow is visible and immediately closes callback ingress"
+    },
+    {
+      "id": "translation-worker-loss-contract",
+      "requirement": "translationWorkerLoss",
+      "evidenceMode": "automatedContract",
+      "automatedContract": "disconnected_translation_marks_run_loop_failure",
+      "operatorInteraction": false,
+      "expectedVerdict": "worker loss is visible and cannot leave callback ingress active"
+    },
+    {
+      "id": "teardown-contract",
+      "requirement": "deterministicTeardown",
+      "evidenceMode": "automatedContract",
+      "automatedContract": "teardown_order_is_idempotent_and_detects_surviving_ownership",
+      "operatorInteraction": false,
+      "expectedVerdict": "source, tap, workers, and context release in deterministic order"
+    },
+    {
+      "id": "shutdown-contract",
+      "requirement": "shutdownCleanup",
+      "evidenceMode": "automatedContract",
+      "automatedContract": "shutdown_marks_capture_incomplete_and_releases_all_ownership",
+      "operatorInteraction": false,
+      "expectedVerdict": "shutdown cannot leave capture ownership or a finalized hidden-gap draft"
+    },
+    {
+      "id": "signed-harness-build",
+      "requirement": "signedHarnessBuild",
+      "evidenceMode": "buildOnly",
+      "automatedContract": "signed_harness_is_provenance_bound_and_production_remains_disabled",
+      "operatorInteraction": false,
+      "expectedVerdict": "the opt-in harness compiles without acquiring input in CI"
+    },
+    {
+      "id": "live-emergency-and-recording",
+      "requirement": "productionEmergencyRecording",
+      "evidenceMode": "pendingLive",
+      "harnessCommand": "capture-observe",
+      "operatorInteraction": true,
+      "expectedVerdict": "deferred to TIE-264 against the immutable signed candidate"
+    }
+  ]
+}

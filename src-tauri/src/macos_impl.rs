@@ -1664,6 +1664,12 @@ mod native_scaffolding {
             .unwrap_or_else(|| "active display topology could not be captured coherently".into()))
     }
 
+    #[cfg(feature = "native-test-harness")]
+    pub(crate) fn current_display_topology_for_native_test(
+    ) -> Result<SchemaV2DisplayTopology, String> {
+        current_display_topology()
+    }
+
     fn read_display_topology_snapshot() -> Result<SchemaV2DisplayTopology, String> {
         let mut count = 0;
         let count_error = unsafe { CGGetActiveDisplayList(0, std::ptr::null_mut(), &mut count) };
@@ -4369,6 +4375,8 @@ mod native_scaffolding {
     }
 }
 
+#[cfg(all(target_os = "macos", feature = "native-test-harness"))]
+pub(crate) use native_scaffolding::current_display_topology_for_native_test;
 #[cfg(target_os = "macos")]
 pub(crate) use native_scaffolding::open_permission_settings;
 #[cfg(target_os = "macos")]

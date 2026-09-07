@@ -639,6 +639,12 @@ The recorder must:
 
 - capture key down/up, modifier `flagsChanged`, mouse move/drag, supported button
   down/up, and supported scroll events;
+- preserve physical macOS key codes; treat layout-derived labels as diagnostics,
+  ignore autorepeat and Fn transitions, and leave dead-key/media semantics
+  unsupported until they have explicit schema and live evidence;
+- capture left, right, and middle buttons, but ignore auxiliary buttons; accept
+  only finite vertical line-scroll events with no horizontal, precision, gesture,
+  or momentum phase rather than coercing unsupported scroll data;
 - mark every preview with the existing opaque capture session ID;
 - tag Auto Macro Clicker synthetic events and exclude them from recording;
 - exclude new presses and pointer actions over Auto Macro Clicker's own windows,
@@ -1007,7 +1013,8 @@ that passed, without rebuilding or resigning after approval.
 
 ### macOS native harness
 
-Create `src-tauri/tests/macos_native_input.rs`, gated by
+Use the target-safety runner in `src-tauri/tests/macos_native_input.rs` and the
+emergency/recording runner in `src-tauri/tests/macos_emergency_recording.rs`, gated by
 `AMC_NATIVE_INTEGRATION=1`, a GUI session, and explicit permission preflight. Use a
 disposable signed target helper with multiple windows and machine-readable evidence.
 Run serially.
