@@ -815,6 +815,23 @@ privileges, or weakened identity checks to turn a failed gate into apparent pari
 
 ## Implementation Phases and Exit Criteria
 
+The unfinished work in Phases 3 through 7 uses autonomous development gates. Their
+exit criteria cover implementation, deterministic tests, buildable opt-in
+harnesses, and conservative capability state; they do not require a person, a live
+permission transition, physical hardware, release credentials, or a support claim.
+Every such execution is collected in the final phase against the exact candidate
+produced by the earlier phases. Deferral does not turn an unexecuted row into a
+pass, and native capabilities remain disabled until their required final-phase
+evidence succeeds.
+
+Phases 0 through 2 are completed historical work from before this sequencing
+policy. Their development-host observations, including the opt-in Windows native
+acceptance suite, justify continued implementation and regression coverage only.
+They are not current-candidate release evidence, do not satisfy a final-phase row,
+and must not be used to enable a native capability or support claim. Their live
+Windows and macOS assertions are rerun against the immutable candidate in the
+final phase.
+
 ### Phase 0: feasibility and product decisions
 
 Deliver:
@@ -841,6 +858,8 @@ permission, physical-shortcut, lifecycle, Spaces/display, minimum-version, and
 Developer ID matrices are explicitly deferred without being counted as passed.
 Those matrices remain release gates for the affected capability. Intel remains a
 later release gate; any earlier support claim must say Apple Silicon only.
+Phase 0's historical live observations remain inputs to the final matrices, not
+substitutes for rerunning them against the immutable release candidate.
 
 ### Phase 1: schema v2 and storage safety
 
@@ -869,53 +888,104 @@ activation/raise, exact-window validation,
 and pointer hit testing. Input dispatch remains disabled except in the signed test
 harness.
 
-Exit when the macOS harness rejects stale window IDs, recycled PIDs, same-PID exec,
-process relaunches, same-app wrong windows, identical-title/bounds ambiguity,
-overlays, modal destination changes, focus refusal, Space changes, Auto Macro
-Clicker restart with a live target, and revoked permission.
+Exit when the implementation and deterministic contracts cover capability state,
+target/session invalidation, exact-window/focus/pointer gate ordering, and
+production-native disablement; the provenance-bound signed matrix runner builds;
+Required CI passes; and a safe non-posting case proves the merged evidence path.
+Live TCC transitions, identifier reuse, focus/Space/modal/overlay races, display
+topologies, and supported-host execution remain unpassed until the final phase.
 
 ### Phase 4: emergency stop and recording
 
 Implement emergency-first hotkey registration and the event-tap recorder with
 session isolation, self-input exclusion, modifier pairing, app-window filtering,
-tap-disable handling, and deterministic teardown.
+tap-disable handling, and deterministic teardown behind disabled native capability
+gates.
 
-Exit when emergency stop wins every start/finalize race, app controls are not saved
-into recordings, stale preview events are ignored, and no tap survives discard,
-shutdown, permission loss, sleep/wake, or failed startup.
+Exit when injectable native adapters and state-machine tests cover registration
+health, emergency ordering, capture translation, app-control exclusion, stale
+preview rejection, discontinuity handling, and idempotent teardown; the signed
+emergency/recording harness builds without running in ordinary CI; and Required CI
+plus adversarial review pass. Real shortcut timing, physical capture, event-tap
+disablement, TCC/Secure Input changes, sleep/session/quit behavior, and native
+resource observation remain unpassed until the final phase.
 
 ### Phase 5: playback and cleanup
 
 Implement native key, pointer, button, and supported scroll dispatch through the
-shared scheduler. Add macOS held-input identity and unconditional release.
+shared scheduler behind disabled native capability gates. Add exact selected-window
+destination gates, macOS held-input identity, unconditional release, and injectable
+post/state observers. Global playback remains excluded; deterministic coverage may
+exercise only its fail-closed refusal policy and must never post Global input or
+enable a Global category.
 
-Exit when cancellation and shutdown release held inputs; exact-window checks occur
-inside the final dispatch gate; pointer displacement/covering-window tests and
-secure/protected/session transitions refuse selected-window input; and permission
-loss cannot report idle before cleanup finishes or becomes explicitly `cleanup
-unverified`.
+Exit when deterministic tests cover event construction, final gate ordering,
+cancellation races, destination changes, held-ledger transitions, reverse release,
+cleanup-unverified behavior, and every logical terminal path; the signed observer
+harness and live matrix are reviewable and build without posting in ordinary CI;
+Global attempts are proven to refuse before the dispatch sink; and Required CI plus
+adversarial review pass. Live selected-window delivery, focus/pointer/session races,
+permission loss while held, process death, and release observation remain unpassed
+until the final phase.
 
 ### Phase 6: renderer parity and platform QA
 
 Complete capability states, Mac terminology, target controls, step inspector,
-error recovery, WKWebView behavior, accessibility, gamepad validation, sleep/wake,
-Fast User Switching, and multi-display acceptance.
+stale-target recovery, error recovery, deterministic WKWebView/browser behavior,
+automated accessibility, and generated platform-QA matrices.
 
-Exit when browser E2E, WKWebView smoke, automated accessibility, manual VoiceOver,
-keyboard-only use, and the full native checklist pass at 1040x680 and representative
-larger displays.
+Exit when browser E2E, deterministic WKWebView smoke, automated accessibility,
+keyboard operation, viewport/layout checks, and platform-QA aggregation pass
+unattended, with every manual row explicitly unverified. Physical gamepads,
+VoiceOver, live prompts, lifecycle/session/display transitions, and human visual
+review remain unpassed until the final phase.
 
-### Phase 7: distribution and release candidate
+### Phase 7: distribution automation and release readiness
 
 Add platform-specific Tauri config, `.icns`, `.app`/DMG builds, stable signing,
-hardened runtime with minimal entitlements, notarization, stapling, checksum,
-upgrade behavior, clean-user installer acceptance, and rollback documentation.
+hardened-runtime and minimal-entitlement policy, credential-injected signing and
+notarization automation, stapling/checksum verification, security triage, and draft
+upgrade/rollback/support documentation.
 
-Exit when a clean Mac installs the quarantined download, Gatekeeper accepts it,
-permissions survive a signed update, uninstall/reinstall behavior is documented,
-and all release evidence is attached to the candidate review. Only then update the
-README, Cargo description, app subtitle, security support statement, and public
-support claim.
+Exit when unsigned/ad-hoc fixtures and deterministic pipeline tests verify bundle
+metadata, declared architectures, nested-code traversal, entitlement policy,
+secret masking, notarization response handling, staple/checksum verification, and
+fail-closed errors; durable documentation distinguishes prepared procedures from
+unexecuted release evidence; and Required CI plus adversarial review pass. Actual
+Developer ID signing, Apple notarization, Gatekeeper, clean-user installation,
+signed-update TCC behavior, Intel hardware, and release approval remain unpassed
+until the final phase.
+
+### Final phase: manual, credentialed, hardware, and live validation
+
+First promote the Phase 7 staged inputs into one immutable Developer ID signed,
+notarized, and stapled candidate. Record its source commit, configuration,
+native-capability gate state, bundle/designated requirement, entitlements,
+nested-code identities, and app/DMG checksums. The candidate may expose native
+paths only for this controlled validation and must not be distributed until
+approval. Production-path checks run through the installed candidate;
+fault-injection harness results may supplement but never replace them.
+
+Run every deferred matrix against that exact candidate: TCC grant/deny/revoke/update
+identity, exact-window races, Global-mode refusal, displays and pointer ownership,
+emergency/recording behavior, selected-window playback delivery and held release,
+lifecycle transitions, supported gamepads, production WKWebView behavior, VoiceOver,
+manual keyboard-only operation, human visual/layout review at 1040x680 and
+representative larger displays, quarantined clean-user installation, and Intel
+hardware when Intel support is claimed. Rerun the current-candidate Windows native
+recording, playback, targeting, emergency, trigger, cancellation, held-release, and
+shutdown acceptance matrix as a separate live gate. Apply the adversarial review
+runbook to the complete evidence set and require explicit human release approval.
+
+Exit only when every capability and platform claim has direct evidence for the
+exact candidate and supported host matrix. A failure returns to a scoped issue in
+the owning implementation phase. Missing evidence keeps the capability, platform
+claim, or release disabled; it is never inferred from compilation, simulation,
+hosted CI, or a different signed artifact. Any source rebuild, resign, repack,
+configuration or entitlement change, capability-gate change, or nested-code change
+creates a new candidate and invalidates every prior final-phase result; rerun the
+complete final matrix. Release publication must use the exact app and DMG checksums
+that passed, without rebuilding or resigning after approval.
 
 ## Test and CI Plan
 
