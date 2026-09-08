@@ -98,7 +98,7 @@ impl TriggerDispatchState {
         self.error = None;
     }
 
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(target_os = "macos")]
     fn next_completion_revision(&self) -> u64 {
         self.revision.saturating_add(1)
     }
@@ -191,7 +191,7 @@ impl TriggerDispatch {
         self.state.read().event_revision()
     }
 
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(target_os = "macos")]
     fn next_completion_revision(&self) -> u64 {
         self.state.read().next_completion_revision()
     }
@@ -1571,7 +1571,7 @@ fn trigger_event_snapshot(
     (!emergency_stop_pending.load(Ordering::SeqCst)).then_some((generation, trigger_revision))
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 fn trigger_event_snapshot_at_revision(
     emergency_stop_pending: &AtomicBool,
     emergency_epoch: &AtomicU64,
