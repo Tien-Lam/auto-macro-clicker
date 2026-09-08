@@ -914,7 +914,7 @@ fn push_recorded_step(step: InputStep) {
             let mut interruption = None;
             if let Some(context) = context.as_mut() {
                 if context.session_id == session_id && context.error.is_none() {
-                    let error = match error {
+                    let error: String = match error {
                         CallbackEnqueueError::Full =>
                             "recording preview queue overflowed; discard the recording and retry"
                                 .into(),
