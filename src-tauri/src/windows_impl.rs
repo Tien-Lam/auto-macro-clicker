@@ -303,6 +303,10 @@ impl Recorder {
         self.handle.lock().is_some() || self.pending_steps.is_pending()
     }
 
+    pub fn has_retained_draft(&self) -> bool {
+        self.pending_steps.is_pending()
+    }
+
     pub fn active_session_id(&self) -> Option<String> {
         self.pending_steps
             .get()
@@ -413,6 +417,10 @@ impl RecorderBackend for Recorder {
 
     fn is_active(&self) -> bool {
         Recorder::is_active(self)
+    }
+
+    fn has_retained_draft(&self) -> bool {
+        Recorder::has_retained_draft(self)
     }
 
     fn active_session_id(&self) -> Option<String> {
@@ -2178,6 +2186,7 @@ mod tests {
 
         assert_eq!(steps.len(), 1);
         assert!(matches!(steps[0], InputStep::Wait { .. }));
+        assert!(recorder.has_retained_draft());
         assert!(recorder.preview_steps_for("macro-b").is_err());
     }
 

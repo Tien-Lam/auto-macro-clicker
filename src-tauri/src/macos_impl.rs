@@ -850,6 +850,10 @@ impl<S> RecorderBackend for UnavailableRecorder<S> {
         *self.active.lock()
     }
 
+    fn has_retained_draft(&self) -> bool {
+        false
+    }
+
     fn active_session_id(&self) -> Option<String> {
         None
     }

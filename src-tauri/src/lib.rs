@@ -1109,6 +1109,32 @@ fn macro_list_after_save(
     next
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecordingSafetyCaptureDisposition {
+    Retained,
+    Discard,
+    CleanupFailed,
+}
+
+fn classify_recording_safety_capture(
+    cause: &SafetyStopCause,
+    capture_succeeded: bool,
+    backend_has_retained_draft: bool,
+) -> RecordingSafetyCaptureDisposition {
+    match cause {
+        SafetyStopCause::RecordingDiscontinuity(_) if backend_has_retained_draft => {
+            RecordingSafetyCaptureDisposition::Retained
+        }
+        SafetyStopCause::RecordingDiscontinuity(_) => {
+            RecordingSafetyCaptureDisposition::CleanupFailed
+        }
+        SafetyStopCause::PermissionLoss(_) if capture_succeeded && backend_has_retained_draft => {
+            RecordingSafetyCaptureDisposition::Retained
+        }
+        _ => RecordingSafetyCaptureDisposition::Discard,
+    }
+}
+
 fn spawn_safety_stop_thread(
     app: AppHandle,
     recording: RecordingRuntime,
@@ -1128,8 +1154,6 @@ fn spawn_safety_stop_thread(
             let playback_status = safety.playback.stop(&app);
             let recording_profile = recording.profile.lock().clone();
             let shared_recording_owned = recording_profile.is_some();
-            let recorder_discontinuity =
-                matches!(&request.cause, SafetyStopCause::RecordingDiscontinuity(_));
             let retain_draft = matches!(
                 &request.cause,
                 SafetyStopCause::PermissionLoss(_) | SafetyStopCause::RecordingDiscontinuity(_)
@@ -1139,6 +1163,7 @@ fn spawn_safety_stop_thread(
                 recording_draft_retained,
                 preview_cleanup_error,
                 interruption_cleanup_error,
+                recording_capture_cleanup_error,
             ) = if retain_draft {
                 let profile = recording_profile
                     .as_ref()
@@ -1150,30 +1175,61 @@ fn spawn_safety_stop_thread(
                     });
                 let preview_error = recording.previews.stop_and_wait().err();
                 let interruption_error = recording.interruptions.stop_and_wait().err();
-                match capture_result {
-                    Ok(_) => (false, true, preview_error, interruption_error),
-                    Err(capture_error) if recorder_discontinuity => {
+                let disposition = classify_recording_safety_capture(
+                    &request.cause,
+                    capture_result.is_ok(),
+                    platform::recorder_has_retained_draft(&recording.recorder),
+                );
+                match disposition {
+                    RecordingSafetyCaptureDisposition::Retained => {
+                        if let Err(capture_error) = capture_result {
+                            let _ = app.emit(
+                                "error",
+                                format!(
+                                    "recording stopped after a capture discontinuity: {capture_error}"
+                                ),
+                            );
+                        }
+                        (false, true, preview_error, interruption_error, None)
+                    }
+                    RecordingSafetyCaptureDisposition::CleanupFailed => {
+                        let detail = capture_result.err().map_or_else(
+                            || {
+                                "recording capture cleanup completed without confirming retained draft ownership"
+                                    .to_string()
+                            },
+                            |error| {
+                                format!(
+                                    "recording capture cleanup failed and draft retention was not confirmed: {error}"
+                                )
+                            },
+                        );
+                        let _ = app.emit("error", detail.clone());
+                        (
+                            false,
+                            false,
+                            preview_error,
+                            interruption_error,
+                            Some(detail),
+                        )
+                    }
+                    RecordingSafetyCaptureDisposition::Discard => {
+                        let capture_error = capture_result.err().unwrap_or_else(|| {
+                            "the recorder did not confirm retained draft ownership".into()
+                        });
                         let _ = app.emit(
                             "error",
                             format!(
-                                "recording stopped after a capture discontinuity: {capture_error}"
+                                "permission loss could not retain the recording draft: {capture_error}"
                             ),
                         );
-                        (false, true, preview_error, interruption_error)
-                    }
-                    Err(capture_error) => {
-                        let _ = app.emit(
-                                "error",
-                                format!(
-                                    "permission loss could not retain the recording draft: {capture_error}"
-                                ),
-                            );
                         match platform::discard_recording(&recording.recorder) {
                             Ok(backend_stopped) => (
                                 backend_stopped || shared_recording_owned,
                                 false,
                                 preview_error,
                                 interruption_error,
+                                None,
                             ),
                             Err(discard_error) => {
                                 let _ = app.emit(
@@ -1182,7 +1238,7 @@ fn spawn_safety_stop_thread(
                                         "permission-loss recording cleanup failed: {discard_error}"
                                     ),
                                 );
-                                (false, false, preview_error, interruption_error)
+                                (false, false, preview_error, interruption_error, None)
                             }
                         }
                     }
@@ -1197,11 +1253,12 @@ fn spawn_safety_stop_thread(
                             false,
                             preview_error,
                             interruption_error,
+                            None,
                         )
                     }
                     Err(error) => {
                         let _ = app.emit("error", error);
-                        (false, false, None, None)
+                        (false, false, None, None, None)
                     }
                 }
             };
@@ -1253,6 +1310,8 @@ fn spawn_safety_stop_thread(
                 SafetyStopCause::PlatformTransition(reason)
                 | SafetyStopCause::PermissionLoss(reason)
                 | SafetyStopCause::RecordingDiscontinuity(reason) => {
+                    let reason = recording_capture_cleanup_error
+                        .map_or(reason.clone(), |detail| format!("{reason}; {detail}"));
                     let _ = app.emit(
                         "platform-safety-stop:fired",
                         PlatformSafetyStopStatus {
@@ -1591,6 +1650,30 @@ mod tests {
         assert!(error.contains("session-2"));
         assert!(error.contains("left active"));
         assert!(ensure_recording_session_current(None, "session-1").is_err());
+    }
+
+    #[test]
+    fn recording_discontinuity_teardown_failure_is_never_reported_as_retained() {
+        let discontinuity =
+            SafetyStopCause::RecordingDiscontinuity("recording callback queue overflowed".into());
+        assert_eq!(
+            classify_recording_safety_capture(&discontinuity, false, false),
+            RecordingSafetyCaptureDisposition::CleanupFailed
+        );
+        assert_eq!(
+            classify_recording_safety_capture(&discontinuity, false, true),
+            RecordingSafetyCaptureDisposition::Retained
+        );
+
+        let permission_loss = SafetyStopCause::PermissionLoss("permission revoked".into());
+        assert_eq!(
+            classify_recording_safety_capture(&permission_loss, false, true),
+            RecordingSafetyCaptureDisposition::Discard
+        );
+        assert_eq!(
+            classify_recording_safety_capture(&permission_loss, true, true),
+            RecordingSafetyCaptureDisposition::Retained
+        );
     }
 
     fn available_capabilities() -> PlatformCapabilitySnapshot {

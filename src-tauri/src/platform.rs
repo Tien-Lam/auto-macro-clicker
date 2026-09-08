@@ -62,6 +62,9 @@ pub(crate) trait RecorderBackend {
     fn discard_active(&self) -> Result<bool, String>;
     fn shutdown(&self) -> Result<(), String>;
     fn is_active(&self) -> bool;
+    /// Confirms native capture teardown completed and the backend owns a draft
+    /// awaiting explicit shared-policy commit or discard.
+    fn has_retained_draft(&self) -> bool;
     fn active_session_id(&self) -> Option<String>;
     fn preview_steps_for(&self, expected_macro_id: &str) -> Result<Vec<Self::Step>, String>;
 }
@@ -290,6 +293,10 @@ pub(crate) fn discard_recording<R: RecorderBackend>(recorder: &R) -> Result<bool
 
 pub(crate) fn recorder_is_active<R: RecorderBackend>(recorder: &R) -> bool {
     recorder.is_active()
+}
+
+pub(crate) fn recorder_has_retained_draft<R: RecorderBackend>(recorder: &R) -> bool {
+    recorder.has_retained_draft()
 }
 
 pub(crate) fn recorder_session_id<R: RecorderBackend>(recorder: &R) -> Option<String> {
@@ -600,6 +607,7 @@ mod tests {
     struct InjectedRecorder {
         capture_error: Option<String>,
         cleanup_error: Option<String>,
+        draft_retained: bool,
     }
 
     impl RecorderBackend for InjectedRecorder {
@@ -637,6 +645,10 @@ mod tests {
 
         fn is_active(&self) -> bool {
             true
+        }
+
+        fn has_retained_draft(&self) -> bool {
+            self.draft_retained
         }
 
         fn active_session_id(&self) -> Option<String> {
@@ -726,6 +738,7 @@ mod tests {
         let recorder = InjectedRecorder {
             capture_error: Some("capture failed".into()),
             cleanup_error: Some("recorder cleanup failed".into()),
+            draft_retained: false,
         };
         let hotkeys = InjectedHotkeys {
             refresh_error: Some("hotkey refresh failed".into()),

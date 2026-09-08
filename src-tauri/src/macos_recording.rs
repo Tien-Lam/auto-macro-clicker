@@ -1357,6 +1357,10 @@ impl<A: MacosCaptureAdapter> MacosRecorderCore<A> {
         self.state.lock().phase != RecorderPhase::Idle
     }
 
+    pub(crate) fn has_retained_draft(&self) -> bool {
+        self.state.lock().phase == RecorderPhase::DraftRetained
+    }
+
     pub(crate) fn active_session_id(&self) -> Option<String> {
         let state = self.state.lock();
         (state.phase != RecorderPhase::Idle)
@@ -2154,6 +2158,7 @@ mod tests {
         assert!(error.contains("retained"));
         assert!(adapter.ownership().is_clear());
         assert!(recorder.is_active());
+        assert!(recorder.has_retained_draft());
         assert_eq!(
             recorder.active_session_id().as_deref(),
             Some(session.as_str())
@@ -2303,6 +2308,7 @@ mod tests {
             1
         );
         assert!(recorder.is_active());
+        assert!(recorder.has_retained_draft());
         assert_eq!(
             recorder.active_session_id().as_deref(),
             Some(session.as_str())
@@ -2310,7 +2316,32 @@ mod tests {
         assert_eq!(recorder.preview_steps(&session).unwrap().len(), 1);
         recorder.complete_finalization().unwrap();
         assert!(!recorder.is_active());
+        assert!(!recorder.has_retained_draft());
         assert!(recorder.active_session_id().is_none());
+    }
+
+    #[test]
+    fn teardown_failure_never_claims_a_retained_draft() {
+        let adapter = FakeAdapter::default();
+        adapter.state.lock().leave_context_on_clear = true;
+        let recorder = MacosRecorderCore::new(adapter.clone(), Arc::new(AtomicU64::new(0)), 42);
+        let session = recorder
+            .start("macro".into(), None, preflight(0), ignored_interruption())
+            .unwrap();
+
+        assert!(recorder
+            .capture_for_finalization("macro", &session)
+            .unwrap_err()
+            .contains("left native"));
+        assert!(recorder.is_active());
+        assert!(!recorder.has_retained_draft());
+        assert_eq!(
+            recorder.active_session_id().as_deref(),
+            Some(session.as_str())
+        );
+
+        adapter.state.lock().leave_context_on_clear = false;
+        recorder.discard().unwrap();
     }
 
     #[test]

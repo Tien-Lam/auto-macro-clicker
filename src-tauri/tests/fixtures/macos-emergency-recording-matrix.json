@@ -144,6 +144,14 @@
       "expectedVerdict": "bounded callback delivery forwards capture interruption into shared safety handling without user interaction"
     },
     {
+      "id": "truthful-retained-draft-contract",
+      "requirement": "truthfulRetainedDraftStatus",
+      "evidenceMode": "automatedContract",
+      "automatedContract": "recording_discontinuity_teardown_failure_is_never_reported_as_retained",
+      "operatorInteraction": false,
+      "expectedVerdict": "cleanup failure cannot be reported to the renderer as a safely retained draft"
+    },
+    {
       "id": "retained-draft-session-contract",
       "requirement": "retainedDraftSessionIdentity",
       "evidenceMode": "automatedContract",
