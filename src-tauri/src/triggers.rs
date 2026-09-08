@@ -98,6 +98,10 @@ impl TriggerDispatchState {
         self.error = None;
     }
 
+    fn next_completion_revision(&self) -> u64 {
+        self.revision.saturating_add(1)
+    }
+
     fn fail(&mut self, error: String) {
         self.advance();
         self.registrations_ready = false;
@@ -112,7 +116,9 @@ impl TriggerDispatchState {
         if let Some(error) = &self.error {
             return Err(format!("macro triggers are disabled: {error}"));
         }
-        self.advance();
+        // Activation opens dispatch for the registrations completed by the
+        // preceding refresh. It must not create a new registration identity:
+        // macOS callbacks capture that identity while preflight is suspended.
         self.dispatch_enabled = true;
         Ok(())
     }
@@ -182,6 +188,10 @@ impl TriggerDispatch {
 
     fn event_revision(&self) -> Option<u64> {
         self.state.read().event_revision()
+    }
+
+    fn next_completion_revision(&self) -> u64 {
+        self.state.read().next_completion_revision()
     }
 
     fn validate_event(&self, expected_revision: u64) -> Result<(), String> {
@@ -1012,6 +1022,7 @@ impl MacosHotkeyRuntime {
         let emergency_pending = self.emergency_pending();
         let emergency_epoch = self.emergency_epoch();
         let dispatch = self.trigger_dispatch();
+        let activation_revision = dispatch.next_completion_revision();
         let (statuses, mut registration_errors) = refresh_macos_hotkey_bindings(
             &mut self.ordinary.lock(),
             bindings,
@@ -1031,7 +1042,12 @@ impl MacosHotkeyRuntime {
                             return;
                         }
                         if let Some((generation, trigger_revision)) =
-                            trigger_event_snapshot(&pending, &epoch, &trigger_dispatch)
+                            trigger_event_snapshot_at_revision(
+                                &pending,
+                                &epoch,
+                                trigger_dispatch.event_revision(),
+                                activation_revision,
+                            )
                         {
                             let _ = app.emit(
                                 "trigger:fired",
@@ -1548,6 +1564,17 @@ fn trigger_event_snapshot(
     (!emergency_stop_pending.load(Ordering::SeqCst)).then_some((generation, trigger_revision))
 }
 
+fn trigger_event_snapshot_at_revision(
+    emergency_stop_pending: &AtomicBool,
+    emergency_epoch: &AtomicU64,
+    current_revision: Option<u64>,
+    expected_revision: u64,
+) -> Option<(u64, u64)> {
+    let generation = trigger_event_generation(emergency_stop_pending, emergency_epoch)?;
+    (current_revision == Some(expected_revision) && !emergency_stop_pending.load(Ordering::SeqCst))
+        .then_some((generation, expected_revision))
+}
+
 fn trigger_event_generation(
     emergency_stop_pending: &AtomicBool,
     emergency_epoch: &AtomicU64,
@@ -1864,22 +1891,65 @@ mod macos_hotkey_tests {
     #[test]
     fn refresh_revision_rejects_stale_ordinary_shortcut_callbacks() {
         let mut state = TriggerDispatchState::new();
+        let pending = AtomicBool::new(false);
+        let epoch = AtomicU64::new(5);
         state.begin_refresh();
         state.complete_refresh(true);
         let registered_revision = state.event_revision().unwrap();
-        assert!(state.validate_event(registered_revision).is_ok());
+        assert_eq!(
+            trigger_event_snapshot_at_revision(
+                &pending,
+                &epoch,
+                state.event_revision(),
+                registered_revision,
+            ),
+            Some((5, registered_revision))
+        );
 
         state.begin_refresh();
-        assert!(state.event_revision().is_none());
-        assert!(state
-            .validate_event(registered_revision)
-            .unwrap_err()
-            .contains("not active"));
+        assert_eq!(
+            trigger_event_snapshot_at_revision(
+                &pending,
+                &epoch,
+                state.event_revision(),
+                registered_revision,
+            ),
+            None
+        );
         state.complete_refresh(true);
-        assert!(state
-            .validate_event(registered_revision)
-            .unwrap_err()
-            .contains("configuration changed"));
+        assert_eq!(
+            trigger_event_snapshot_at_revision(
+                &pending,
+                &epoch,
+                state.event_revision(),
+                registered_revision,
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn preflighted_macos_shortcut_revision_survives_activation() {
+        let mut state = TriggerDispatchState::new();
+        let pending = AtomicBool::new(false);
+        let epoch = AtomicU64::new(5);
+        state.begin_refresh();
+        let registered_revision = state.next_completion_revision();
+        state.complete_refresh(false);
+
+        assert_eq!(state.event_revision(), None);
+        assert_eq!(state.revision, registered_revision);
+        state.activate().unwrap();
+        assert_eq!(state.event_revision(), Some(registered_revision));
+        assert_eq!(
+            trigger_event_snapshot_at_revision(
+                &pending,
+                &epoch,
+                state.event_revision(),
+                registered_revision,
+            ),
+            Some((5, registered_revision))
+        );
     }
 
     #[test]

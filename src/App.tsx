@@ -806,8 +806,13 @@ export default function App() {
       if (!recordingMacro) {
         throw new Error("recording destination is unavailable; discard the recording");
       }
+      const expectedRecordingSessionId = recordingSessionRef.current;
+      if (!expectedRecordingSessionId) {
+        throw new Error("recording session is unavailable; discard the recording");
+      }
       const saved = await invoke<MacroProfile>("finish_recording", {
         expectedEmergencyGeneration: emergencyGeneration.current,
+        expectedRecordingSessionId,
       });
       setSelectedMacro(saved);
       if (recordingMutationVersion.current !== mutation) return;

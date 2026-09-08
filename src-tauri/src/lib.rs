@@ -683,6 +683,7 @@ fn start_recording(
 fn finish_recording(
     state: State<'_, AppState>,
     expected_emergency_generation: u64,
+    expected_recording_session_id: String,
 ) -> Result<MacroProfile, String> {
     let _gate = state.record_play_gate.lock();
     ensure_app_running(&state)?;
@@ -694,7 +695,15 @@ fn finish_recording(
         .lock()
         .clone()
         .ok_or_else(|| "recording profile is unavailable; discard the recording".to_string())?;
-    let capture_result = platform::capture_recording(&state.recorder, &macro_profile.id);
+    ensure_recording_session_current(
+        platform::recorder_session_id(&state.recorder).as_deref(),
+        &expected_recording_session_id,
+    )?;
+    let capture_result = platform::capture_recording(
+        &state.recorder,
+        &macro_profile.id,
+        &expected_recording_session_id,
+    );
     let preview_result = state.recording_previews.stop_and_wait();
     let captured_steps = match (capture_result, preview_result) {
         (Ok(steps), Ok(())) => steps,
@@ -1043,8 +1052,15 @@ fn spawn_safety_stop_thread(
                     let profile = recording_profile
                         .as_ref()
                         .expect("draft retention requires a shared recording profile");
-                    let capture_result =
-                        platform::capture_recording(&recording.recorder, &profile.id);
+                    let capture_result = platform::recorder_session_id(&recording.recorder)
+                        .ok_or_else(|| "recording session is unavailable".to_string())
+                        .and_then(|session_id| {
+                            platform::capture_recording(
+                                &recording.recorder,
+                                &profile.id,
+                                &session_id,
+                            )
+                        });
                     let preview_error = recording.previews.stop_and_wait().err();
                     match capture_result {
                         Ok(_) => (false, true, preview_error),
@@ -1290,6 +1306,19 @@ fn ensure_recording_allows_action(recording_active: bool, action: &str) -> Resul
     }
 }
 
+fn ensure_recording_session_current(
+    active_session_id: Option<&str>,
+    expected_session_id: &str,
+) -> Result<(), String> {
+    match active_session_id {
+        Some(active) if active == expected_session_id => Ok(()),
+        Some(active) => Err(format!(
+            "recording session changed from '{expected_session_id}' to '{active}'; the current recording was left active"
+        )),
+        None => Err("recording session is unavailable; discard the recording".into()),
+    }
+}
+
 fn emergency_command_is_current(
     expected_generation: u64,
     signal_epoch: u64,
@@ -1447,6 +1476,17 @@ mod tests {
             "stop or discard the active recording before changing macros"
         );
         assert!(ensure_recording_allows_action(false, "playback").is_ok());
+    }
+
+    #[test]
+    fn stale_finalization_is_rejected_before_current_recording_cleanup() {
+        assert!(ensure_recording_session_current(Some("session-2"), "session-2").is_ok());
+        let error = ensure_recording_session_current(Some("session-2"), "session-1")
+            .expect_err("a stale finalization must not reach recorder or preview cleanup");
+        assert!(error.contains("session-1"));
+        assert!(error.contains("session-2"));
+        assert!(error.contains("left active"));
+        assert!(ensure_recording_session_current(None, "session-1").is_err());
     }
 
     fn available_capabilities() -> PlatformCapabilitySnapshot {

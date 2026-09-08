@@ -88,6 +88,38 @@
       "expectedVerdict": "stale events, previews, and finalize commands are rejected"
     },
     {
+      "id": "finalization-session-boundary-contract",
+      "requirement": "backendSessionIdentity",
+      "evidenceMode": "automatedContract",
+      "automatedContract": "recorder_boundary_requires_session_identity_for_finalization",
+      "operatorInteraction": false,
+      "expectedVerdict": "the production finalization boundary requires the originating recording session identity"
+    },
+    {
+      "id": "stale-finalization-cleanup-gate-contract",
+      "requirement": "staleFinalizationCleanupGate",
+      "evidenceMode": "automatedContract",
+      "automatedContract": "stale_finalization_is_rejected_before_current_recording_cleanup",
+      "operatorInteraction": false,
+      "expectedVerdict": "a stale finalize command cannot stop native capture or preview delivery for the current session"
+    },
+    {
+      "id": "tail-drain-contract",
+      "requirement": "acceptedTailDrain",
+      "evidenceMode": "automatedContract",
+      "automatedContract": "accepted_tail_event_drains_after_callback_admission_closes",
+      "operatorInteraction": false,
+      "expectedVerdict": "already accepted tail events drain before a clean draft can finalize"
+    },
+    {
+      "id": "pointer-coalescing-timing-contract",
+      "requirement": "boundedPointerCoalescing",
+      "evidenceMode": "automatedContract",
+      "automatedContract": "pointer_coalescing_is_bounded_and_preserves_elapsed_timing",
+      "operatorInteraction": false,
+      "expectedVerdict": "continuous pointer motion remains bounded and preserves elapsed time before the next action"
+    },
+    {
       "id": "discontinuity-contract",
       "requirement": "captureDiscontinuity",
       "evidenceMode": "automatedContract",

@@ -819,7 +819,11 @@ impl<S> RecorderBackend for UnavailableRecorder<S> {
         Err(format!("{UNAVAILABLE}; recording is disabled"))
     }
 
-    fn capture_for_finalization(&self, _expected_macro_id: &str) -> Result<Vec<S>, String> {
+    fn capture_for_finalization(
+        &self,
+        _expected_macro_id: &str,
+        _expected_session_id: &str,
+    ) -> Result<Vec<S>, String> {
         *self.active.lock() = false;
         Err(format!("{UNAVAILABLE}; recording is disabled"))
     }

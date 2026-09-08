@@ -219,14 +219,26 @@ impl Recorder {
     pub fn capture_for_finalization(
         &self,
         expected_macro_id: &str,
+        expected_session_id: &str,
     ) -> Result<Vec<InputStep>, String> {
         if let Some(capture) = self.pending_steps.get() {
-            return capture.steps_for(expected_macro_id);
+            return capture.steps_for_finalization(expected_macro_id, expected_session_id);
+        }
+
+        let active_session_id = recording_context()
+            .lock()
+            .as_ref()
+            .map(|context| context.session_id.clone())
+            .ok_or_else(|| "recording is not active".to_string())?;
+        if active_session_id != expected_session_id {
+            return Err(format!(
+                "recording session changed from '{expected_session_id}' to '{active_session_id}'; discard or finish the current recording explicitly"
+            ));
         }
 
         let capture = self.stop_hook()?;
         self.pending_steps.replace(capture.clone());
-        capture.steps_for(expected_macro_id)
+        capture.steps_for_finalization(expected_macro_id, expected_session_id)
     }
 
     pub fn complete_finalization(&self) {
@@ -375,8 +387,12 @@ impl RecorderBackend for Recorder {
         Recorder::start(self, macro_id, preview)
     }
 
-    fn capture_for_finalization(&self, expected_macro_id: &str) -> Result<Vec<InputStep>, String> {
-        Recorder::capture_for_finalization(self, expected_macro_id)
+    fn capture_for_finalization(
+        &self,
+        expected_macro_id: &str,
+        expected_session_id: &str,
+    ) -> Result<Vec<InputStep>, String> {
+        Recorder::capture_for_finalization(self, expected_macro_id, expected_session_id)
     }
 
     fn complete_finalization(&self) {
@@ -405,6 +421,20 @@ impl RecorderBackend for Recorder {
 }
 
 impl RecordingCapture {
+    fn steps_for_finalization(
+        &self,
+        expected_macro_id: &str,
+        expected_session_id: &str,
+    ) -> Result<Vec<InputStep>, String> {
+        if self.session_id != expected_session_id {
+            return Err(format!(
+                "recording session changed from '{expected_session_id}' to '{}'; discard or finish the current recording explicitly",
+                self.session_id
+            ));
+        }
+        self.steps_for(expected_macro_id)
+    }
+
     fn steps_for(&self, expected_macro_id: &str) -> Result<Vec<InputStep>, String> {
         if self.macro_id != expected_macro_id {
             return Err(format!(
@@ -2077,6 +2107,25 @@ mod tests {
             .expect_err("recording destination must remain immutable");
         assert!(error.contains("macro-1"));
         assert!(error.contains("macro-2"));
+    }
+
+    #[test]
+    fn captured_recording_rejects_a_stale_session_identity() {
+        let capture = RecordingCapture {
+            macro_id: "macro-1".into(),
+            session_id: "session-2".into(),
+            steps: Vec::new(),
+            error: None,
+        };
+
+        assert!(capture
+            .steps_for_finalization("macro-1", "session-2")
+            .is_ok());
+        let error = capture
+            .steps_for_finalization("macro-1", "session-1")
+            .expect_err("stale finalization must not consume a newer recording");
+        assert!(error.contains("session-1"));
+        assert!(error.contains("session-2"));
     }
 
     #[test]

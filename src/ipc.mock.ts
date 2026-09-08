@@ -550,6 +550,12 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
     }
     case "finish_recording": {
       assertCurrentEmergencyGeneration(args);
+      if (
+        typeof args?.expectedRecordingSessionId !== "string" ||
+        args.expectedRecordingSessionId !== mockRecordingSessionId
+      ) {
+        throw new Error("recording session changed; discard or finish the current recording explicitly");
+      }
       if (emergencyStopDuringRecordingFinalization) {
         throw new Error("native input command was cancelled by emergency stop");
       }

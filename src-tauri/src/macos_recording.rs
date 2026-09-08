@@ -53,6 +53,7 @@ pub(crate) enum CaptureDiscontinuity {
     LifecycleLoss = 9,
     EmergencyStop = 10,
     Shutdown = 11,
+    UnsupportedInput = 12,
 }
 
 impl CaptureDiscontinuity {
@@ -69,6 +70,7 @@ impl CaptureDiscontinuity {
             9 => Self::LifecycleLoss,
             10 => Self::EmergencyStop,
             11 => Self::Shutdown,
+            12 => Self::UnsupportedInput,
             _ => return None,
         })
     }
@@ -88,6 +90,9 @@ impl CaptureDiscontinuity {
             Self::LifecycleLoss => "a macOS lifecycle transition interrupted recording",
             Self::EmergencyStop => "recording was interrupted by emergency stop",
             Self::Shutdown => "recording was interrupted by application shutdown",
+            Self::UnsupportedInput => {
+                "macOS recording encountered unsupported scroll input; precise, horizontal, phased, and momentum scroll are not recorded"
+            }
         }
     }
 }
@@ -1029,8 +1034,14 @@ struct CaptureState {
     held_keys: HashSet<u16>,
     held_buttons: HashSet<SchemaV2MouseButton>,
     last_timestamp_ns: Option<u64>,
-    last_pointer_timestamp_ns: Option<u64>,
+    pointer_window: Option<PointerCoalescingWindow>,
     keyboard_layout: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+struct PointerCoalescingWindow {
+    anchor_timestamp_ns: u64,
+    previous_step_timestamp_ns: Option<u64>,
 }
 
 impl Default for CaptureState {
@@ -1045,7 +1056,7 @@ impl Default for CaptureState {
             held_keys: HashSet::new(),
             held_buttons: HashSet::new(),
             last_timestamp_ns: None,
-            last_pointer_timestamp_ns: None,
+            pointer_window: None,
             keyboard_layout: None,
         }
     }
@@ -1111,7 +1122,7 @@ impl<A: MacosCaptureAdapter> MacosRecorderCore<A> {
             state.held_keys.clear();
             state.held_buttons.clear();
             state.last_timestamp_ns = None;
-            state.last_pointer_timestamp_ns = None;
+            state.pointer_window = None;
             state.keyboard_layout = keyboard_layout;
             (state.accepting.clone(), state.discontinuity.clone())
         };
@@ -1349,9 +1360,10 @@ fn process_event(
     synthetic_marker: u64,
 ) {
     let mut state = state.lock();
-    if !state.accepting.load(Ordering::Acquire)
-        || state.session_id.as_deref() != Some(&event.session_id)
-    {
+    // Callback admission is closed before teardown, but events already accepted
+    // into the bounded queue must still drain into the same session. Otherwise a
+    // final key/button release can be silently omitted from a "clean" draft.
+    if state.session_id.as_deref() != Some(&event.session_id) {
         return;
     }
     if event.source_pid == own_pid && event.source_user_data == synthetic_marker {
@@ -1460,26 +1472,41 @@ fn translate_event(
                 return Ok(());
             }
             let position = position()?;
-            if state.last_pointer_timestamp_ns.is_some_and(|previous| {
-                event.timestamp_ns.saturating_sub(previous) <= POINTER_COALESCE_NS
+            if state.pointer_window.is_some_and(|window| {
+                event
+                    .timestamp_ns
+                    .saturating_sub(window.anchor_timestamp_ns)
+                    <= POINTER_COALESCE_NS
             }) {
                 if let Some(SchemaV2InputStep::PointerMove {
-                    position: current, ..
+                    delay_ms,
+                    position: current,
+                    ..
                 }) = state.steps.last_mut()
                 {
                     *current = position;
-                    state.last_pointer_timestamp_ns = Some(event.timestamp_ns);
+                    *delay_ms = capture_delay_ms(
+                        state
+                            .pointer_window
+                            .expect("coalescing window was checked")
+                            .previous_step_timestamp_ns,
+                        event.timestamp_ns,
+                    )?;
                     state.last_timestamp_ns = Some(event.timestamp_ns);
                     return Ok(());
                 }
             }
+            let previous_step_timestamp_ns = state.last_timestamp_ns;
             captured = Some(SchemaV2InputStep::PointerMove {
                 id: Uuid::new_v4().to_string(),
                 enabled: true,
                 delay_ms: delay()?,
                 position,
             });
-            state.last_pointer_timestamp_ns = Some(event.timestamp_ns);
+            state.pointer_window = Some(PointerCoalescingWindow {
+                anchor_timestamp_ns: event.timestamp_ns,
+                previous_step_timestamp_ns,
+            });
         }
         RawCaptureKind::ButtonDown(raw_button) => {
             let Some(button) = supported_button(raw_button) else {
@@ -1531,7 +1558,7 @@ fn translate_event(
                 || phase != SchemaV2ScrollPhase::None
                 || momentum_phase != SchemaV2MomentumPhase::None
             {
-                return Err(CaptureDiscontinuity::RunLoopFailure);
+                return Err(CaptureDiscontinuity::UnsupportedInput);
             }
             if vertical_line_delta == 0.0 {
                 return Ok(());
@@ -1961,6 +1988,59 @@ mod tests {
     }
 
     #[test]
+    fn pointer_coalescing_is_bounded_and_preserves_elapsed_timing() {
+        let (recorder, adapter, session) = started();
+        callback(&adapter)
+            .enqueue(event(
+                &session,
+                1_000_000,
+                RawCaptureKind::KeyDown {
+                    key_code: 0,
+                    label: "A".into(),
+                    autorepeat: false,
+                },
+            ))
+            .unwrap();
+        for timestamp_ms in 11..=31 {
+            callback(&adapter)
+                .enqueue(event(
+                    &session,
+                    timestamp_ms * 1_000_000,
+                    RawCaptureKind::PointerMove,
+                ))
+                .unwrap();
+        }
+        callback(&adapter)
+            .enqueue(event(
+                &session,
+                41_000_000,
+                RawCaptureKind::ButtonDown(RawMouseButton::Left),
+            ))
+            .unwrap();
+        flush();
+
+        let steps = recorder.preview_steps(&session).unwrap();
+        let pointer_delay_ms: u64 = steps
+            .iter()
+            .filter_map(|step| match step {
+                SchemaV2InputStep::PointerMove { delay_ms, .. } => Some(delay_ms.get()),
+                _ => None,
+            })
+            .sum();
+        let button_delay_ms = match steps.last().unwrap() {
+            SchemaV2InputStep::ButtonDown { delay_ms, .. } => delay_ms.get(),
+            other => panic!("expected final button down, got {other:?}"),
+        };
+        assert!(
+            steps.len() > 3,
+            "continuous movement must not debounce forever"
+        );
+        assert_eq!(pointer_delay_ms, 30);
+        assert_eq!(button_delay_ms, 10);
+        recorder.discard().unwrap();
+    }
+
+    #[test]
     fn supported_vertical_line_scroll_is_explicit_and_auxiliary_buttons_are_ignored() {
         let (recorder, adapter, session) = started();
         callback(&adapter)
@@ -2023,7 +2103,7 @@ mod tests {
         let error = recorder
             .capture_for_finalization("macro-1", &session)
             .unwrap_err();
-        assert!(error.contains("run loop failed"));
+        assert!(error.contains("unsupported scroll input"));
         assert!(error.contains("retained"));
         recorder.discard().unwrap();
     }
@@ -2042,6 +2122,7 @@ mod tests {
             CaptureDiscontinuity::LifecycleLoss,
             CaptureDiscontinuity::EmergencyStop,
             CaptureDiscontinuity::Shutdown,
+            CaptureDiscontinuity::UnsupportedInput,
         ];
         let mut messages = HashSet::new();
         for variant in variants {
@@ -2204,6 +2285,37 @@ mod tests {
             ))
             .unwrap();
         assert!(recorder.active_session_id().is_none());
+    }
+
+    #[test]
+    fn accepted_tail_event_drains_after_callback_admission_closes() {
+        let state = Mutex::new(CaptureState {
+            phase: RecorderPhase::Active,
+            macro_id: Some("macro".into()),
+            session_id: Some("macos-recording:tail".into()),
+            accepting: Arc::new(AtomicBool::new(false)),
+            ..CaptureState::default()
+        });
+
+        process_event(
+            &state,
+            event(
+                "macos-recording:tail",
+                1_000_000,
+                RawCaptureKind::KeyUp {
+                    key_code: 0,
+                    label: "A".into(),
+                },
+            ),
+            42,
+            SYNTHETIC_EVENT_MARKER,
+        );
+
+        assert_eq!(state.lock().steps.len(), 1);
+        assert!(matches!(
+            state.lock().steps[0],
+            SchemaV2InputStep::KeyUp { .. }
+        ));
     }
 
     #[test]

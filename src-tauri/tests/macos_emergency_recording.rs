@@ -1,9 +1,9 @@
 #![cfg(all(target_os = "macos", feature = "native-test-harness"))]
 
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     env, fs,
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -21,7 +21,16 @@ const MATRIX_JSON: &str = include_str!("fixtures/macos-emergency-recording-matri
 const BUILD_GIT_COMMIT: &str = env!("AMC_BUILD_GIT_COMMIT");
 const RECORDING_SOURCE: &str = include_str!("../src/macos_recording.rs");
 const TRIGGER_SOURCE: &str = include_str!("../src/triggers.rs");
-const PLATFORM_SOURCE: &str = include_str!("../src/macos_impl.rs");
+const MACOS_PLATFORM_SOURCE: &str = include_str!("../src/macos_impl.rs");
+const PLATFORM_SOURCE: &str = include_str!("../src/platform.rs");
+const LIB_SOURCE: &str = include_str!("../src/lib.rs");
+const LIFECYCLE_SOURCE: &str = include_str!("../src/lifecycle.rs");
+const MODEL_SOURCE: &str = include_str!("../src/model.rs");
+const SCHEMA_SOURCE: &str = include_str!("../src/schema_v2.rs");
+const SHORTCUT_SOURCE: &str = include_str!("../src/shortcut.rs");
+const BUILD_SOURCE: &str = include_str!("../build.rs");
+const CARGO_MANIFEST: &str = include_str!("../Cargo.toml");
+const CARGO_LOCK: &str = include_str!("../Cargo.lock");
 const HARNESS_SOURCE: &str = include_str!("macos_emergency_recording.rs");
 
 #[derive(Debug, Deserialize)]
@@ -64,11 +73,84 @@ struct SanitizedReceipt<'a> {
     suite: &'a str,
     source_commit: &'a str,
     matrix_sha256: String,
+    source_sha256: BTreeMap<&'static str, String>,
+    signing_identifier: String,
+    team_identifier: String,
+    designated_requirement_sha256: String,
+    runner_executable_sha256: String,
     case_id: &'a str,
     evidence_mode: EvidenceMode,
     production_recording_enabled: bool,
     captured_step_count: usize,
     interrupted_by_emergency: bool,
+}
+
+struct SourceArtifact {
+    path: &'static str,
+    contents: &'static str,
+}
+
+struct SigningMetadata {
+    identifier: String,
+    team_identifier: String,
+    designated_requirement: String,
+}
+
+fn safety_sources() -> [SourceArtifact; 13] {
+    [
+        SourceArtifact {
+            path: "src-tauri/src/macos_recording.rs",
+            contents: RECORDING_SOURCE,
+        },
+        SourceArtifact {
+            path: "src-tauri/src/triggers.rs",
+            contents: TRIGGER_SOURCE,
+        },
+        SourceArtifact {
+            path: "src-tauri/src/macos_impl.rs",
+            contents: MACOS_PLATFORM_SOURCE,
+        },
+        SourceArtifact {
+            path: "src-tauri/src/platform.rs",
+            contents: PLATFORM_SOURCE,
+        },
+        SourceArtifact {
+            path: "src-tauri/src/lib.rs",
+            contents: LIB_SOURCE,
+        },
+        SourceArtifact {
+            path: "src-tauri/src/lifecycle.rs",
+            contents: LIFECYCLE_SOURCE,
+        },
+        SourceArtifact {
+            path: "src-tauri/src/model.rs",
+            contents: MODEL_SOURCE,
+        },
+        SourceArtifact {
+            path: "src-tauri/src/schema_v2.rs",
+            contents: SCHEMA_SOURCE,
+        },
+        SourceArtifact {
+            path: "src-tauri/src/shortcut.rs",
+            contents: SHORTCUT_SOURCE,
+        },
+        SourceArtifact {
+            path: "src-tauri/build.rs",
+            contents: BUILD_SOURCE,
+        },
+        SourceArtifact {
+            path: "src-tauri/Cargo.toml",
+            contents: CARGO_MANIFEST,
+        },
+        SourceArtifact {
+            path: "src-tauri/Cargo.lock",
+            contents: CARGO_LOCK,
+        },
+        SourceArtifact {
+            path: "src-tauri/tests/macos_emergency_recording.rs",
+            contents: HARNESS_SOURCE,
+        },
+    ]
 }
 
 fn matrix() -> Matrix {
@@ -104,14 +186,9 @@ fn matrix_moves_every_interactive_row_to_the_final_phase() {
                     .as_deref()
                     .expect("autonomous rows must name their compiled contract");
                 assert!(
-                    [
-                        RECORDING_SOURCE,
-                        TRIGGER_SOURCE,
-                        PLATFORM_SOURCE,
-                        HARNESS_SOURCE,
-                    ]
-                    .iter()
-                    .any(|source| source.contains(&format!("fn {contract}("))),
+                    safety_sources()
+                        .iter()
+                        .any(|source| source.contents.contains(&format!("fn {contract}("))),
                     "missing autonomous contract for {}: {contract}",
                     case.id
                 );
@@ -132,15 +209,8 @@ fn signed_harness_is_provenance_bound_and_production_remains_disabled() {
         .expect("src-tauri must have a repository parent");
     let head = git_output(repository, &["rev-parse", "HEAD"]);
     assert_eq!(BUILD_GIT_COMMIT, head);
-    assert_eq!(
-        git_blob(
-            repository,
-            &head,
-            "src-tauri/tests/fixtures/macos-emergency-recording-matrix.json",
-        ),
-        MATRIX_JSON.as_bytes()
-    );
-    assert!(PLATFORM_SOURCE
+    assert_source_provenance(repository, &head);
+    assert!(MACOS_PLATFORM_SOURCE
         .contains("pub type NativeRecorder = UnavailableRecorder<SchemaV2InputStep>"));
     assert!(RECORDING_SOURCE.contains("CGEventTapOptions::ListenOnly"));
     assert!(RECORDING_SOURCE.contains("CGEventTapLocation::SessionEventTap"));
@@ -167,6 +237,9 @@ fn signed_event_tap_capture_observer() {
     let head = git_output(repository, &["rev-parse", "HEAD"]);
     assert_eq!(head, BUILD_GIT_COMMIT);
     assert_eq!(git_output(repository, &["status", "--porcelain"]), "");
+    assert_source_provenance(repository, &head);
+    let executable = env::current_exe().expect("resolve the signed Phase 4 harness executable");
+    let signing = verify_signing_identity(&executable);
 
     let topology = current_macos_display_topology().expect("capture a coherent display topology");
     let app_frontmost = Arc::new(AtomicBool::new(false));
@@ -196,6 +269,19 @@ fn signed_event_tap_capture_observer() {
         suite: "macos-phase4-emergency-recording",
         source_commit: BUILD_GIT_COMMIT,
         matrix_sha256: format!("{:x}", Sha256::digest(MATRIX_JSON.as_bytes())),
+        source_sha256: safety_source_hashes(),
+        signing_identifier: signing.identifier,
+        team_identifier: signing.team_identifier,
+        designated_requirement_sha256: format!(
+            "{:x}",
+            Sha256::digest(signing.designated_requirement.as_bytes())
+        ),
+        runner_executable_sha256: format!(
+            "{:x}",
+            Sha256::digest(
+                fs::read(executable).expect("hash the signed Phase 4 harness executable")
+            )
+        ),
         case_id: "capture-observe",
         evidence_mode: EvidenceMode::PendingLive,
         production_recording_enabled: false,
@@ -209,6 +295,116 @@ fn signed_event_tap_capture_observer() {
         serde_json::to_vec_pretty(&receipt).expect("serialize sanitized receipt"),
     )
     .expect("write sanitized Phase 4 receipt");
+}
+
+fn assert_source_provenance(repository: &Path, commit: &str) {
+    for source in safety_sources() {
+        assert_eq!(
+            git_blob(repository, commit, source.path),
+            source.contents.as_bytes(),
+            "compiled source differs from {commit}:{}",
+            source.path
+        );
+    }
+    assert_eq!(
+        git_blob(
+            repository,
+            commit,
+            "src-tauri/tests/fixtures/macos-emergency-recording-matrix.json",
+        ),
+        MATRIX_JSON.as_bytes(),
+        "compiled matrix differs from {commit}"
+    );
+}
+
+fn safety_source_hashes() -> BTreeMap<&'static str, String> {
+    safety_sources()
+        .into_iter()
+        .map(|source| {
+            (
+                source.path,
+                format!("{:x}", Sha256::digest(source.contents.as_bytes())),
+            )
+        })
+        .collect()
+}
+
+fn verify_signing_identity(executable: &PathBuf) -> SigningMetadata {
+    let verify = Command::new("codesign")
+        .args(["--verify", "--deep", "--strict"])
+        .arg(executable)
+        .output()
+        .expect("run codesign verification");
+    assert!(
+        verify.status.success(),
+        "Phase 4 harness signature verification failed: {}",
+        String::from_utf8_lossy(&verify.stderr)
+    );
+
+    let display = codesign_output(executable, &["-d", "--verbose=4"]);
+    let requirement = codesign_output(executable, &["-d", "-r-"]);
+    let identifier = codesign_field(&display, "Identifier=");
+    let team_identifier = codesign_field(&display, "TeamIdentifier=");
+    assert_ne!(
+        team_identifier, "not set",
+        "an ad-hoc signature is insufficient"
+    );
+    let designated_requirement = requirement
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("designated => "))
+        .expect("codesign must expose a designated requirement")
+        .to_string();
+
+    assert_eq!(
+        env::var("AMC_MACOS_SIGNING_IDENTIFIER")
+            .expect("AMC_MACOS_SIGNING_IDENTIFIER must pin the harness signing identifier"),
+        identifier
+    );
+    assert_eq!(
+        env::var("AMC_MACOS_TEAM_IDENTIFIER")
+            .expect("AMC_MACOS_TEAM_IDENTIFIER must pin the harness team identifier"),
+        team_identifier
+    );
+    assert_eq!(
+        env::var("AMC_MACOS_DESIGNATED_REQUIREMENT_SHA256").expect(
+            "AMC_MACOS_DESIGNATED_REQUIREMENT_SHA256 must pin the harness requirement hash"
+        ),
+        format!("{:x}", Sha256::digest(designated_requirement.as_bytes()))
+    );
+
+    SigningMetadata {
+        identifier,
+        team_identifier,
+        designated_requirement,
+    }
+}
+
+fn codesign_output(executable: &Path, args: &[&str]) -> String {
+    let output = Command::new("codesign")
+        .args(args)
+        .arg(executable)
+        .output()
+        .expect("inspect Phase 4 harness signature");
+    assert!(
+        output.status.success(),
+        "codesign {} failed: {}",
+        args.join(" "),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+fn codesign_field(output: &str, prefix: &str) -> String {
+    output
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(prefix))
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| panic!("codesign output must include {prefix}"))
+        .to_string()
 }
 
 fn git_output(repository: &Path, args: &[&str]) -> String {
