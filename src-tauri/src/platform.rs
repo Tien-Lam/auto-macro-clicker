@@ -49,6 +49,7 @@ pub(crate) trait RecorderBackend {
         &self,
         macro_id: String,
         preview: CallbackIngress<Self::Step>,
+        interruption: CallbackIngress<String>,
     ) -> Result<String, String>;
     /// Stops native capture and retains the captured draft until shared policy
     /// explicitly completes finalization or discards it.
@@ -266,8 +267,9 @@ pub(crate) fn start_recorder<R: RecorderBackend>(
     recorder: &R,
     macro_id: String,
     preview: CallbackIngress<R::Step>,
+    interruption: CallbackIngress<String>,
 ) -> Result<String, String> {
-    recorder.start(macro_id, preview)
+    recorder.start(macro_id, preview, interruption)
 }
 
 pub(crate) fn capture_recording<R: RecorderBackend>(
@@ -607,6 +609,7 @@ mod tests {
             &self,
             _macro_id: String,
             _preview: CallbackIngress<InputStep>,
+            _interruption: CallbackIngress<String>,
         ) -> Result<String, String> {
             Ok("session".into())
         }
@@ -888,9 +891,13 @@ mod tests {
 
         let recorder = Recorder::new();
         let (preview, _receiver) = crate::lifecycle::bounded_callback_channel(1).unwrap();
-        assert!(start_recorder(&recorder, "macro".into(), preview)
-            .unwrap_err()
-            .contains("recording is disabled"));
+        let (interruption, _interruption_receiver) =
+            crate::lifecycle::bounded_callback_channel(1).unwrap();
+        assert!(
+            start_recorder(&recorder, "macro".into(), preview, interruption)
+                .unwrap_err()
+                .contains("recording is disabled")
+        );
 
         let foreign_profile: crate::schema_v2::SchemaV2MacroProfile = serde_json::from_str(
             include_str!("../tests/fixtures/schema-v2-windows-profile.json"),

@@ -133,6 +133,7 @@ struct RecordingContext {
     macro_id: String,
     session_id: String,
     preview: CallbackIngress<InputStep>,
+    interruption: CallbackIngress<String>,
     error: Option<String>,
     input_filter: RecordingInputFilter,
     last_event: Instant,
@@ -164,6 +165,7 @@ impl Recorder {
         &self,
         macro_id: String,
         preview: CallbackIngress<InputStep>,
+        interruption: CallbackIngress<String>,
     ) -> Result<String, String> {
         let mut active = self.handle.lock();
         if active.is_some() || self.pending_steps.is_pending() {
@@ -175,6 +177,7 @@ impl Recorder {
             macro_id,
             session_id: session_id.clone(),
             preview,
+            interruption,
             error: None,
             input_filter: RecordingInputFilter::default(),
             last_event: Instant::now(),
@@ -383,8 +386,9 @@ impl RecorderBackend for Recorder {
         &self,
         macro_id: String,
         preview: CallbackIngress<InputStep>,
+        interruption: CallbackIngress<String>,
     ) -> Result<String, String> {
-        Recorder::start(self, macro_id, preview)
+        Recorder::start(self, macro_id, preview, interruption)
     }
 
     fn capture_for_finalization(
@@ -884,9 +888,11 @@ fn push_recorded_step(step: InputStep) {
             return;
         }
         if context.steps.len() >= MAX_RECORDED_STEPS {
-            context.error = Some(format!(
+            let error = format!(
                 "recording stopped accepting input after {MAX_RECORDED_STEPS} steps; discard it and record a shorter sequence"
-            ));
+            );
+            context.error = Some(error.clone());
+            let _ = context.interruption.try_enqueue(error);
             return;
         }
 
@@ -905,17 +911,24 @@ fn push_recorded_step(step: InputStep) {
     if let Some((session_id, preview, step)) = maybe_preview {
         if let Err(error) = preview.try_enqueue(step) {
             let mut context = recording_context().lock();
+            let mut interruption = None;
             if let Some(context) = context.as_mut() {
                 if context.session_id == session_id && context.error.is_none() {
-                    context.error = Some(match error {
+                    let error = match error {
                         CallbackEnqueueError::Full =>
                             "recording preview queue overflowed; discard the recording and retry"
                                 .into(),
                         CallbackEnqueueError::Closed =>
                             "recording preview delivery stopped unexpectedly; discard the recording and retry"
                                 .into(),
-                    });
+                    };
+                    context.error = Some(error.clone());
+                    interruption = Some((context.interruption.clone(), error));
                 }
+            }
+            drop(context);
+            if let Some((ingress, error)) = interruption {
+                let _ = ingress.try_enqueue(error);
             }
         }
     }

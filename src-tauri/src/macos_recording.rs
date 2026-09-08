@@ -984,6 +984,7 @@ pub(crate) struct CaptureCallback {
     accepting: Arc<AtomicBool>,
     discontinuity: Arc<AtomicU8>,
     ingress: CallbackIngress<RawCaptureEvent>,
+    interruption: CallbackIngress<String>,
 }
 
 impl CaptureCallback {
@@ -1008,10 +1009,27 @@ impl CaptureCallback {
     }
 
     pub(crate) fn mark_discontinuity(&self, reason: CaptureDiscontinuity) {
-        self.discontinuity
-            .compare_exchange(0, reason as u8, Ordering::SeqCst, Ordering::SeqCst)
-            .ok();
-        self.accepting.store(false, Ordering::Release);
+        publish_discontinuity(
+            &self.accepting,
+            &self.discontinuity,
+            &self.interruption,
+            reason,
+        );
+    }
+}
+
+fn publish_discontinuity(
+    accepting: &AtomicBool,
+    discontinuity: &AtomicU8,
+    interruption: &CallbackIngress<String>,
+    reason: CaptureDiscontinuity,
+) {
+    accepting.store(false, Ordering::Release);
+    if discontinuity
+        .compare_exchange(0, reason as u8, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok()
+    {
+        let _ = interruption.try_enqueue(reason.message().into());
     }
 }
 
@@ -1030,6 +1048,7 @@ struct CaptureState {
     session_id: Option<String>,
     accepting: Arc<AtomicBool>,
     discontinuity: Arc<AtomicU8>,
+    interruption: Option<CallbackIngress<String>>,
     steps: Vec<SchemaV2InputStep>,
     held_keys: HashSet<u16>,
     held_buttons: HashSet<SchemaV2MouseButton>,
@@ -1052,6 +1071,7 @@ impl Default for CaptureState {
             session_id: None,
             accepting: Arc::new(AtomicBool::new(false)),
             discontinuity: Arc::new(AtomicU8::new(0)),
+            interruption: None,
             steps: Vec::new(),
             held_keys: HashSet::new(),
             held_buttons: HashSet::new(),
@@ -1095,6 +1115,7 @@ impl<A: MacosCaptureAdapter> MacosRecorderCore<A> {
         macro_id: String,
         keyboard_layout: Option<String>,
         preflight: CapturePreflight,
+        interruption: CallbackIngress<String>,
     ) -> Result<String, String> {
         preflight.validate()?;
         if self.emergency_epoch.load(Ordering::SeqCst) != preflight.emergency_epoch {
@@ -1118,6 +1139,7 @@ impl<A: MacosCaptureAdapter> MacosRecorderCore<A> {
             state.session_id = Some(session_id.clone());
             state.accepting = Arc::new(AtomicBool::new(true));
             state.discontinuity = Arc::new(AtomicU8::new(0));
+            state.interruption = Some(interruption.clone());
             state.steps.clear();
             state.held_keys.clear();
             state.held_buttons.clear();
@@ -1132,6 +1154,7 @@ impl<A: MacosCaptureAdapter> MacosRecorderCore<A> {
             accepting,
             discontinuity,
             ingress,
+            interruption,
         };
         if let Err(error) = self.spawn_translation_worker(receiver) {
             self.state.lock().accepting.store(false, Ordering::Release);
@@ -1210,11 +1233,15 @@ impl<A: MacosCaptureAdapter> MacosRecorderCore<A> {
 
     pub(crate) fn signal_discontinuity(&self, reason: CaptureDiscontinuity) {
         let state = self.state.lock();
-        state
-            .discontinuity
-            .compare_exchange(0, reason as u8, Ordering::SeqCst, Ordering::SeqCst)
-            .ok();
-        state.accepting.store(false, Ordering::Release);
+        if let Some(interruption) = &state.interruption {
+            publish_discontinuity(&state.accepting, &state.discontinuity, interruption, reason);
+        } else {
+            state.accepting.store(false, Ordering::Release);
+            state
+                .discontinuity
+                .compare_exchange(0, reason as u8, Ordering::SeqCst, Ordering::SeqCst)
+                .ok();
+        }
     }
 
     pub(crate) fn capture_for_finalization(
@@ -1327,12 +1354,12 @@ impl<A: MacosCaptureAdapter> MacosRecorderCore<A> {
     }
 
     pub(crate) fn is_active(&self) -> bool {
-        self.state.lock().phase == RecorderPhase::Active
+        self.state.lock().phase != RecorderPhase::Idle
     }
 
     pub(crate) fn active_session_id(&self) -> Option<String> {
         let state = self.state.lock();
-        matches!(state.phase, RecorderPhase::Starting | RecorderPhase::Active)
+        (state.phase != RecorderPhase::Idle)
             .then(|| state.session_id.clone())
             .flatten()
     }
@@ -1370,11 +1397,9 @@ fn process_event(
         return;
     }
     if let Err(reason) = translate_event(&mut state, event) {
-        state
-            .discontinuity
-            .compare_exchange(0, reason as u8, Ordering::SeqCst, Ordering::SeqCst)
-            .ok();
-        state.accepting.store(false, Ordering::Release);
+        if let Some(interruption) = &state.interruption {
+            publish_discontinuity(&state.accepting, &state.discontinuity, interruption, reason);
+        }
     }
 }
 
@@ -1741,16 +1766,32 @@ mod tests {
         }
     }
 
-    fn started() -> (MacosRecorderCore<FakeAdapter>, FakeAdapter, String) {
+    fn ignored_interruption() -> CallbackIngress<String> {
+        bounded_callback_channel(1).unwrap().0
+    }
+
+    fn started_with_interruption() -> (
+        MacosRecorderCore<FakeAdapter>,
+        FakeAdapter,
+        String,
+        Receiver<String>,
+    ) {
         let adapter = FakeAdapter::default();
         let recorder = MacosRecorderCore::new(adapter.clone(), Arc::new(AtomicU64::new(4)), 42);
+        let (interruption, interruption_receiver) = bounded_callback_channel(1).unwrap();
         let session = recorder
             .start(
                 "macro-1".into(),
                 Some("com.apple.keylayout.US".into()),
                 preflight(4),
+                interruption,
             )
             .unwrap();
+        (recorder, adapter, session, interruption_receiver)
+    }
+
+    fn started() -> (MacosRecorderCore<FakeAdapter>, FakeAdapter, String) {
+        let (recorder, adapter, session, _interruption_receiver) = started_with_interruption();
         (recorder, adapter, session)
     }
 
@@ -1792,7 +1833,7 @@ mod tests {
         adapter.state.lock().start_error = Some("tap unavailable".into());
         let recorder = MacosRecorderCore::new(adapter.clone(), Arc::new(AtomicU64::new(0)), 42);
         assert!(recorder
-            .start("macro".into(), None, preflight(0))
+            .start("macro".into(), None, preflight(0), ignored_interruption())
             .unwrap_err()
             .contains("tap unavailable"));
         assert!(!recorder.is_active());
@@ -1816,7 +1857,7 @@ mod tests {
         adapter.state.lock().advance_epoch_on_start = Some(epoch.clone());
         let recorder = MacosRecorderCore::new(adapter.clone(), epoch, 42);
         assert!(recorder
-            .start("macro".into(), None, preflight(7))
+            .start("macro".into(), None, preflight(7), ignored_interruption())
             .unwrap_err()
             .contains("emergency stop"));
         assert!(!recorder.is_active());
@@ -2084,7 +2125,7 @@ mod tests {
 
     #[test]
     fn unsupported_precise_or_horizontal_scroll_stops_instead_of_coercing() {
-        let (recorder, adapter, session) = started();
+        let (recorder, adapter, session, interruption_receiver) = started_with_interruption();
         callback(&adapter)
             .enqueue(event(
                 &session,
@@ -2100,11 +2141,23 @@ mod tests {
             ))
             .unwrap();
         flush();
+        assert_eq!(
+            interruption_receiver
+                .recv_timeout(Duration::from_millis(50))
+                .expect("discontinuity must be observable without finalization"),
+            CaptureDiscontinuity::UnsupportedInput.message()
+        );
         let error = recorder
             .capture_for_finalization("macro-1", &session)
             .unwrap_err();
         assert!(error.contains("unsupported scroll input"));
         assert!(error.contains("retained"));
+        assert!(adapter.ownership().is_clear());
+        assert!(recorder.is_active());
+        assert_eq!(
+            recorder.active_session_id().as_deref(),
+            Some(session.as_str())
+        );
         recorder.discard().unwrap();
     }
 
@@ -2133,7 +2186,7 @@ mod tests {
                 .capture_for_finalization("macro-1", &session)
                 .unwrap_err();
             assert!(error.contains(variant.message()));
-            assert!(!recorder.is_active());
+            assert!(recorder.is_active());
             recorder.discard().unwrap();
         }
     }
@@ -2143,11 +2196,13 @@ mod tests {
         let (ingress, _receiver) = bounded_callback_channel(1).unwrap();
         let accepting = Arc::new(AtomicBool::new(true));
         let discontinuity = Arc::new(AtomicU8::new(0));
+        let (interruption, interruption_receiver) = bounded_callback_channel(1).unwrap();
         let callback = CaptureCallback {
             session_id: "macos-recording:bounded".into(),
             accepting: accepting.clone(),
             discontinuity: discontinuity.clone(),
             ingress,
+            interruption,
         };
         callback
             .enqueue(event(callback.session_id(), 0, RawCaptureKind::PointerMove))
@@ -2164,6 +2219,10 @@ mod tests {
             CaptureDiscontinuity::from_code(discontinuity.load(Ordering::SeqCst)),
             Some(CaptureDiscontinuity::QueueOverflow)
         );
+        assert_eq!(
+            interruption_receiver.recv().unwrap(),
+            CaptureDiscontinuity::QueueOverflow.message()
+        );
     }
 
     #[test]
@@ -2172,11 +2231,13 @@ mod tests {
         drop(receiver);
         let accepting = Arc::new(AtomicBool::new(true));
         let discontinuity = Arc::new(AtomicU8::new(0));
+        let (interruption, interruption_receiver) = bounded_callback_channel(1).unwrap();
         let callback = CaptureCallback {
             session_id: "macos-recording:closed".into(),
             accepting: accepting.clone(),
             discontinuity: discontinuity.clone(),
             ingress,
+            interruption,
         };
 
         assert_eq!(
@@ -2189,6 +2250,10 @@ mod tests {
         assert_eq!(
             CaptureDiscontinuity::from_code(discontinuity.load(Ordering::SeqCst)),
             Some(CaptureDiscontinuity::RunLoopFailure)
+        );
+        assert_eq!(
+            interruption_receiver.recv().unwrap(),
+            CaptureDiscontinuity::RunLoopFailure.message()
         );
     }
 
@@ -2237,9 +2302,14 @@ mod tests {
                 .len(),
             1
         );
-        assert!(!recorder.is_active());
+        assert!(recorder.is_active());
+        assert_eq!(
+            recorder.active_session_id().as_deref(),
+            Some(session.as_str())
+        );
         assert_eq!(recorder.preview_steps(&session).unwrap().len(), 1);
         recorder.complete_finalization().unwrap();
+        assert!(!recorder.is_active());
         assert!(recorder.active_session_id().is_none());
     }
 
@@ -2264,7 +2334,9 @@ mod tests {
         let adapter = FakeAdapter::default();
         adapter.state.lock().leave_context_on_clear = true;
         let recorder = MacosRecorderCore::new(adapter, Arc::new(AtomicU64::new(0)), 42);
-        recorder.start("macro".into(), None, preflight(0)).unwrap();
+        recorder
+            .start("macro".into(), None, preflight(0), ignored_interruption())
+            .unwrap();
         assert!(recorder.discard().unwrap_err().contains("left native"));
     }
 

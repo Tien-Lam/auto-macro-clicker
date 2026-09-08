@@ -910,7 +910,8 @@ gates.
 
 Exit when injectable native adapters and state-machine tests cover registration
 health, emergency ordering, capture translation, app-control exclusion, stale
-preview rejection, discontinuity handling, and idempotent teardown; the signed
+preview rejection, asynchronous discontinuity delivery into shared safety-stop
+handling, retained-draft session identity, and idempotent teardown; the signed
 emergency/recording harness builds without running in ordinary CI; and Required CI
 plus adversarial review pass. Real shortcut timing, physical capture, event-tap
 disablement, TCC/Secure Input changes, sleep/session/quit behavior, and native

@@ -146,7 +146,12 @@ impl<S> UnsupportedRecorder<S> {
 impl<S> RecorderBackend for UnsupportedRecorder<S> {
     type Step = S;
 
-    fn start(&self, _macro_id: String, _preview: CallbackIngress<S>) -> Result<String, String> {
+    fn start(
+        &self,
+        _macro_id: String,
+        _preview: CallbackIngress<S>,
+        _interruption: CallbackIngress<String>,
+    ) -> Result<String, String> {
         Err(UNAVAILABLE.into())
     }
     fn capture_for_finalization(

@@ -128,6 +128,30 @@
       "expectedVerdict": "hidden gaps retain an incomplete draft and never auto-reenable"
     },
     {
+      "id": "asynchronous-discontinuity-contract",
+      "requirement": "asynchronousDiscontinuityVisibility",
+      "evidenceMode": "automatedContract",
+      "automatedContract": "unsupported_precise_or_horizontal_scroll_stops_instead_of_coercing",
+      "operatorInteraction": false,
+      "expectedVerdict": "the first capture discontinuity is observable before finalization and retains a session-addressable draft"
+    },
+    {
+      "id": "interruption-delivery-contract",
+      "requirement": "sharedSafetyStopDelivery",
+      "evidenceMode": "automatedContract",
+      "automatedContract": "recording_interruption_delivery_is_bounded_and_drives_safety_signal",
+      "operatorInteraction": false,
+      "expectedVerdict": "bounded callback delivery forwards capture interruption into shared safety handling without user interaction"
+    },
+    {
+      "id": "retained-draft-session-contract",
+      "requirement": "retainedDraftSessionIdentity",
+      "evidenceMode": "automatedContract",
+      "automatedContract": "clean_finalization_retains_draft_until_explicit_commit",
+      "operatorInteraction": false,
+      "expectedVerdict": "a retained draft remains active and session-addressable until explicit commit or discard"
+    },
+    {
       "id": "bounded-queue-contract",
       "requirement": "boundedCallbackQueue",
       "evidenceMode": "automatedContract",

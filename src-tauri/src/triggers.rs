@@ -98,6 +98,7 @@ impl TriggerDispatchState {
         self.error = None;
     }
 
+    #[cfg(any(target_os = "macos", test))]
     fn next_completion_revision(&self) -> u64 {
         self.revision.saturating_add(1)
     }
@@ -190,6 +191,7 @@ impl TriggerDispatch {
         self.state.read().event_revision()
     }
 
+    #[cfg(any(target_os = "macos", test))]
     fn next_completion_revision(&self) -> u64 {
         self.state.read().next_completion_revision()
     }
@@ -735,6 +737,7 @@ pub(crate) enum SafetyStopCause {
     EmergencyHotkey,
     PlatformTransition(String),
     PermissionLoss(String),
+    RecordingDiscontinuity(String),
 }
 
 pub(crate) struct SafetyStopRequest {
@@ -768,6 +771,10 @@ impl SafetyStopSignal {
 
     pub(crate) fn signal_permission_loss(&self, reason: String) -> Result<(), String> {
         self.signal(SafetyStopCause::PermissionLoss(reason))
+    }
+
+    pub(crate) fn signal_recording_discontinuity(&self, reason: String) -> Result<(), String> {
+        self.signal(SafetyStopCause::RecordingDiscontinuity(reason))
     }
 
     #[cfg(any(windows, target_os = "macos"))]
@@ -1564,6 +1571,7 @@ fn trigger_event_snapshot(
     (!emergency_stop_pending.load(Ordering::SeqCst)).then_some((generation, trigger_revision))
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn trigger_event_snapshot_at_revision(
     emergency_stop_pending: &AtomicBool,
     emergency_epoch: &AtomicU64,
@@ -1729,6 +1737,28 @@ mod safety_stop_tests {
             queued.cause,
             SafetyStopCause::PermissionLoss(reason)
                 if reason == "Input Monitoring permission was revoked"
+        ));
+    }
+
+    #[test]
+    fn recording_discontinuity_uses_the_shared_safety_stop_generation() {
+        let (tx, rx) = mpsc::channel();
+        let epoch = Arc::new(AtomicU64::new(4));
+        let pending = Arc::new(AtomicBool::new(false));
+        let signal = SafetyStopSignal::new(tx, epoch.clone(), pending.clone());
+
+        signal
+            .signal_recording_discontinuity("capture queue overflowed".into())
+            .unwrap();
+
+        assert!(pending.load(Ordering::SeqCst));
+        assert_eq!(epoch.load(Ordering::SeqCst), 5);
+        let request = rx.recv().unwrap();
+        assert_eq!(request.generation, 5);
+        assert!(matches!(
+            request.cause,
+            SafetyStopCause::RecordingDiscontinuity(reason)
+                if reason == "capture queue overflowed"
         ));
     }
 
