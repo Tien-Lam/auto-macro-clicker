@@ -49,14 +49,22 @@ pub(crate) trait RecorderBackend {
         &self,
         macro_id: String,
         preview: CallbackIngress<Self::Step>,
+        interruption: CallbackIngress<String>,
     ) -> Result<String, String>;
     /// Stops native capture and retains the captured draft until shared policy
     /// explicitly completes finalization or discards it.
-    fn capture_for_finalization(&self, expected_macro_id: &str) -> Result<Vec<Self::Step>, String>;
+    fn capture_for_finalization(
+        &self,
+        expected_macro_id: &str,
+        expected_session_id: &str,
+    ) -> Result<Vec<Self::Step>, String>;
     fn complete_finalization(&self);
     fn discard_active(&self) -> Result<bool, String>;
     fn shutdown(&self) -> Result<(), String>;
     fn is_active(&self) -> bool;
+    /// Confirms native capture teardown completed and the backend owns a draft
+    /// awaiting explicit shared-policy commit or discard.
+    fn has_retained_draft(&self) -> bool;
     fn active_session_id(&self) -> Option<String>;
     fn preview_steps_for(&self, expected_macro_id: &str) -> Result<Vec<Self::Step>, String>;
 }
@@ -262,15 +270,17 @@ pub(crate) fn start_recorder<R: RecorderBackend>(
     recorder: &R,
     macro_id: String,
     preview: CallbackIngress<R::Step>,
+    interruption: CallbackIngress<String>,
 ) -> Result<String, String> {
-    recorder.start(macro_id, preview)
+    recorder.start(macro_id, preview, interruption)
 }
 
 pub(crate) fn capture_recording<R: RecorderBackend>(
     recorder: &R,
     expected_macro_id: &str,
+    expected_session_id: &str,
 ) -> Result<Vec<R::Step>, String> {
-    recorder.capture_for_finalization(expected_macro_id)
+    recorder.capture_for_finalization(expected_macro_id, expected_session_id)
 }
 
 pub(crate) fn complete_recording<R: RecorderBackend>(recorder: &R) {
@@ -283,6 +293,10 @@ pub(crate) fn discard_recording<R: RecorderBackend>(recorder: &R) -> Result<bool
 
 pub(crate) fn recorder_is_active<R: RecorderBackend>(recorder: &R) -> bool {
     recorder.is_active()
+}
+
+pub(crate) fn recorder_has_retained_draft<R: RecorderBackend>(recorder: &R) -> bool {
+    recorder.has_retained_draft()
 }
 
 pub(crate) fn recorder_session_id<R: RecorderBackend>(recorder: &R) -> Option<String> {
@@ -485,6 +499,8 @@ pub(crate) fn validate_platform_payload(payload: &SchemaV2PlatformPayload) -> Re
     validate_platform_payload_with(&backend(), payload)
 }
 
+#[cfg(all(target_os = "macos", feature = "native-test-harness"))]
+pub(crate) use selected::current_display_topology_for_native_test;
 #[cfg(all(windows, feature = "native-test-harness"))]
 pub(crate) use selected::process_identity_for_native_test;
 
@@ -591,6 +607,7 @@ mod tests {
     struct InjectedRecorder {
         capture_error: Option<String>,
         cleanup_error: Option<String>,
+        draft_retained: bool,
     }
 
     impl RecorderBackend for InjectedRecorder {
@@ -600,11 +617,19 @@ mod tests {
             &self,
             _macro_id: String,
             _preview: CallbackIngress<InputStep>,
+            _interruption: CallbackIngress<String>,
         ) -> Result<String, String> {
             Ok("session".into())
         }
 
-        fn capture_for_finalization(&self, _macro_id: &str) -> Result<Vec<InputStep>, String> {
+        fn capture_for_finalization(
+            &self,
+            _macro_id: &str,
+            session_id: &str,
+        ) -> Result<Vec<InputStep>, String> {
+            if session_id != "session" {
+                return Err("recording session changed".into());
+            }
             self.capture_error.clone().map_or(Ok(Vec::new()), Err)
         }
 
@@ -622,12 +647,16 @@ mod tests {
             true
         }
 
+        fn has_retained_draft(&self) -> bool {
+            self.draft_retained
+        }
+
         fn active_session_id(&self) -> Option<String> {
             Some("session".into())
         }
 
         fn preview_steps_for(&self, macro_id: &str) -> Result<Vec<InputStep>, String> {
-            self.capture_for_finalization(macro_id)
+            self.capture_for_finalization(macro_id, "session")
         }
     }
 
@@ -709,6 +738,7 @@ mod tests {
         let recorder = InjectedRecorder {
             capture_error: Some("capture failed".into()),
             cleanup_error: Some("recorder cleanup failed".into()),
+            draft_retained: false,
         };
         let hotkeys = InjectedHotkeys {
             refresh_error: Some("hotkey refresh failed".into()),
@@ -716,7 +746,9 @@ mod tests {
         };
 
         assert_eq!(
-            recorder.capture_for_finalization("macro").unwrap_err(),
+            recorder
+                .capture_for_finalization("macro", "session")
+                .unwrap_err(),
             "capture failed"
         );
         assert_eq!(
@@ -731,6 +763,17 @@ mod tests {
         assert_eq!(
             shutdown_hotkeys(&hotkeys),
             Err("hotkey cleanup failed".into())
+        );
+    }
+
+    #[test]
+    fn recorder_boundary_requires_session_identity_for_finalization() {
+        let recorder = InjectedRecorder::default();
+
+        assert!(capture_recording(&recorder, "macro", "session").is_ok());
+        assert_eq!(
+            capture_recording(&recorder, "macro", "stale-session").unwrap_err(),
+            "recording session changed"
         );
     }
 
@@ -861,9 +904,13 @@ mod tests {
 
         let recorder = Recorder::new();
         let (preview, _receiver) = crate::lifecycle::bounded_callback_channel(1).unwrap();
-        assert!(start_recorder(&recorder, "macro".into(), preview)
-            .unwrap_err()
-            .contains("recording is disabled"));
+        let (interruption, _interruption_receiver) =
+            crate::lifecycle::bounded_callback_channel(1).unwrap();
+        assert!(
+            start_recorder(&recorder, "macro".into(), preview, interruption)
+                .unwrap_err()
+                .contains("recording is disabled")
+        );
 
         let foreign_profile: crate::schema_v2::SchemaV2MacroProfile = serde_json::from_str(
             include_str!("../tests/fixtures/schema-v2-windows-profile.json"),

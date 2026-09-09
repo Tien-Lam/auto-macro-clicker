@@ -892,6 +892,39 @@ test("mock rejects playback and trigger mutation while recording", async ({ page
   expect(result.recording.sessionId).toMatch(/^[0-9a-f-]{36}$/i);
 });
 
+test("stale recording finalization leaves the current session active", async ({ page }) => {
+  await page.goto("/");
+
+  const result = await page.evaluate(async () => {
+    const modulePath = "/src/ipc.ts";
+    const { invoke } = (await import(modulePath)) as typeof import("../../src/ipc");
+    const [macroProfile] = await invoke<Array<Record<string, unknown>>>("list_macros");
+    const started = await invoke<{ sessionId: string }>("start_recording", {
+      macroProfile,
+      expectedEmergencyGeneration: 0,
+    });
+    let staleError = "";
+    try {
+      await invoke("finish_recording", {
+        expectedEmergencyGeneration: 0,
+        expectedRecordingSessionId: "stale-recording-session",
+      });
+    } catch (error) {
+      staleError = String(error);
+    }
+    const recording = await invoke<{ active: boolean; sessionId: string | null }>(
+      "recording_status",
+    );
+    await invoke("discard_recording");
+    return { started, staleError, recording };
+  });
+
+  expect(result.staleError).toContain("recording session changed");
+  expect(result.recording).toEqual(
+    expect.objectContaining({ active: true, sessionId: result.started.sessionId }),
+  );
+});
+
 test("ignores delayed recording preview from an earlier capture session", async ({ page }) => {
   await page.goto("/?mockDelayedRecordingPreview=1");
   await page.getByRole("button", { name: "Record", exact: true }).click();

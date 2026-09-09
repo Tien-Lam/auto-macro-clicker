@@ -815,11 +815,20 @@ impl<S> UnavailableRecorder<S> {
 impl<S> RecorderBackend for UnavailableRecorder<S> {
     type Step = S;
 
-    fn start(&self, _macro_id: String, _preview: CallbackIngress<S>) -> Result<String, String> {
+    fn start(
+        &self,
+        _macro_id: String,
+        _preview: CallbackIngress<S>,
+        _interruption: CallbackIngress<String>,
+    ) -> Result<String, String> {
         Err(format!("{UNAVAILABLE}; recording is disabled"))
     }
 
-    fn capture_for_finalization(&self, _expected_macro_id: &str) -> Result<Vec<S>, String> {
+    fn capture_for_finalization(
+        &self,
+        _expected_macro_id: &str,
+        _expected_session_id: &str,
+    ) -> Result<Vec<S>, String> {
         *self.active.lock() = false;
         Err(format!("{UNAVAILABLE}; recording is disabled"))
     }
@@ -839,6 +848,10 @@ impl<S> RecorderBackend for UnavailableRecorder<S> {
 
     fn is_active(&self) -> bool {
         *self.active.lock()
+    }
+
+    fn has_retained_draft(&self) -> bool {
+        false
     }
 
     fn active_session_id(&self) -> Option<String> {
@@ -1662,6 +1675,12 @@ mod native_scaffolding {
         }
         Err(last_error
             .unwrap_or_else(|| "active display topology could not be captured coherently".into()))
+    }
+
+    #[cfg(feature = "native-test-harness")]
+    pub(crate) fn current_display_topology_for_native_test(
+    ) -> Result<SchemaV2DisplayTopology, String> {
+        current_display_topology()
     }
 
     fn read_display_topology_snapshot() -> Result<SchemaV2DisplayTopology, String> {
@@ -4369,6 +4388,8 @@ mod native_scaffolding {
     }
 }
 
+#[cfg(all(target_os = "macos", feature = "native-test-harness"))]
+pub(crate) use native_scaffolding::current_display_topology_for_native_test;
 #[cfg(target_os = "macos")]
 pub(crate) use native_scaffolding::open_permission_settings;
 #[cfg(target_os = "macos")]

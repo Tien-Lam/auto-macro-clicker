@@ -17,6 +17,7 @@ const MAX_MAIN_THREAD_OPERATION_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_NATIVE_CALLBACK_QUEUE_CAPACITY: usize = 4_096;
 const RECORDING_PREVIEW_QUEUE_CAPACITY: usize = 1_024;
 const RECORDING_PREVIEW_STOP_TIMEOUT: Duration = Duration::from_secs(2);
+const RECORDING_INTERRUPTION_QUEUE_CAPACITY: usize = 4;
 
 pub(crate) type CancellationProbe = Arc<dyn Fn() -> bool + Send + Sync>;
 
@@ -386,6 +387,87 @@ impl RecordingPreviewRuntime {
     }
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct RecordingInterruptionRuntime {
+    worker: Arc<Mutex<Option<RecordingInterruptionWorker>>>,
+}
+
+struct RecordingInterruptionWorker {
+    stop: SyncSender<()>,
+    done_rx: Receiver<Result<(), String>>,
+    join: Option<std::thread::JoinHandle<()>>,
+}
+
+impl RecordingInterruptionRuntime {
+    pub(crate) fn channel() -> (CallbackIngress<String>, Receiver<String>) {
+        bounded_callback_channel(RECORDING_INTERRUPTION_QUEUE_CAPACITY)
+            .expect("recording interruption queue capacity is nonzero")
+    }
+
+    pub(crate) fn start<F>(&self, receiver: Receiver<String>, signal: F) -> Result<(), String>
+    where
+        F: Fn(String) -> Result<(), String> + Send + 'static,
+    {
+        let mut worker = self.worker.lock();
+        if worker.is_some() {
+            return Err("recording interruption delivery is already active".into());
+        }
+
+        let (stop_tx, stop_rx) = mpsc::sync_channel(1);
+        let (done_tx, done_rx) = mpsc::sync_channel(1);
+        let join = std::thread::Builder::new()
+            .name("recording-interruption-delivery".into())
+            .spawn(move || {
+                let result = loop {
+                    if stop_rx.try_recv().is_ok() {
+                        break Ok(());
+                    }
+                    match receiver.recv_timeout(CANCELLATION_POLL_INTERVAL) {
+                        Ok(reason) => {
+                            if let Err(error) = signal(reason) {
+                                break Err(format!(
+                                    "recording interruption delivery failed: {error}"
+                                ));
+                            }
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break Ok(()),
+                    }
+                };
+                let _ = done_tx.try_send(result);
+            })
+            .map_err(|error| format!("failed to start recording interruption delivery: {error}"))?;
+        *worker = Some(RecordingInterruptionWorker {
+            stop: stop_tx,
+            done_rx,
+            join: Some(join),
+        });
+        Ok(())
+    }
+
+    pub(crate) fn stop_and_wait(&self) -> Result<(), String> {
+        let mut active = self.worker.lock();
+        let Some(worker) = active.as_mut() else {
+            return Ok(());
+        };
+        let _ = worker.stop.try_send(());
+        let delivery_result = worker
+            .done_rx
+            .recv_timeout(RECORDING_PREVIEW_STOP_TIMEOUT)
+            .map_err(|error| {
+                format!("timed out while stopping recording interruption delivery: {error}")
+            })?;
+        let join_result = worker
+            .join
+            .take()
+            .expect("recording interruption completion was observed")
+            .join()
+            .map_err(|_| "recording interruption delivery worker panicked".to_string());
+        active.take();
+        delivery_result.and(join_result)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{
@@ -700,5 +782,58 @@ mod tests {
         let error = runtime.stop_and_wait().unwrap_err();
         assert!(error.contains("recording preview delivery failed"));
         assert!(error.contains("renderer unavailable"));
+    }
+
+    #[test]
+    fn recording_interruption_delivery_is_bounded_and_drives_safety_signal() {
+        let runtime = RecordingInterruptionRuntime::default();
+        let (ingress, receiver) = RecordingInterruptionRuntime::channel();
+        let (observed_tx, observed_rx) = mpsc::channel();
+        for reason in ["one", "two", "three", "four"] {
+            ingress.try_enqueue(reason.into()).unwrap();
+        }
+        assert_eq!(
+            ingress.try_enqueue("overflow".into()),
+            Err(CallbackEnqueueError::Full)
+        );
+        runtime
+            .start(receiver, move |reason| {
+                observed_tx.send(reason).map_err(|error| error.to_string())
+            })
+            .unwrap();
+
+        for expected in ["one", "two", "three", "four"] {
+            assert_eq!(
+                observed_rx.recv_timeout(Duration::from_secs(1)).unwrap(),
+                expected
+            );
+        }
+        runtime.stop_and_wait().unwrap();
+        runtime.stop_and_wait().unwrap();
+    }
+
+    #[test]
+    fn recording_interruption_signal_failure_is_reported_and_runtime_can_restart() {
+        let runtime = RecordingInterruptionRuntime::default();
+        let (ingress, receiver) = RecordingInterruptionRuntime::channel();
+        let (attempted_tx, attempted_rx) = mpsc::channel();
+        runtime
+            .start(receiver, move |_| {
+                attempted_tx.send(()).unwrap();
+                Err("safety queue closed".into())
+            })
+            .unwrap();
+        ingress
+            .try_enqueue("capture queue overflowed".into())
+            .unwrap();
+        attempted_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+
+        let error = runtime.stop_and_wait().unwrap_err();
+        assert!(error.contains("recording interruption delivery failed"));
+        assert!(error.contains("safety queue closed"));
+
+        let (_ingress, receiver) = RecordingInterruptionRuntime::channel();
+        runtime.start(receiver, |_| Ok(())).unwrap();
+        runtime.stop_and_wait().unwrap();
     }
 }

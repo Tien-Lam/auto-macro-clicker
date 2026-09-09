@@ -47,6 +47,22 @@ permission, move the pointer, or post input. Entries marked `pendingLive` remain
 unverified until their separate live evidence is attached; their presence in
 the matrix is not a passing result.
 
+The Phase 4 emergency/recording matrix is stored at
+`src-tauri/tests/fixtures/macos-emergency-recording-matrix.json`. Required CI
+runs its autonomous contracts and provenance check, while the event-tap
+observer remains ignored and assigned to TIE-264. A later live run must use the
+exact clean-commit test executable signed by a certificate-backed identity and
+pin `AMC_MACOS_SIGNING_IDENTIFIER`, `AMC_MACOS_TEAM_IDENTIFIER`, and
+`AMC_MACOS_DESIGNATED_REQUIREMENT_SHA256` to the reviewed candidate. Its
+sanitized receipt records the commit, every compiled safety-source digest, the
+matrix digest, signing identity and requirement, and the exact runner-executable
+digest. Building or passing the nonignored contract tests does not establish
+physical capture, shortcut timing, TCC transitions, or cleanup on a live desktop.
+The autonomous rows do verify that capture discontinuities cross a bounded
+callback channel into shared safety-stop handling. After confirmed teardown, the
+resulting draft remains session-addressable until an explicit commit or discard;
+a teardown failure stays owned for cleanup and is never reported as retained.
+
 Compatibility fixtures in `src-tauri/tests/fixtures/` are durable schema test data. The automated storage matrix loads the Windows v1 boundary fixture only on Windows, preserves it unchanged on macOS, round-trips complete Windows and macOS v2 profiles as inactive raw data on owning and foreign hosts, rejects unknown imported behavior without mutation, and retains unsupported siblings through later writes. Required CI runs the Rust suite on both Windows and macOS so real host detection and platform-specific storage code stay covered; the TypeScript validator consumes the same complete v2 fixtures. Keep these fixtures synchronized with the canonical contracts in `docs/macro-schema.md`; they are not native-input scripts and must never be dispatched.
 
 `ipc-v1-windows-status-contract.json` and the Windows v1 boundary fixture form

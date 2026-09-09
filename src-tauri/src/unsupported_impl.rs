@@ -146,10 +146,19 @@ impl<S> UnsupportedRecorder<S> {
 impl<S> RecorderBackend for UnsupportedRecorder<S> {
     type Step = S;
 
-    fn start(&self, _macro_id: String, _preview: CallbackIngress<S>) -> Result<String, String> {
+    fn start(
+        &self,
+        _macro_id: String,
+        _preview: CallbackIngress<S>,
+        _interruption: CallbackIngress<String>,
+    ) -> Result<String, String> {
         Err(UNAVAILABLE.into())
     }
-    fn capture_for_finalization(&self, _id: &str) -> Result<Vec<S>, String> {
+    fn capture_for_finalization(
+        &self,
+        _macro_id: &str,
+        _session_id: &str,
+    ) -> Result<Vec<S>, String> {
         *self.active.lock() = false;
         Err(UNAVAILABLE.into())
     }
@@ -165,6 +174,9 @@ impl<S> RecorderBackend for UnsupportedRecorder<S> {
     }
     fn is_active(&self) -> bool {
         *self.active.lock()
+    }
+    fn has_retained_draft(&self) -> bool {
+        false
     }
     fn active_session_id(&self) -> Option<String> {
         None

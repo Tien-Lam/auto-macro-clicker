@@ -133,6 +133,7 @@ struct RecordingContext {
     macro_id: String,
     session_id: String,
     preview: CallbackIngress<InputStep>,
+    interruption: CallbackIngress<String>,
     error: Option<String>,
     input_filter: RecordingInputFilter,
     last_event: Instant,
@@ -164,6 +165,7 @@ impl Recorder {
         &self,
         macro_id: String,
         preview: CallbackIngress<InputStep>,
+        interruption: CallbackIngress<String>,
     ) -> Result<String, String> {
         let mut active = self.handle.lock();
         if active.is_some() || self.pending_steps.is_pending() {
@@ -175,6 +177,7 @@ impl Recorder {
             macro_id,
             session_id: session_id.clone(),
             preview,
+            interruption,
             error: None,
             input_filter: RecordingInputFilter::default(),
             last_event: Instant::now(),
@@ -219,14 +222,26 @@ impl Recorder {
     pub fn capture_for_finalization(
         &self,
         expected_macro_id: &str,
+        expected_session_id: &str,
     ) -> Result<Vec<InputStep>, String> {
         if let Some(capture) = self.pending_steps.get() {
-            return capture.steps_for(expected_macro_id);
+            return capture.steps_for_finalization(expected_macro_id, expected_session_id);
+        }
+
+        let active_session_id = recording_context()
+            .lock()
+            .as_ref()
+            .map(|context| context.session_id.clone())
+            .ok_or_else(|| "recording is not active".to_string())?;
+        if active_session_id != expected_session_id {
+            return Err(format!(
+                "recording session changed from '{expected_session_id}' to '{active_session_id}'; discard or finish the current recording explicitly"
+            ));
         }
 
         let capture = self.stop_hook()?;
         self.pending_steps.replace(capture.clone());
-        capture.steps_for(expected_macro_id)
+        capture.steps_for_finalization(expected_macro_id, expected_session_id)
     }
 
     pub fn complete_finalization(&self) {
@@ -286,6 +301,10 @@ impl Recorder {
 
     pub fn is_active(&self) -> bool {
         self.handle.lock().is_some() || self.pending_steps.is_pending()
+    }
+
+    pub fn has_retained_draft(&self) -> bool {
+        self.pending_steps.is_pending()
     }
 
     pub fn active_session_id(&self) -> Option<String> {
@@ -371,12 +390,17 @@ impl RecorderBackend for Recorder {
         &self,
         macro_id: String,
         preview: CallbackIngress<InputStep>,
+        interruption: CallbackIngress<String>,
     ) -> Result<String, String> {
-        Recorder::start(self, macro_id, preview)
+        Recorder::start(self, macro_id, preview, interruption)
     }
 
-    fn capture_for_finalization(&self, expected_macro_id: &str) -> Result<Vec<InputStep>, String> {
-        Recorder::capture_for_finalization(self, expected_macro_id)
+    fn capture_for_finalization(
+        &self,
+        expected_macro_id: &str,
+        expected_session_id: &str,
+    ) -> Result<Vec<InputStep>, String> {
+        Recorder::capture_for_finalization(self, expected_macro_id, expected_session_id)
     }
 
     fn complete_finalization(&self) {
@@ -395,6 +419,10 @@ impl RecorderBackend for Recorder {
         Recorder::is_active(self)
     }
 
+    fn has_retained_draft(&self) -> bool {
+        Recorder::has_retained_draft(self)
+    }
+
     fn active_session_id(&self) -> Option<String> {
         Recorder::active_session_id(self)
     }
@@ -405,6 +433,20 @@ impl RecorderBackend for Recorder {
 }
 
 impl RecordingCapture {
+    fn steps_for_finalization(
+        &self,
+        expected_macro_id: &str,
+        expected_session_id: &str,
+    ) -> Result<Vec<InputStep>, String> {
+        if self.session_id != expected_session_id {
+            return Err(format!(
+                "recording session changed from '{expected_session_id}' to '{}'; discard or finish the current recording explicitly",
+                self.session_id
+            ));
+        }
+        self.steps_for(expected_macro_id)
+    }
+
     fn steps_for(&self, expected_macro_id: &str) -> Result<Vec<InputStep>, String> {
         if self.macro_id != expected_macro_id {
             return Err(format!(
@@ -854,9 +896,11 @@ fn push_recorded_step(step: InputStep) {
             return;
         }
         if context.steps.len() >= MAX_RECORDED_STEPS {
-            context.error = Some(format!(
+            let error = format!(
                 "recording stopped accepting input after {MAX_RECORDED_STEPS} steps; discard it and record a shorter sequence"
-            ));
+            );
+            context.error = Some(error.clone());
+            let _ = context.interruption.try_enqueue(error);
             return;
         }
 
@@ -875,17 +919,24 @@ fn push_recorded_step(step: InputStep) {
     if let Some((session_id, preview, step)) = maybe_preview {
         if let Err(error) = preview.try_enqueue(step) {
             let mut context = recording_context().lock();
+            let mut interruption = None;
             if let Some(context) = context.as_mut() {
                 if context.session_id == session_id && context.error.is_none() {
-                    context.error = Some(match error {
+                    let error: String = match error {
                         CallbackEnqueueError::Full =>
                             "recording preview queue overflowed; discard the recording and retry"
                                 .into(),
                         CallbackEnqueueError::Closed =>
                             "recording preview delivery stopped unexpectedly; discard the recording and retry"
                                 .into(),
-                    });
+                    };
+                    context.error = Some(error.clone());
+                    interruption = Some((context.interruption.clone(), error));
                 }
+            }
+            drop(context);
+            if let Some((ingress, error)) = interruption {
+                let _ = ingress.try_enqueue(error);
             }
         }
     }
@@ -2080,6 +2131,25 @@ mod tests {
     }
 
     #[test]
+    fn captured_recording_rejects_a_stale_session_identity() {
+        let capture = RecordingCapture {
+            macro_id: "macro-1".into(),
+            session_id: "session-2".into(),
+            steps: Vec::new(),
+            error: None,
+        };
+
+        assert!(capture
+            .steps_for_finalization("macro-1", "session-2")
+            .is_ok());
+        let error = capture
+            .steps_for_finalization("macro-1", "session-1")
+            .expect_err("stale finalization must not consume a newer recording");
+        assert!(error.contains("session-1"));
+        assert!(error.contains("session-2"));
+    }
+
+    #[test]
     fn captured_recording_preserves_callback_overflow_as_a_fail_closed_error() {
         let capture = RecordingCapture {
             macro_id: "macro-1".into(),
@@ -2116,6 +2186,7 @@ mod tests {
 
         assert_eq!(steps.len(), 1);
         assert!(matches!(steps[0], InputStep::Wait { .. }));
+        assert!(recorder.has_retained_draft());
         assert!(recorder.preview_steps_for("macro-b").is_err());
     }
 
