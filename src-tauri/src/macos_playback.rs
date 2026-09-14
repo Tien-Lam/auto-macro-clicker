@@ -560,6 +560,9 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
 }
 
 #[cfg(test)]
+// Keep platform-independent contract tests next to the core they exercise;
+// the macOS-only native adapter follows so non-macOS test builds exclude it.
+#[allow(clippy::items_after_test_module)]
 mod tests {
     use std::{
         collections::VecDeque,
