@@ -1,0 +1,164 @@
+{
+  "schemaVersion": 1,
+  "suite": "macos-phase5-playback-cleanup",
+  "hostedCiClassification": "buildOnly",
+  "productionPlaybackEnabled": false,
+  "serial": true,
+  "optInEnvironment": "AMC_NATIVE_INTEGRATION",
+  "liveEvidenceIssue": "TIE-261",
+  "cases": [
+    {
+      "id": "global-refusal-contract",
+      "requirement": "globalScopeRefusal",
+      "evidenceMode": "automatedContract",
+      "automatedContract": "global_scope_refuses_before_event_construction_or_sink",
+      "operatorInteraction": false,
+      "postsInput": false,
+      "expectedVerdict": "Global and foreign targets refuse before event construction or any sink"
+    },
+    {
+      "id": "event-construction-contract",
+      "requirement": "nativeEventConstruction",
+      "evidenceMode": "automatedContract",
+      "automatedContract": "native_events_use_physical_identity_private_source_and_supported_subset",
+      "operatorInteraction": false,
+      "postsInput": false,
+      "expectedVerdict": "physical key identity, tagged private source, supported buttons, and vertical line scroll remain exact"
+    },
+    {
+      "id": "scheduler-contract",
+      "requirement": "sharedTimingAndControl",
+      "evidenceMode": "automatedContract",
+      "automatedContract": "scheduler_preserves_fixed_wait_and_repeat_timing_with_control_checks",
+      "operatorInteraction": false,
+      "postsInput": false,
+      "expectedVerdict": "initial, step, explicit wait, and repeat delays preserve shared playback ordering with cancellation checks"
+    },
+    {
+      "id": "final-gate-contract",
+      "requirement": "immediateFinalGate",
+      "evidenceMode": "automatedContract",
+      "automatedContract": "final_gate_repeats_after_focus_and_cancellation_wins_before_sink",
+      "operatorInteraction": false,
+      "postsInput": false,
+      "expectedVerdict": "cancellation and generation checks repeat after focus and immediately before the only sink"
+    },
+    {
+      "id": "pointer-contract",
+      "requirement": "pointerMoveReadback",
+      "evidenceMode": "automatedContract",
+      "automatedContract": "pointer_move_is_observed_before_action_and_topology_changes_fail_closed",
+      "operatorInteraction": false,
+      "postsInput": false,
+      "expectedVerdict": "exact topology, move, readback, and destination gates precede every dependent action"
+    },
+    {
+      "id": "held-ledger-contract",
+      "requirement": "pendingHeldLedger",
+      "evidenceMode": "automatedContract",
+      "automatedContract": "pending_and_held_inputs_release_in_reverse_order_on_terminal_failure",
+      "operatorInteraction": false,
+      "postsInput": false,
+      "expectedVerdict": "pending-down and held entries release in reverse acquisition order after ambiguous dispatch"
+    },
+    {
+      "id": "held-transaction-contract",
+      "requirement": "transactionalDownReservation",
+      "evidenceMode": "automatedContract",
+      "automatedContract": "pending_reservation_is_transactional_and_duplicate_down_keeps_original_hold",
+      "operatorInteraction": false,
+      "postsInput": false,
+      "expectedVerdict": "pre-sink cancellation removes only its own pending reservation and duplicate down refusal preserves earlier ownership"
+    },
+    {
+      "id": "drag-identity-contract",
+      "requirement": "heldButtonDragIdentity",
+      "evidenceMode": "automatedContract",
+      "automatedContract": "pointer_motion_uses_drag_event_identity_while_a_button_is_held",
+      "operatorInteraction": false,
+      "postsInput": false,
+      "expectedVerdict": "pointer motion uses left, right, or other drag event identity while the corresponding button is held"
+    },
+    {
+      "id": "cleanup-block-contract",
+      "requirement": "cleanupUnverifiedGate",
+      "evidenceMode": "automatedContract",
+      "automatedContract": "cleanup_unverified_blocks_new_starts_until_retry_succeeds",
+      "operatorInteraction": false,
+      "postsInput": false,
+      "expectedVerdict": "unobserved release blocks new playback until unconditional retry is observed"
+    },
+    {
+      "id": "cleanup-aggregate-contract",
+      "requirement": "attemptEveryRelease",
+      "evidenceMode": "automatedContract",
+      "automatedContract": "cleanup_attempts_every_release_after_one_identity_exhausts_retries",
+      "operatorInteraction": false,
+      "postsInput": false,
+      "expectedVerdict": "retry exhaustion for one identity does not prevent reverse-order release attempts for the remaining ledger"
+    },
+    {
+      "id": "cleanup-start-exclusion-contract",
+      "requirement": "cleanupStartExclusion",
+      "evidenceMode": "automatedContract",
+      "automatedContract": "cleanup_retry_and_new_start_are_mutually_exclusive",
+      "operatorInteraction": false,
+      "postsInput": false,
+      "expectedVerdict": "a new run cannot reserve or dispatch input while cleanup retry replaces the held ledger"
+    },
+    {
+      "id": "shutdown-contract",
+      "requirement": "terminalCleanup",
+      "evidenceMode": "automatedContract",
+      "automatedContract": "shutdown_cancels_waits_and_returns_only_after_terminal_cleanup",
+      "operatorInteraction": false,
+      "postsInput": false,
+      "expectedVerdict": "definite non-post removes pending ownership and repeated shutdown cleanup is safe"
+    },
+    {
+      "id": "stop-contract",
+      "requirement": "stopCleanup",
+      "evidenceMode": "automatedContract",
+      "automatedContract": "stop_cancels_waits_cleans_up_and_allows_a_later_run",
+      "operatorInteraction": false,
+      "postsInput": false,
+      "expectedVerdict": "stop serializes cancellation with the final sink gate, waits for cleanup, and does not permanently latch shutdown"
+    },
+    {
+      "id": "inflight-stop-contract",
+      "requirement": "inflightStopCancellation",
+      "evidenceMode": "automatedContract",
+      "automatedContract": "stop_publishes_cancellation_during_an_inflight_native_gate_before_post",
+      "operatorInteraction": false,
+      "postsInput": false,
+      "expectedVerdict": "a stop requested during native validation publishes cancellation before waiting and prevents the sink"
+    },
+    {
+      "id": "concurrent-stop-contract",
+      "requirement": "concurrentStopOwnership",
+      "evidenceMode": "automatedContract",
+      "automatedContract": "concurrent_stop_requests_keep_new_starts_blocked_until_all_finish",
+      "operatorInteraction": false,
+      "postsInput": false,
+      "expectedVerdict": "overlapping stop sources retain counted ownership so no new run can escape between stop handoffs"
+    },
+    {
+      "id": "signed-observer-build",
+      "requirement": "signedObserverHarness",
+      "evidenceMode": "buildOnly",
+      "automatedContract": "signed_observer_harness_is_provenance_bound_and_production_remains_disabled",
+      "operatorInteraction": false,
+      "postsInput": false,
+      "expectedVerdict": "the provenance-bound observer harness compiles in CI without posting input"
+    },
+    {
+      "id": "live-post-observation",
+      "requirement": "livePostAndReleaseObservation",
+      "evidenceMode": "pendingLive",
+      "harnessCommand": "post-observe-release",
+      "operatorInteraction": true,
+      "postsInput": true,
+      "expectedVerdict": "deferred to TIE-261 against an immutable signed candidate"
+    }
+  ]
+}

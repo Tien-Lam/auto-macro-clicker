@@ -951,14 +951,14 @@ pub(crate) fn run_profile_with_runtime_stop_during_input_guard_for_native_test(
     result
 }
 
-struct ActiveClock {
+pub(crate) struct ActiveClock {
     last_tick: Instant,
     last_paused: bool,
     active_elapsed: Duration,
 }
 
 impl ActiveClock {
-    fn new(paused: bool) -> Self {
+    pub(crate) fn new(paused: bool) -> Self {
         Self {
             last_tick: Instant::now(),
             last_paused: paused,
@@ -987,15 +987,29 @@ fn wait_with_controls(
     clock: &mut ActiveClock,
     duration_limit: Option<Duration>,
 ) -> bool {
+    wait_with_control_probe(
+        ms,
+        &|| cancel.load(Ordering::SeqCst),
+        paused,
+        clock,
+        duration_limit,
+    )
+}
+
+pub(crate) fn wait_with_control_probe(
+    ms: u64,
+    is_cancelled: &dyn Fn() -> bool,
+    paused: &AtomicBool,
+    clock: &mut ActiveClock,
+    duration_limit: Option<Duration>,
+) -> bool {
     let wait_started = clock.tick(paused.load(Ordering::SeqCst));
     let requested = Duration::from_millis(ms);
 
     loop {
         let is_paused = paused.load(Ordering::SeqCst);
         let active_elapsed = clock.tick(is_paused);
-        if cancel.load(Ordering::SeqCst)
-            || duration_limit.is_some_and(|limit| active_elapsed >= limit)
-        {
+        if is_cancelled() || duration_limit.is_some_and(|limit| active_elapsed >= limit) {
             return false;
         }
 
@@ -1014,7 +1028,7 @@ fn wait_with_controls(
     }
 }
 
-fn duration_expired(
+pub(crate) fn duration_expired(
     clock: &mut ActiveClock,
     paused: &AtomicBool,
     duration_limit: Option<Duration>,

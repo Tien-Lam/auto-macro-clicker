@@ -1,0 +1,1942 @@
+//! Phase 5 macOS playback core.
+//!
+//! Production remains fail-closed in `macos_impl`: schema-v2 profiles are still
+//! inactive and the shipping input backend is unavailable. This module makes
+//! the complete event, final-gate, and cleanup policy testable behind an
+//! injected adapter. The native poster is reachable only from the opt-in test
+//! harness; ordinary tests use an observer and never insert input.
+
+#![allow(dead_code)]
+
+use std::{
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
+
+use parking_lot::{Condvar, Mutex};
+
+use crate::{
+    macos_recording::SYNTHETIC_EVENT_MARKER,
+    playback::{self, ActiveClock},
+    schema_v2::{
+        classify_macos_pointer_mapping, MacroPlatform, SchemaV2InputStep, SchemaV2MacroProfile,
+        SchemaV2MomentumPhase, SchemaV2MouseButton, SchemaV2NativeKey,
+        SchemaV2PointerMappingStatus, SchemaV2PointerPosition, SchemaV2ScrollAxis,
+        SchemaV2ScrollPhase, SchemaV2ScrollSupport, SchemaV2ScrollUnit, SchemaV2TargetSpec,
+        SchemaV2TimingMode, SchemaV2WindowTarget,
+    },
+};
+
+const SOURCE_ID: u64 = SYNTHETIC_EVENT_MARKER;
+const CLEANUP_ATTEMPTS: usize = 2;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DispatchEvidence {
+    PostIssuedTargetObserved,
+    PostIssuedUnobserved,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DispatchFailure {
+    DefinitelyNotIssued(String),
+    IssuedUnobserved(String),
+}
+
+impl DispatchFailure {
+    fn message(self) -> String {
+        match self {
+            Self::DefinitelyNotIssued(message) | Self::IssuedUnobserved(message) => message,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CleanupState {
+    Verified,
+    CleanupUnverified,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum MacosEventKind {
+    Key {
+        key_code: u16,
+        down: bool,
+    },
+    PointerMove {
+        x: f64,
+        y: f64,
+        drag_button: Option<SchemaV2MouseButton>,
+    },
+    Button {
+        button: SchemaV2MouseButton,
+        down: bool,
+        x: f64,
+        y: f64,
+    },
+    VerticalScroll {
+        lines: i32,
+        x: f64,
+        y: f64,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct MacosEvent {
+    pub(crate) source_id: u64,
+    pub(crate) kind: MacosEventKind,
+    pub(crate) destination: Option<SchemaV2PointerPosition>,
+}
+
+#[derive(Clone)]
+pub(crate) struct PlaybackControl {
+    pub(crate) expected_generation: u64,
+    pub(crate) generation: Arc<AtomicU64>,
+    pub(crate) cancelled: Arc<AtomicBool>,
+    pub(crate) paused: Arc<AtomicBool>,
+}
+
+impl PlaybackControl {
+    fn require_current(&self) -> Result<(), String> {
+        if self.cancelled.load(Ordering::SeqCst)
+            || self.generation.load(Ordering::SeqCst) != self.expected_generation
+        {
+            Err("macOS playback was cancelled, emergency-stopped, or superseded".into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// `commit` owns the final destination/cancellation gate and the post as one
+/// indivisible operation. Implementations must repeat all ordinary safety
+/// checks immediately before their sink and must not offer a fallback sink.
+pub(crate) trait MacosPlaybackAdapter {
+    fn preflight(
+        &self,
+        target: &SchemaV2WindowTarget,
+        control: &PlaybackControl,
+    ) -> Result<(), String>;
+    fn focus(&self, target: &SchemaV2WindowTarget, control: &PlaybackControl)
+        -> Result<(), String>;
+    fn current_topology(&self) -> Result<crate::schema_v2::SchemaV2DisplayTopology, String>;
+    fn current_cursor(&self) -> Result<(f64, f64), String>;
+    fn commit(
+        &self,
+        target: &SchemaV2WindowTarget,
+        event: &MacosEvent,
+        control: &PlaybackControl,
+    ) -> Result<DispatchEvidence, DispatchFailure>;
+    /// Cleanup deliberately has no target or ordinary permission argument.
+    /// It must try to release synthetic ownership even after destination loss.
+    fn commit_cleanup(&self, event: &MacosEvent) -> Result<DispatchEvidence, String>;
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum HeldIdentity {
+    Key(u16),
+    Button(SchemaV2MouseButton),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HeldPhase {
+    PendingDown,
+    Held,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct HeldInput {
+    identity: HeldIdentity,
+    phase: HeldPhase,
+}
+
+#[derive(Default)]
+struct PlaybackState {
+    running: bool,
+    stop_requests: usize,
+    shutting_down: bool,
+    active_cancel: Option<Arc<AtomicBool>>,
+    cleanup_unverified: bool,
+    held: Vec<HeldInput>,
+}
+
+pub(crate) struct MacosPlaybackCore<A> {
+    adapter: A,
+    state: Mutex<PlaybackState>,
+    cleanup_gate: Mutex<()>,
+    dispatch_gate: Mutex<()>,
+    stop_gate: Mutex<()>,
+    stopped: Condvar,
+}
+
+impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
+    pub(crate) fn new(adapter: A) -> Self {
+        Self {
+            adapter,
+            state: Mutex::new(PlaybackState::default()),
+            cleanup_gate: Mutex::new(()),
+            dispatch_gate: Mutex::new(()),
+            stop_gate: Mutex::new(()),
+            stopped: Condvar::new(),
+        }
+    }
+
+    pub(crate) fn cleanup_state(&self) -> CleanupState {
+        if self.state.lock().cleanup_unverified {
+            CleanupState::CleanupUnverified
+        } else {
+            CleanupState::Verified
+        }
+    }
+
+    pub(crate) fn execute(
+        &self,
+        profile: &SchemaV2MacroProfile,
+        control: PlaybackControl,
+    ) -> Result<(), String> {
+        // A cleanup retry owns this same gate through its ledger replacement,
+        // so a new run cannot reserve input while retry is reconciling state.
+        let start_gate = self.cleanup_gate.lock();
+        {
+            let mut state = self.state.lock();
+            if state.running {
+                return Err("another macOS playback is already running".into());
+            }
+            if state.stop_requests != 0 {
+                return Err("macOS playback is stopping and cannot restart yet".into());
+            }
+            if state.shutting_down {
+                return Err("macOS playback has shut down and cannot restart".into());
+            }
+            if state.cleanup_unverified || !state.held.is_empty() {
+                return Err(
+                    "macOS playback is blocked until held-input cleanup is verified".into(),
+                );
+            }
+            state.running = true;
+            state.active_cancel = Some(control.cancelled.clone());
+        }
+        drop(start_gate);
+
+        let result = self.execute_inner(profile, &control);
+        let cleanup = {
+            let _cleanup = self.cleanup_gate.lock();
+            self.release_all()
+        };
+        {
+            let mut state = self.state.lock();
+            state.running = false;
+            state.active_cancel = None;
+            self.stopped.notify_all();
+        }
+        match (result, cleanup) {
+            (Ok(()), Ok(())) => Ok(()),
+            (Err(error), Ok(())) => Err(error),
+            (Ok(()), Err(cleanup)) => Err(cleanup),
+            (Err(error), Err(cleanup)) => Err(format!("{error}; {cleanup}")),
+        }
+    }
+
+    pub(crate) fn retry_cleanup(&self) -> Result<(), String> {
+        let _cleanup = self.cleanup_gate.lock();
+        if self.state.lock().running {
+            return Err("cannot retry cleanup while macOS playback is running".into());
+        }
+        self.release_all()
+    }
+
+    pub(crate) fn cancel_and_wait(&self) -> Result<(), String> {
+        // Count the request before waiting for another stop owner. A run cannot
+        // start in the handoff between concurrent UI, emergency, or lifecycle
+        // stop sources.
+        self.state.lock().stop_requests += 1;
+        let _stop = self.stop_gate.lock();
+        let active_cancel = self.state.lock().active_cancel.clone();
+        if let Some(cancel) = active_cancel {
+            // Publish cancellation immediately so a native validation already
+            // inside the dispatch gate observes it before reaching its sink.
+            cancel.store(true, Ordering::SeqCst);
+            // Then wait for any already-linearized dispatch/observation to
+            // finish before terminal cleanup begins.
+            let _dispatch = self.dispatch_gate.lock();
+        }
+        let mut state = self.state.lock();
+        while state.running {
+            self.stopped.wait(&mut state);
+        }
+        drop(state);
+        let cleanup = {
+            let _cleanup = self.cleanup_gate.lock();
+            self.release_all()
+        };
+        let mut state = self.state.lock();
+        state.stop_requests -= 1;
+        cleanup
+    }
+
+    pub(crate) fn shutdown(&self) -> Result<(), String> {
+        let mut state = self.state.lock();
+        state.shutting_down = true;
+        drop(state);
+        let _stop = self.stop_gate.lock();
+        let active_cancel = self.state.lock().active_cancel.clone();
+        if let Some(cancel) = active_cancel {
+            // As with ordinary Stop, publish before waiting so an in-progress
+            // native gate can fail closed before its sink.
+            cancel.store(true, Ordering::SeqCst);
+            let _dispatch = self.dispatch_gate.lock();
+        }
+        let mut state = self.state.lock();
+        while state.running {
+            self.stopped.wait(&mut state);
+        }
+        drop(state);
+        let _cleanup = self.cleanup_gate.lock();
+        self.release_all()
+    }
+
+    fn execute_inner(
+        &self,
+        profile: &SchemaV2MacroProfile,
+        control: &PlaybackControl,
+    ) -> Result<(), String> {
+        // Full profile validation precedes native interpretation. This also
+        // rejects foreign keys without coercing their stored representation.
+        profile.platform_payload()?;
+        if profile.platform != MacroPlatform::Macos {
+            return Err("macOS playback refuses a foreign-platform macro".into());
+        }
+        let target = match &profile.target {
+            SchemaV2TargetSpec::Window {
+                target: target @ SchemaV2WindowTarget::Macos { .. },
+            } => target,
+            SchemaV2TargetSpec::Global { .. } => {
+                return Err(
+                    "macOS Global playback is unsupported and no input was constructed".into(),
+                )
+            }
+            SchemaV2TargetSpec::Window { .. } => {
+                return Err("macOS playback refuses a foreign target".into())
+            }
+        };
+
+        control.require_current()?;
+        self.adapter.preflight(target, control)?;
+        control.require_current()?;
+        self.adapter.focus(target, control)?;
+
+        let cancelled = || control.require_current().is_err();
+        let mut initial_clock = ActiveClock::new(control.paused.load(Ordering::SeqCst));
+        if !playback::wait_with_control_probe(
+            profile.playback.initial_delay_ms.get(),
+            &cancelled,
+            &control.paused,
+            &mut initial_clock,
+            None,
+        ) {
+            return Ok(());
+        }
+        let duration_limit = profile
+            .playback
+            .duration_ms
+            .map(|value| Duration::from_millis(value.get()));
+        let mut clock = ActiveClock::new(control.paused.load(Ordering::SeqCst));
+        'repeat: for iteration in 0..profile.playback.repeat_count {
+            for step in &profile.steps {
+                control.require_current()?;
+                if !step_enabled(step) {
+                    continue;
+                }
+                if playback::duration_expired(&mut clock, &control.paused, duration_limit) {
+                    break 'repeat;
+                }
+                let delay_ms = step_delay_ms(step, &profile.playback);
+                if !playback::wait_with_control_probe(
+                    delay_ms,
+                    &cancelled,
+                    &control.paused,
+                    &mut clock,
+                    duration_limit,
+                ) {
+                    return Ok(());
+                }
+                if let SchemaV2InputStep::Wait { duration_ms, .. } = step {
+                    if !playback::wait_with_control_probe(
+                        duration_ms.get(),
+                        &cancelled,
+                        &control.paused,
+                        &mut clock,
+                        duration_limit,
+                    ) {
+                        return Ok(());
+                    }
+                } else {
+                    self.dispatch_step(target, step, control)?;
+                }
+            }
+            if iteration + 1 < profile.playback.repeat_count {
+                let delay_ms = profile.playback.repeat_delay_ms.get();
+                if !playback::wait_with_control_probe(
+                    delay_ms,
+                    &cancelled,
+                    &control.paused,
+                    &mut clock,
+                    duration_limit,
+                ) {
+                    return Ok(());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn dispatch_step(
+        &self,
+        target: &SchemaV2WindowTarget,
+        step: &SchemaV2InputStep,
+        control: &PlaybackControl,
+    ) -> Result<(), String> {
+        // Classify support and native identity before any pointer move or sink.
+        // Unsupported button/key/scroll data cannot cause a partial action.
+        let (mut event, down_identity, up_identity) = construct_event(step)?;
+        if let SchemaV2InputStep::PointerMove { position, .. } = step {
+            self.require_exact_pointer(position)?;
+        }
+        if let MacosEventKind::PointerMove { drag_button, .. } = &mut event.kind {
+            *drag_button = current_drag_button(&self.state.lock().held);
+        }
+        if let Some(position) = dependent_pointer_position(step) {
+            self.require_exact_pointer(position)?;
+            let move_event = MacosEvent {
+                source_id: SOURCE_ID,
+                kind: MacosEventKind::PointerMove {
+                    x: position.x.get(),
+                    y: position.y.get(),
+                    drag_button: current_drag_button(&self.state.lock().held),
+                },
+                destination: Some(position.clone()),
+            };
+            self.commit_event(target, move_event, None, control)?;
+            let observed = self.adapter.current_cursor()?;
+            if !points_match(observed, (position.x.get(), position.y.get())) {
+                return Err("macOS cursor readback did not match the requested destination".into());
+            }
+            control.require_current()?;
+        }
+
+        self.commit_event(target, event, down_identity, control)?;
+        if let Some(identity) = up_identity {
+            remove_held(&mut self.state.lock().held, &identity);
+        }
+        Ok(())
+    }
+
+    fn require_exact_pointer(&self, position: &SchemaV2PointerPosition) -> Result<(), String> {
+        let topology = self.adapter.current_topology()?;
+        match classify_macos_pointer_mapping(position, &topology) {
+            SchemaV2PointerMappingStatus::Exact => Ok(()),
+            SchemaV2PointerMappingStatus::TopologyChanged => {
+                Err("macOS display topology changed since recording".into())
+            }
+            SchemaV2PointerMappingStatus::OutOfBounds => {
+                Err("macOS pointer position is outside the active displays".into())
+            }
+            SchemaV2PointerMappingStatus::Ambiguous => {
+                Err("macOS pointer position maps to overlapping displays".into())
+            }
+        }
+    }
+
+    fn commit_event(
+        &self,
+        target: &SchemaV2WindowTarget,
+        event: MacosEvent,
+        down_identity: Option<HeldIdentity>,
+        control: &PlaybackControl,
+    ) -> Result<(), String> {
+        let reserved = down_identity
+            .clone()
+            .is_some_and(|identity| reserve_pending(&mut self.state.lock().held, identity));
+        if let Err(error) = control.require_current() {
+            if reserved {
+                remove_held(
+                    &mut self.state.lock().held,
+                    down_identity
+                        .as_ref()
+                        .expect("a reservation has an identity"),
+                );
+            }
+            return Err(error);
+        }
+        let _dispatch = self.dispatch_gate.lock();
+        if let Err(error) = control.require_current() {
+            if reserved {
+                remove_held(
+                    &mut self.state.lock().held,
+                    down_identity
+                        .as_ref()
+                        .expect("a reservation has an identity"),
+                );
+            }
+            return Err(error);
+        }
+        match self.adapter.commit(target, &event, control) {
+            Ok(DispatchEvidence::PostIssuedTargetObserved) => {
+                if let Some(identity) = down_identity {
+                    promote_held(&mut self.state.lock().held, &identity);
+                }
+                Ok(())
+            }
+            Ok(DispatchEvidence::PostIssuedUnobserved) => {
+                Err("macOS post was issued but destination observation was inconclusive".into())
+            }
+            Err(DispatchFailure::DefinitelyNotIssued(message)) => {
+                if reserved {
+                    remove_held(
+                        &mut self.state.lock().held,
+                        down_identity
+                            .as_ref()
+                            .expect("a reservation has an identity"),
+                    );
+                }
+                Err(message)
+            }
+            Err(error @ DispatchFailure::IssuedUnobserved(_)) => Err(error.message()),
+        }
+    }
+
+    fn release_all(&self) -> Result<(), String> {
+        let mut errors = Vec::new();
+        let mut pending = {
+            let mut state = self.state.lock();
+            std::mem::take(&mut state.held)
+        };
+        let mut failed = Vec::new();
+        while let Some(held) = pending.pop() {
+            let event = match cleanup_event(&self.adapter, &held.identity) {
+                Ok(event) => event,
+                Err(error) => {
+                    failed.push(held);
+                    errors.push(error);
+                    continue;
+                }
+            };
+            let mut last_error = None;
+            for attempt in 0..CLEANUP_ATTEMPTS {
+                match self.adapter.commit_cleanup(&event) {
+                    Ok(DispatchEvidence::PostIssuedTargetObserved) => {
+                        last_error = None;
+                        break;
+                    }
+                    Ok(DispatchEvidence::PostIssuedUnobserved) => {
+                        last_error = Some("macOS release post was not observed".into());
+                    }
+                    Err(error) => last_error = Some(error),
+                }
+                if last_error.is_some() && attempt + 1 < CLEANUP_ATTEMPTS {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            if let Some(error) = last_error {
+                failed.push(held);
+                errors.push(error);
+            }
+        }
+        failed.reverse();
+        let mut state = self.state.lock();
+        state.held = failed;
+        state.cleanup_unverified = !state.held.is_empty();
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "macOS held-input cleanup is unverified and new playback is blocked: {}",
+                errors.join("; ")
+            ))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        collections::VecDeque,
+        sync::{
+            atomic::{AtomicBool, AtomicU64, Ordering},
+            mpsc, Arc, Barrier,
+        },
+    };
+
+    use serde_json::{json, Value};
+
+    use super::*;
+    use crate::schema_v2::{
+        SchemaV2DisplayBounds, SchemaV2DisplaySnapshot, SchemaV2DisplayTopology,
+    };
+
+    #[derive(Clone)]
+    struct ObserverAdapter {
+        log: Arc<Mutex<Vec<String>>>,
+        topology: Arc<Mutex<SchemaV2DisplayTopology>>,
+        cursor: Arc<Mutex<(f64, f64)>>,
+        commits: Arc<Mutex<VecDeque<Result<DispatchEvidence, DispatchFailure>>>>,
+        cleanups: Arc<Mutex<VecDeque<Result<DispatchEvidence, String>>>>,
+        cancel_during_focus: Option<Arc<AtomicBool>>,
+        cancel_at_commit: Option<Arc<AtomicBool>>,
+        commit_pause: Arc<Mutex<Option<Arc<Barrier>>>>,
+        cleanup_pause: Arc<Mutex<Option<Arc<Barrier>>>>,
+    }
+
+    impl ObserverAdapter {
+        fn new(topology: SchemaV2DisplayTopology) -> Self {
+            Self {
+                log: Arc::new(Mutex::new(Vec::new())),
+                topology: Arc::new(Mutex::new(topology)),
+                cursor: Arc::new(Mutex::new((25.0, 30.0))),
+                commits: Arc::new(Mutex::new(VecDeque::new())),
+                cleanups: Arc::new(Mutex::new(VecDeque::new())),
+                cancel_during_focus: None,
+                cancel_at_commit: None,
+                commit_pause: Arc::new(Mutex::new(None)),
+                cleanup_pause: Arc::new(Mutex::new(None)),
+            }
+        }
+
+        fn events(&self) -> Vec<String> {
+            self.log.lock().clone()
+        }
+
+        fn describe(prefix: &str, event: &MacosEvent) -> String {
+            let kind = match event.kind {
+                MacosEventKind::Key { key_code, down } => {
+                    format!("key:{key_code}:{}", if down { "down" } else { "up" })
+                }
+                MacosEventKind::PointerMove { x, y, drag_button } => drag_button.map_or_else(
+                    || format!("move:{x}:{y}"),
+                    |button| format!("move:{x}:{y}:drag:{button:?}"),
+                ),
+                MacosEventKind::Button { button, down, .. } => {
+                    format!("button:{button:?}:{}", if down { "down" } else { "up" })
+                }
+                MacosEventKind::VerticalScroll { lines, .. } => format!("scroll:{lines}"),
+            };
+            format!("{prefix}:{kind}")
+        }
+    }
+
+    impl MacosPlaybackAdapter for ObserverAdapter {
+        fn preflight(
+            &self,
+            _target: &SchemaV2WindowTarget,
+            control: &PlaybackControl,
+        ) -> Result<(), String> {
+            self.log.lock().push("preflight".into());
+            control.require_current()
+        }
+
+        fn focus(
+            &self,
+            _target: &SchemaV2WindowTarget,
+            control: &PlaybackControl,
+        ) -> Result<(), String> {
+            self.log.lock().push("focus".into());
+            if let Some(cancel) = &self.cancel_during_focus {
+                cancel.store(true, Ordering::SeqCst);
+            }
+            control.require_current()
+        }
+
+        fn current_topology(&self) -> Result<SchemaV2DisplayTopology, String> {
+            self.log.lock().push("topology".into());
+            Ok(self.topology.lock().clone())
+        }
+
+        fn current_cursor(&self) -> Result<(f64, f64), String> {
+            self.log.lock().push("cursor".into());
+            Ok(*self.cursor.lock())
+        }
+
+        fn commit(
+            &self,
+            _target: &SchemaV2WindowTarget,
+            event: &MacosEvent,
+            control: &PlaybackControl,
+        ) -> Result<DispatchEvidence, DispatchFailure> {
+            self.log.lock().push("final-gate".into());
+            if let Some(barrier) = self.commit_pause.lock().take() {
+                barrier.wait();
+                barrier.wait();
+            }
+            if let Some(cancel) = &self.cancel_at_commit {
+                cancel.store(true, Ordering::SeqCst);
+            }
+            control
+                .require_current()
+                .map_err(DispatchFailure::DefinitelyNotIssued)?;
+            let outcome = self
+                .commits
+                .lock()
+                .pop_front()
+                .unwrap_or(Ok(DispatchEvidence::PostIssuedTargetObserved));
+            if matches!(&outcome, Err(DispatchFailure::DefinitelyNotIssued(_))) {
+                return outcome;
+            }
+            self.log.lock().push(Self::describe("post", event));
+            if let MacosEventKind::PointerMove { x, y, .. } = event.kind {
+                *self.cursor.lock() = (x, y);
+            }
+            outcome
+        }
+
+        fn commit_cleanup(&self, event: &MacosEvent) -> Result<DispatchEvidence, String> {
+            self.log.lock().push(Self::describe("cleanup", event));
+            if let Some(barrier) = self.cleanup_pause.lock().take() {
+                barrier.wait();
+                barrier.wait();
+            }
+            self.cleanups
+                .lock()
+                .pop_front()
+                .unwrap_or(Ok(DispatchEvidence::PostIssuedTargetObserved))
+        }
+    }
+
+    fn topology(id: u32) -> SchemaV2DisplayTopology {
+        SchemaV2DisplayTopology::new(vec![SchemaV2DisplaySnapshot::new(
+            id,
+            true,
+            SchemaV2DisplayBounds::new(0.0, 0.0, 800.0, 600.0).unwrap(),
+            1600,
+            1200,
+            2.0,
+            2.0,
+        )
+        .unwrap()])
+        .unwrap()
+    }
+
+    fn position(topology: &SchemaV2DisplayTopology) -> Value {
+        json!({
+            "space": "macosQuartzGlobalPoints",
+            "x": 25.0,
+            "y": 30.0,
+            "topology": topology,
+        })
+    }
+
+    fn profile(target: Value, steps: Vec<Value>) -> SchemaV2MacroProfile {
+        serde_json::from_value(json!({
+            "schemaVersion": 2,
+            "platform": "macos",
+            "id": "phase5-contract",
+            "name": "Phase 5 contract",
+            "target": target,
+            "trigger": { "kind": "manual" },
+            "playback": {
+                "repeatCount": 1,
+                "durationMs": null,
+                "initialDelayMs": 0,
+                "repeatDelayMs": 0,
+                "timingMode": "recorded",
+                "fixedStepDelayMs": 0
+            },
+            "steps": steps,
+            "notes": "",
+            "createdAt": "2026-09-11T00:00:00Z",
+            "updatedAt": "2026-09-11T00:00:00Z"
+        }))
+        .unwrap()
+    }
+
+    fn window_target() -> Value {
+        json!({
+            "kind": "window",
+            "platform": "macos",
+            "windowId": 42,
+            "processId": 7,
+            "bundleId": "com.example.Target",
+            "executablePath": "/Applications/Target.app/Contents/MacOS/Target",
+            "processStartedAt": "launch-date:1234",
+            "userSessionId": "console:501",
+            "title": "Target"
+        })
+    }
+
+    fn key_step(kind: &str, id: &str, code: u16, label: &str) -> Value {
+        json!({
+            "type": kind,
+            "id": id,
+            "enabled": true,
+            "delayMs": 0,
+            "key": { "platform": "macos", "keyCode": code, "label": label }
+        })
+    }
+
+    fn button_step(
+        kind: &str,
+        id: &str,
+        button: &str,
+        topology: &SchemaV2DisplayTopology,
+    ) -> Value {
+        json!({
+            "type": kind,
+            "id": id,
+            "enabled": true,
+            "delayMs": 0,
+            "button": button,
+            "position": position(topology)
+        })
+    }
+
+    fn control(generation: Arc<AtomicU64>, cancelled: Arc<AtomicBool>) -> PlaybackControl {
+        PlaybackControl {
+            expected_generation: 1,
+            generation,
+            cancelled,
+            paused: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    #[test]
+    fn global_scope_refuses_before_event_construction_or_sink() {
+        let topology = topology(1);
+        let adapter = ObserverAdapter::new(topology);
+        let core = MacosPlaybackCore::new(adapter.clone());
+        let global_profile = profile(
+            json!({ "kind": "global", "platform": "macos" }),
+            vec![key_step("keyDown", "down", 0, "A")],
+        );
+        let generation = Arc::new(AtomicU64::new(1));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let error = core
+            .execute(
+                &global_profile,
+                control(generation.clone(), cancelled.clone()),
+            )
+            .unwrap_err();
+        assert!(error.contains("Global playback is unsupported"));
+        assert!(adapter.events().is_empty());
+    }
+
+    #[test]
+    fn native_events_use_physical_identity_private_source_and_supported_subset() {
+        let topology = topology(1);
+        let position = position(&topology);
+        let adapter = ObserverAdapter::new(topology);
+        let core = MacosPlaybackCore::new(adapter.clone());
+        let supported_profile = profile(
+            window_target(),
+            vec![
+                key_step("keyDown", "down", 56, "Left Shift label is diagnostic"),
+                key_step("keyUp", "up", 56, "anything"),
+                json!({
+                    "type": "scroll", "id": "scroll", "enabled": true, "delayMs": 0,
+                    "position": position,
+                    "scroll": {
+                        "axis": "vertical", "unit": "line", "delta": -3,
+                        "precise": false, "directionInvertedFromDevice": false,
+                        "phase": "none", "momentumPhase": "none", "support": { "status": "supported" }
+                    }
+                }),
+            ],
+        );
+        let generation = Arc::new(AtomicU64::new(1));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        core.execute(
+            &supported_profile,
+            control(generation.clone(), cancelled.clone()),
+        )
+        .unwrap();
+        let events = adapter.events();
+        assert!(events.contains(&"post:key:56:down".into()));
+        assert!(events.contains(&"post:key:56:up".into()));
+        assert!(events.contains(&"post:scroll:-3".into()));
+        assert_eq!(SOURCE_ID, SYNTHETIC_EVENT_MARKER);
+
+        let unsupported = profile(window_target(), vec![key_step("keyDown", "fn", 63, "Fn")]);
+        let error = core
+            .execute(&unsupported, control(generation.clone(), cancelled.clone()))
+            .unwrap_err();
+        assert!(error.contains("unsupported macOS Fn"));
+    }
+
+    #[test]
+    fn scheduler_preserves_fixed_wait_and_repeat_timing_with_control_checks() {
+        let topology = topology(1);
+        let adapter = ObserverAdapter::new(topology);
+        let core = MacosPlaybackCore::new(adapter.clone());
+        let mut profile = profile(
+            window_target(),
+            vec![
+                key_step("keyDown", "down", 0, "A"),
+                json!({
+                    "type": "wait", "id": "wait", "enabled": true,
+                    "delayMs": 99, "durationMs": 7
+                }),
+                key_step("keyUp", "up", 0, "A"),
+            ],
+        );
+        profile.playback.repeat_count = 2;
+        profile.playback.initial_delay_ms = crate::schema_v2::JsonSafeU64::new(3).unwrap();
+        profile.playback.repeat_delay_ms = crate::schema_v2::JsonSafeU64::new(4).unwrap();
+        profile.playback.timing_mode = SchemaV2TimingMode::Fixed;
+        profile.playback.fixed_step_delay_ms = crate::schema_v2::JsonSafeU64::new(5).unwrap();
+        assert_eq!(step_delay_ms(&profile.steps[0], &profile.playback), 5);
+        assert_eq!(step_delay_ms(&profile.steps[1], &profile.playback), 0);
+        let generation = Arc::new(AtomicU64::new(1));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        core.execute(&profile, control(generation.clone(), cancelled.clone()))
+            .unwrap();
+        let posts: Vec<_> = adapter
+            .events()
+            .into_iter()
+            .filter(|event| event.starts_with("post:key"))
+            .collect();
+        assert_eq!(posts.len(), 4);
+    }
+
+    #[test]
+    fn final_gate_repeats_after_focus_and_cancellation_wins_before_sink() {
+        let topology = topology(1);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let mut adapter = ObserverAdapter::new(topology);
+        adapter.cancel_during_focus = Some(cancelled.clone());
+        let core = MacosPlaybackCore::new(adapter.clone());
+        let profile = profile(window_target(), vec![key_step("keyDown", "down", 0, "A")]);
+        let generation = Arc::new(AtomicU64::new(1));
+        let result = core.execute(
+            &profile,
+            PlaybackControl {
+                expected_generation: 1,
+                generation,
+                cancelled,
+                paused: Arc::new(AtomicBool::new(false)),
+            },
+        );
+        assert!(result.unwrap_err().contains("cancelled"));
+        assert_eq!(adapter.events(), ["preflight", "focus"]);
+    }
+
+    #[test]
+    fn pointer_move_is_observed_before_action_and_topology_changes_fail_closed() {
+        let recorded = topology(1);
+        let adapter = ObserverAdapter::new(recorded.clone());
+        let core = MacosPlaybackCore::new(adapter.clone());
+        let profile = profile(
+            window_target(),
+            vec![
+                button_step("buttonDown", "down", "left", &recorded),
+                button_step("buttonUp", "up", "left", &recorded),
+            ],
+        );
+        let generation = Arc::new(AtomicU64::new(1));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        core.execute(&profile, control(generation.clone(), cancelled.clone()))
+            .unwrap();
+        let events = adapter.events();
+        let move_index = events
+            .iter()
+            .position(|event| event == "post:move:25:30")
+            .unwrap();
+        let cursor_index = events.iter().position(|event| event == "cursor").unwrap();
+        let down_index = events
+            .iter()
+            .position(|event| event == "post:button:Left:down")
+            .unwrap();
+        assert!(move_index < cursor_index && cursor_index < down_index);
+
+        *adapter.topology.lock() = topology(2);
+        let before = adapter.events().len();
+        let error = core
+            .execute(&profile, control(generation.clone(), cancelled.clone()))
+            .unwrap_err();
+        assert!(error.contains("topology changed"));
+        assert!(!adapter.events()[before..]
+            .iter()
+            .any(|event| event.starts_with("post:")));
+    }
+
+    #[test]
+    fn pointer_motion_uses_drag_event_identity_while_a_button_is_held() {
+        let topology = topology(1);
+        let adapter = ObserverAdapter::new(topology.clone());
+        let core = MacosPlaybackCore::new(adapter.clone());
+        let profile = profile(
+            window_target(),
+            vec![
+                button_step("buttonDown", "down", "right", &topology),
+                json!({
+                    "type": "pointerMove", "id": "drag", "enabled": true, "delayMs": 0,
+                    "position": position(&topology)
+                }),
+                button_step("buttonUp", "up", "right", &topology),
+            ],
+        );
+        let generation = Arc::new(AtomicU64::new(1));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        core.execute(&profile, control(generation, cancelled))
+            .unwrap();
+        assert!(adapter
+            .events()
+            .iter()
+            .any(|event| event == "post:move:25:30:drag:Right"));
+    }
+
+    #[test]
+    fn pending_and_held_inputs_release_in_reverse_order_on_terminal_failure() {
+        let topology = topology(1);
+        let adapter = ObserverAdapter::new(topology.clone());
+        adapter.commits.lock().extend([
+            Ok(DispatchEvidence::PostIssuedTargetObserved),
+            Ok(DispatchEvidence::PostIssuedTargetObserved),
+            Err(DispatchFailure::IssuedUnobserved(
+                "sink acknowledgement lost".into(),
+            )),
+        ]);
+        let core = MacosPlaybackCore::new(adapter.clone());
+        let profile = profile(
+            window_target(),
+            vec![
+                key_step("keyDown", "key", 0, "A"),
+                button_step("buttonDown", "button", "left", &topology),
+            ],
+        );
+        let generation = Arc::new(AtomicU64::new(1));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        assert!(core
+            .execute(&profile, control(generation.clone(), cancelled.clone()))
+            .is_err());
+        let cleanups: Vec<_> = adapter
+            .events()
+            .into_iter()
+            .filter(|event| event.starts_with("cleanup:"))
+            .collect();
+        assert_eq!(cleanups, ["cleanup:button:Left:up", "cleanup:key:0:up"]);
+        assert_eq!(core.cleanup_state(), CleanupState::Verified);
+    }
+
+    #[test]
+    fn cleanup_unverified_blocks_new_starts_until_retry_succeeds() {
+        let topology = topology(1);
+        let adapter = ObserverAdapter::new(topology);
+        adapter
+            .commits
+            .lock()
+            .push_back(Ok(DispatchEvidence::PostIssuedUnobserved));
+        adapter.cleanups.lock().extend([
+            Err("release receipt missing".into()),
+            Err("release receipt missing after retry".into()),
+        ]);
+        let core = MacosPlaybackCore::new(adapter.clone());
+        let profile = profile(window_target(), vec![key_step("keyDown", "down", 0, "A")]);
+        let generation = Arc::new(AtomicU64::new(1));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let error = core
+            .execute(&profile, control(generation.clone(), cancelled.clone()))
+            .unwrap_err();
+        assert!(error.contains("cleanup is unverified"));
+        assert_eq!(core.cleanup_state(), CleanupState::CleanupUnverified);
+        assert!(core
+            .execute(&profile, control(generation.clone(), cancelled.clone()))
+            .unwrap_err()
+            .contains("blocked"));
+        core.retry_cleanup().unwrap();
+        assert_eq!(core.cleanup_state(), CleanupState::Verified);
+    }
+
+    #[test]
+    fn cleanup_attempts_every_release_after_one_identity_exhausts_retries() {
+        let topology = topology(1);
+        let adapter = ObserverAdapter::new(topology.clone());
+        adapter.cleanups.lock().extend([
+            Err("button release failed".into()),
+            Err("button release retry failed".into()),
+            Ok(DispatchEvidence::PostIssuedTargetObserved),
+        ]);
+        let core = MacosPlaybackCore::new(adapter.clone());
+        let profile = profile(
+            window_target(),
+            vec![
+                key_step("keyDown", "key", 0, "A"),
+                button_step("buttonDown", "button", "left", &topology),
+                key_step("keyDown", "unsupported", 63, "Fn"),
+            ],
+        );
+        let generation = Arc::new(AtomicU64::new(1));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        assert!(core
+            .execute(&profile, control(generation, cancelled))
+            .unwrap_err()
+            .contains("cleanup is unverified"));
+        let events = adapter.events();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event.as_str() == "cleanup:button:Left:up")
+                .count(),
+            CLEANUP_ATTEMPTS
+        );
+        assert!(events.iter().any(|event| event == "cleanup:key:0:up"));
+        assert_eq!(core.cleanup_state(), CleanupState::CleanupUnverified);
+        core.retry_cleanup().unwrap();
+    }
+
+    #[test]
+    fn cleanup_retry_and_new_start_are_mutually_exclusive() {
+        let adapter = ObserverAdapter::new(topology(1));
+        adapter
+            .commits
+            .lock()
+            .push_back(Ok(DispatchEvidence::PostIssuedUnobserved));
+        adapter.cleanups.lock().extend([
+            Err("first release missing".into()),
+            Err("release retry missing".into()),
+        ]);
+        let core = Arc::new(MacosPlaybackCore::new(adapter.clone()));
+        let profile = profile(window_target(), vec![key_step("keyDown", "down", 0, "A")]);
+        let generation = Arc::new(AtomicU64::new(1));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        assert!(core
+            .execute(&profile, control(generation.clone(), cancelled.clone()))
+            .is_err());
+
+        let barrier = Arc::new(Barrier::new(2));
+        *adapter.cleanup_pause.lock() = Some(barrier.clone());
+        let retry_core = core.clone();
+        let retry = std::thread::spawn(move || retry_core.retry_cleanup());
+        barrier.wait();
+
+        let start_core = core.clone();
+        let (done_tx, done_rx) = mpsc::channel();
+        let start = std::thread::spawn(move || {
+            let result = start_core.execute(&profile, control(generation, cancelled));
+            done_tx.send(result).unwrap();
+        });
+        assert!(done_rx.recv_timeout(Duration::from_millis(20)).is_err());
+        barrier.wait();
+        retry.join().unwrap().unwrap();
+        done_rx
+            .recv_timeout(Duration::from_secs(1))
+            .unwrap()
+            .unwrap();
+        start.join().unwrap();
+        assert_eq!(core.cleanup_state(), CleanupState::Verified);
+    }
+
+    #[test]
+    fn definitely_not_issued_down_needs_no_release_and_shutdown_is_idempotent() {
+        let topology = topology(1);
+        let adapter = ObserverAdapter::new(topology);
+        adapter
+            .commits
+            .lock()
+            .push_back(Err(DispatchFailure::DefinitelyNotIssued(
+                "final gate refused".into(),
+            )));
+        let core = MacosPlaybackCore::new(adapter.clone());
+        let profile = profile(window_target(), vec![key_step("keyDown", "down", 0, "A")]);
+        let generation = Arc::new(AtomicU64::new(1));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        assert_eq!(
+            core.execute(&profile, control(generation.clone(), cancelled.clone()))
+                .unwrap_err(),
+            "final gate refused"
+        );
+        assert!(!adapter
+            .events()
+            .iter()
+            .any(|event| event.starts_with("post:")));
+        assert!(!adapter
+            .events()
+            .iter()
+            .any(|event| event.starts_with("cleanup:")));
+        core.shutdown().unwrap();
+        core.shutdown().unwrap();
+    }
+
+    #[test]
+    fn pending_reservation_is_transactional_and_duplicate_down_keeps_original_hold() {
+        let topology = topology(1);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let mut adapter = ObserverAdapter::new(topology.clone());
+        adapter.cancel_at_commit = Some(cancelled.clone());
+        let core = MacosPlaybackCore::new(adapter.clone());
+        let one_down = profile(window_target(), vec![key_step("keyDown", "down", 0, "A")]);
+        let generation = Arc::new(AtomicU64::new(1));
+        assert!(core
+            .execute(&one_down, control(generation.clone(), cancelled.clone()))
+            .is_err());
+        assert!(!adapter
+            .events()
+            .iter()
+            .any(|event| event.starts_with("cleanup:")));
+
+        let adapter = ObserverAdapter::new(topology);
+        adapter.commits.lock().extend([
+            Ok(DispatchEvidence::PostIssuedTargetObserved),
+            Err(DispatchFailure::DefinitelyNotIssued(
+                "duplicate final gate refused".into(),
+            )),
+        ]);
+        let core = MacosPlaybackCore::new(adapter.clone());
+        let duplicate = profile(
+            window_target(),
+            vec![
+                key_step("keyDown", "first", 0, "A"),
+                key_step("keyDown", "duplicate", 0, "A"),
+            ],
+        );
+        let cancelled = Arc::new(AtomicBool::new(false));
+        assert!(core
+            .execute(&duplicate, control(generation, cancelled))
+            .is_err());
+        assert_eq!(
+            adapter
+                .events()
+                .iter()
+                .filter(|event| event.as_str() == "cleanup:key:0:up")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn shutdown_cancels_waits_and_returns_only_after_terminal_cleanup() {
+        let adapter = ObserverAdapter::new(topology(1));
+        let core = Arc::new(MacosPlaybackCore::new(adapter.clone()));
+        let mut profile = profile(window_target(), vec![key_step("keyDown", "down", 0, "A")]);
+        profile.playback.initial_delay_ms = crate::schema_v2::JsonSafeU64::new(1_000).unwrap();
+        let restart_profile = profile.clone();
+        let generation = Arc::new(AtomicU64::new(1));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let worker_core = core.clone();
+        let worker_cancelled = cancelled.clone();
+        let worker = std::thread::spawn(move || {
+            worker_core.execute(&profile, control(generation, worker_cancelled))
+        });
+        while !core.state.lock().running {
+            std::thread::yield_now();
+        }
+        core.shutdown().unwrap();
+        assert!(cancelled.load(Ordering::SeqCst));
+        let worker_result = worker.join().unwrap();
+        assert!(
+            worker_result.is_ok()
+                || worker_result
+                    .as_ref()
+                    .is_err_and(|error| error.contains("cancelled"))
+        );
+        assert!(!core.state.lock().running);
+        assert!(!adapter
+            .events()
+            .iter()
+            .any(|event| event.starts_with("post:")));
+        let restart_generation = Arc::new(AtomicU64::new(1));
+        let restart_cancelled = Arc::new(AtomicBool::new(false));
+        assert!(core
+            .execute(
+                &restart_profile,
+                control(restart_generation, restart_cancelled)
+            )
+            .unwrap_err()
+            .contains("shut down"));
+    }
+
+    #[test]
+    fn stop_cancels_waits_cleans_up_and_allows_a_later_run() {
+        let adapter = ObserverAdapter::new(topology(1));
+        let core = Arc::new(MacosPlaybackCore::new(adapter.clone()));
+        let mut delayed = profile(window_target(), vec![key_step("keyDown", "down", 0, "A")]);
+        delayed.playback.initial_delay_ms = crate::schema_v2::JsonSafeU64::new(1_000).unwrap();
+        let generation = Arc::new(AtomicU64::new(1));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let worker_core = core.clone();
+        let worker_cancelled = cancelled.clone();
+        let worker = std::thread::spawn(move || {
+            worker_core.execute(&delayed, control(generation, worker_cancelled))
+        });
+        while !core.state.lock().running {
+            std::thread::yield_now();
+        }
+
+        core.cancel_and_wait().unwrap();
+        assert!(cancelled.load(Ordering::SeqCst));
+        let result = worker.join().unwrap();
+        assert!(
+            result.is_ok()
+                || result
+                    .as_ref()
+                    .is_err_and(|error| error.contains("cancelled"))
+        );
+        assert!(!core.state.lock().running);
+        assert_eq!(core.state.lock().stop_requests, 0);
+        assert!(!adapter
+            .events()
+            .iter()
+            .any(|event| event.starts_with("post:")));
+
+        let later = profile(window_target(), vec![]);
+        core.execute(
+            &later,
+            control(
+                Arc::new(AtomicU64::new(1)),
+                Arc::new(AtomicBool::new(false)),
+            ),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn stop_publishes_cancellation_during_an_inflight_native_gate_before_post() {
+        let adapter = ObserverAdapter::new(topology(1));
+        let barrier = Arc::new(Barrier::new(2));
+        *adapter.commit_pause.lock() = Some(barrier.clone());
+        let core = Arc::new(MacosPlaybackCore::new(adapter.clone()));
+        let candidate = profile(window_target(), vec![key_step("keyDown", "down", 0, "A")]);
+        let generation = Arc::new(AtomicU64::new(1));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let worker_core = core.clone();
+        let worker_cancelled = cancelled.clone();
+        let worker = std::thread::spawn(move || {
+            worker_core.execute(&candidate, control(generation, worker_cancelled))
+        });
+        barrier.wait();
+
+        let stop_core = core.clone();
+        let stop = std::thread::spawn(move || stop_core.cancel_and_wait());
+        while !cancelled.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+        barrier.wait();
+
+        let result = worker.join().unwrap();
+        assert!(result.is_err_and(|error| error.contains("cancelled")));
+        stop.join().unwrap().unwrap();
+        assert!(!adapter
+            .events()
+            .iter()
+            .any(|event| event.starts_with("post:")));
+        assert_eq!(core.cleanup_state(), CleanupState::Verified);
+    }
+
+    #[test]
+    fn concurrent_stop_requests_keep_new_starts_blocked_until_all_finish() {
+        let adapter = ObserverAdapter::new(topology(1));
+        let core = Arc::new(MacosPlaybackCore::new(adapter));
+        let stop_owner = core.stop_gate.lock();
+        let first_core = core.clone();
+        let first = std::thread::spawn(move || first_core.cancel_and_wait());
+        let second_core = core.clone();
+        let second = std::thread::spawn(move || second_core.cancel_and_wait());
+        while core.state.lock().stop_requests != 2 {
+            std::thread::yield_now();
+        }
+
+        let candidate = profile(window_target(), vec![]);
+        let error = core
+            .execute(
+                &candidate,
+                control(
+                    Arc::new(AtomicU64::new(1)),
+                    Arc::new(AtomicBool::new(false)),
+                ),
+            )
+            .unwrap_err();
+        assert!(error.contains("stopping"));
+
+        drop(stop_owner);
+        first.join().unwrap().unwrap();
+        second.join().unwrap().unwrap();
+        assert_eq!(core.state.lock().stop_requests, 0);
+        core.execute(
+            &candidate,
+            control(
+                Arc::new(AtomicU64::new(1)),
+                Arc::new(AtomicBool::new(false)),
+            ),
+        )
+        .unwrap();
+    }
+}
+
+fn step_enabled(step: &SchemaV2InputStep) -> bool {
+    match step {
+        SchemaV2InputStep::KeyDown { enabled, .. }
+        | SchemaV2InputStep::KeyUp { enabled, .. }
+        | SchemaV2InputStep::PointerMove { enabled, .. }
+        | SchemaV2InputStep::ButtonDown { enabled, .. }
+        | SchemaV2InputStep::ButtonUp { enabled, .. }
+        | SchemaV2InputStep::Scroll { enabled, .. }
+        | SchemaV2InputStep::Wait { enabled, .. } => *enabled,
+    }
+}
+
+fn step_delay_ms(
+    step: &SchemaV2InputStep,
+    playback: &crate::schema_v2::SchemaV2PlaybackConfig,
+) -> u64 {
+    if matches!(step, SchemaV2InputStep::Wait { .. }) {
+        return 0;
+    }
+    if playback.timing_mode == SchemaV2TimingMode::Fixed {
+        return playback.fixed_step_delay_ms.get();
+    }
+    match step {
+        SchemaV2InputStep::KeyDown { delay_ms, .. }
+        | SchemaV2InputStep::KeyUp { delay_ms, .. }
+        | SchemaV2InputStep::PointerMove { delay_ms, .. }
+        | SchemaV2InputStep::ButtonDown { delay_ms, .. }
+        | SchemaV2InputStep::ButtonUp { delay_ms, .. }
+        | SchemaV2InputStep::Scroll { delay_ms, .. }
+        | SchemaV2InputStep::Wait { delay_ms, .. } => delay_ms.get(),
+    }
+}
+
+fn dependent_pointer_position(step: &SchemaV2InputStep) -> Option<&SchemaV2PointerPosition> {
+    match step {
+        SchemaV2InputStep::ButtonDown { position, .. }
+        | SchemaV2InputStep::ButtonUp { position, .. }
+        | SchemaV2InputStep::Scroll { position, .. } => Some(position),
+        _ => None,
+    }
+}
+
+fn construct_event(
+    step: &SchemaV2InputStep,
+) -> Result<(MacosEvent, Option<HeldIdentity>, Option<HeldIdentity>), String> {
+    let (kind, down, up) = match step {
+        SchemaV2InputStep::KeyDown { key, .. } => {
+            let key_code = supported_key_code(key)?;
+            (
+                MacosEventKind::Key {
+                    key_code,
+                    down: true,
+                },
+                Some(HeldIdentity::Key(key_code)),
+                None,
+            )
+        }
+        SchemaV2InputStep::KeyUp { key, .. } => {
+            let key_code = supported_key_code(key)?;
+            (
+                MacosEventKind::Key {
+                    key_code,
+                    down: false,
+                },
+                None,
+                Some(HeldIdentity::Key(key_code)),
+            )
+        }
+        SchemaV2InputStep::PointerMove { position, .. } => (
+            MacosEventKind::PointerMove {
+                x: position.x.get(),
+                y: position.y.get(),
+                drag_button: None,
+            },
+            None,
+            None,
+        ),
+        SchemaV2InputStep::ButtonDown {
+            button, position, ..
+        } => {
+            require_supported_button(*button)?;
+            (
+                MacosEventKind::Button {
+                    button: *button,
+                    down: true,
+                    x: position.x.get(),
+                    y: position.y.get(),
+                },
+                Some(HeldIdentity::Button(*button)),
+                None,
+            )
+        }
+        SchemaV2InputStep::ButtonUp {
+            button, position, ..
+        } => {
+            require_supported_button(*button)?;
+            (
+                MacosEventKind::Button {
+                    button: *button,
+                    down: false,
+                    x: position.x.get(),
+                    y: position.y.get(),
+                },
+                None,
+                Some(HeldIdentity::Button(*button)),
+            )
+        }
+        SchemaV2InputStep::Scroll {
+            position, scroll, ..
+        } => {
+            if scroll.axis != SchemaV2ScrollAxis::Vertical
+                || scroll.unit != SchemaV2ScrollUnit::Line
+                || scroll.precise
+                || scroll.phase != SchemaV2ScrollPhase::None
+                || scroll.momentum_phase != SchemaV2MomentumPhase::None
+                || !matches!(scroll.support, SchemaV2ScrollSupport::Supported)
+            {
+                return Err("unsupported macOS scroll semantics are never coerced".into());
+            }
+            let delta = scroll.delta.get();
+            if delta.fract() != 0.0 || delta < i32::MIN as f64 || delta > i32::MAX as f64 {
+                return Err(
+                    "macOS line scroll delta must be an exact signed 32-bit integer".into(),
+                );
+            }
+            (
+                MacosEventKind::VerticalScroll {
+                    lines: delta as i32,
+                    x: position.x.get(),
+                    y: position.y.get(),
+                },
+                None,
+                None,
+            )
+        }
+        SchemaV2InputStep::Wait { .. } => {
+            return Err("wait steps do not construct native events".into())
+        }
+    };
+    Ok((
+        MacosEvent {
+            source_id: SOURCE_ID,
+            kind,
+            destination: match step {
+                SchemaV2InputStep::PointerMove { position, .. }
+                | SchemaV2InputStep::ButtonDown { position, .. }
+                | SchemaV2InputStep::ButtonUp { position, .. }
+                | SchemaV2InputStep::Scroll { position, .. } => Some(position.clone()),
+                SchemaV2InputStep::KeyDown { .. }
+                | SchemaV2InputStep::KeyUp { .. }
+                | SchemaV2InputStep::Wait { .. } => None,
+            },
+        },
+        down,
+        up,
+    ))
+}
+
+fn supported_key_code(key: &SchemaV2NativeKey) -> Result<u16, String> {
+    let SchemaV2NativeKey::Macos { key_code, .. } = key else {
+        return Err("foreign key identity is never translated for macOS".into());
+    };
+    // 0-126 are physical ANSI/ISO/JIS virtual-key positions. 63 is Fn,
+    // which Quartz does not model as a reliable independent key transition.
+    if *key_code > 126 || *key_code == 63 {
+        return Err("unsupported macOS Fn, media, or unknown key identity".into());
+    }
+    Ok(*key_code)
+}
+
+fn require_supported_button(button: SchemaV2MouseButton) -> Result<(), String> {
+    match button {
+        SchemaV2MouseButton::Left | SchemaV2MouseButton::Right | SchemaV2MouseButton::Middle => {
+            Ok(())
+        }
+        SchemaV2MouseButton::X1 | SchemaV2MouseButton::X2 => {
+            Err("unsupported macOS auxiliary mouse button".into())
+        }
+    }
+}
+
+fn reserve_pending(held: &mut Vec<HeldInput>, identity: HeldIdentity) -> bool {
+    if !held.iter().any(|entry| entry.identity == identity) {
+        held.push(HeldInput {
+            identity,
+            phase: HeldPhase::PendingDown,
+        });
+        true
+    } else {
+        false
+    }
+}
+
+fn promote_held(held: &mut [HeldInput], identity: &HeldIdentity) {
+    if let Some(entry) = held.iter_mut().find(|entry| &entry.identity == identity) {
+        entry.phase = HeldPhase::Held;
+    }
+}
+
+fn remove_held(held: &mut Vec<HeldInput>, identity: &HeldIdentity) {
+    if let Some(index) = held.iter().position(|entry| &entry.identity == identity) {
+        held.remove(index);
+    }
+}
+
+fn current_drag_button(held: &[HeldInput]) -> Option<SchemaV2MouseButton> {
+    held.iter().rev().find_map(|entry| match &entry.identity {
+        HeldIdentity::Button(button) => Some(*button),
+        HeldIdentity::Key(_) => None,
+    })
+}
+
+fn cleanup_event<A: MacosPlaybackAdapter>(
+    adapter: &A,
+    identity: &HeldIdentity,
+) -> Result<MacosEvent, String> {
+    let kind = match identity {
+        HeldIdentity::Key(key_code) => MacosEventKind::Key {
+            key_code: *key_code,
+            down: false,
+        },
+        HeldIdentity::Button(button) => {
+            let (x, y) = adapter.current_cursor()?;
+            MacosEventKind::Button {
+                button: *button,
+                down: false,
+                x,
+                y,
+            }
+        }
+    };
+    Ok(MacosEvent {
+        source_id: SOURCE_ID,
+        kind,
+        destination: None,
+    })
+}
+
+fn points_match(left: (f64, f64), right: (f64, f64)) -> bool {
+    const EPSILON: f64 = 0.5;
+    (left.0 - right.0).abs() <= EPSILON && (left.1 - right.1).abs() <= EPSILON
+}
+
+#[cfg(target_os = "macos")]
+mod native {
+    use std::{
+        cell::RefCell,
+        sync::{
+            atomic::{AtomicBool, AtomicU64, Ordering},
+            Arc,
+        },
+    };
+
+    use super::{
+        DispatchEvidence, DispatchFailure, MacosEvent, MacosEventKind, MacosPlaybackAdapter,
+        PlaybackControl,
+    };
+    use crate::{
+        lifecycle::CancellationProbe,
+        model::{PermissionCapabilityState, SecureInputState, UserSessionState},
+        platform::Environment,
+        schema_v2::{SchemaV2DisplayTopology, SchemaV2MouseButton, SchemaV2WindowTarget},
+    };
+    use objc2_core_foundation::{CFRetained, CGPoint};
+    use objc2_core_graphics::{
+        CGEvent, CGEventField, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
+        CGEventType, CGMouseButton, CGScrollEventUnit,
+    };
+    use parking_lot::Mutex;
+
+    /// Complete native composition kept private while the production backend is
+    /// disabled. Every ordinary post is supplied as a closure to the retained
+    /// exact-window gate; only unconditional cleanup can call the poster without
+    /// target/focus/ordinary-permission checks.
+    pub(crate) struct NativePlaybackAdapter {
+        environment: Arc<Environment>,
+        source_session: u64,
+    }
+
+    impl NativePlaybackAdapter {
+        pub(crate) fn new(environment: Arc<Environment>) -> Self {
+            static NEXT_SOURCE_SESSION: AtomicU64 = AtomicU64::new(1);
+            Self {
+                environment,
+                source_session: NEXT_SOURCE_SESSION.fetch_add(1, Ordering::SeqCst),
+            }
+        }
+
+        fn cancellation_probe(control: &PlaybackControl) -> CancellationProbe {
+            let generation = control.generation.clone();
+            let cancelled = control.cancelled.clone();
+            let expected_generation = control.expected_generation;
+            Arc::new(move || {
+                cancelled.load(Ordering::SeqCst)
+                    || generation.load(Ordering::SeqCst) != expected_generation
+            })
+        }
+
+        fn observe_destination(
+            &self,
+            target: &SchemaV2WindowTarget,
+            event: &MacosEvent,
+            control: &PlaybackControl,
+        ) -> Result<(), String> {
+            control.require_current()?;
+            if let Some(position) = &event.destination {
+                self.environment.validate_pointer_before_move(
+                    target.clone(),
+                    position.clone(),
+                    Self::cancellation_probe(control),
+                )
+            } else {
+                self.environment
+                    .observe_exact_playback_focus(target.clone(), Self::cancellation_probe(control))
+            }
+        }
+    }
+
+    impl MacosPlaybackAdapter for NativePlaybackAdapter {
+        fn preflight(
+            &self,
+            target: &SchemaV2WindowTarget,
+            control: &PlaybackControl,
+        ) -> Result<(), String> {
+            control.require_current()?;
+            let snapshot = self.environment.capability_snapshot();
+            if snapshot.input_posting.state != PermissionCapabilityState::Available {
+                return Err("macOS Event Posting permission is unavailable".into());
+            }
+            if snapshot.target_control.state != PermissionCapabilityState::Available {
+                return Err("macOS Accessibility target control is unavailable".into());
+            }
+            if snapshot.secure_input.state != SecureInputState::Clear {
+                return Err("Secure Input prevents macOS playback".into());
+            }
+            if snapshot.user_session.state != UserSessionState::Active {
+                return Err("the active macOS GUI session is unavailable".into());
+            }
+            self.environment.revalidate_target(target.clone())
+        }
+
+        fn focus(
+            &self,
+            target: &SchemaV2WindowTarget,
+            control: &PlaybackControl,
+        ) -> Result<(), String> {
+            self.environment
+                .focus_and_verify_target(target.clone(), Self::cancellation_probe(control))
+        }
+
+        fn current_topology(&self) -> Result<SchemaV2DisplayTopology, String> {
+            self.environment.current_playback_topology()
+        }
+
+        fn current_cursor(&self) -> Result<(f64, f64), String> {
+            self.environment.current_playback_cursor()
+        }
+
+        fn commit(
+            &self,
+            target: &SchemaV2WindowTarget,
+            event: &MacosEvent,
+            control: &PlaybackControl,
+        ) -> Result<DispatchEvidence, DispatchFailure> {
+            let sink_entered = Arc::new(AtomicBool::new(false));
+            let entered_at_sink = sink_entered.clone();
+            let descriptor = event.clone();
+            let source_session = self.source_session;
+            let dispatch = Box::new(move || {
+                // Once the final gate enters the native sink, every error is
+                // conservatively cleanup-requiring: CGEventPost has no receipt.
+                entered_at_sink.store(true, Ordering::SeqCst);
+                with_native_poster(source_session, |poster| poster.post(&descriptor))?;
+                Ok(())
+            });
+            let result = if let Some(position) = &event.destination {
+                if matches!(event.kind, MacosEventKind::PointerMove { .. }) {
+                    self.environment.dispatch_validated_pointer_move(
+                        target.clone(),
+                        position.clone(),
+                        Self::cancellation_probe(control),
+                        dispatch,
+                    )
+                } else {
+                    self.environment.dispatch_validated_pointer_action(
+                        target.clone(),
+                        position.clone(),
+                        Self::cancellation_probe(control),
+                        dispatch,
+                    )
+                }
+            } else {
+                self.environment.dispatch_validated_nonpointer_action(
+                    target.clone(),
+                    Self::cancellation_probe(control),
+                    dispatch,
+                )
+            };
+            if let Err(error) = result {
+                return Err(if sink_entered.load(Ordering::SeqCst) {
+                    DispatchFailure::IssuedUnobserved(error)
+                } else {
+                    DispatchFailure::DefinitelyNotIssued(error)
+                });
+            }
+            if self.observe_destination(target, event, control).is_err() {
+                return Ok(DispatchEvidence::PostIssuedUnobserved);
+            }
+            Ok(DispatchEvidence::PostIssuedTargetObserved)
+        }
+
+        fn commit_cleanup(&self, event: &MacosEvent) -> Result<DispatchEvidence, String> {
+            let observed = Arc::new(Mutex::new(None));
+            let captured_observed = observed.clone();
+            let descriptor = event.clone();
+            let source_session = self.source_session;
+            self.environment
+                .dispatch_unconditional_playback_cleanup(Box::new(move || {
+                    with_native_poster(source_session, |poster| {
+                        poster.post(&descriptor)?;
+                        *captured_observed.lock() = Some(poster.release_observed(&descriptor)?);
+                        Ok(())
+                    })
+                }))?;
+            if observed.lock().unwrap_or(false) {
+                Ok(DispatchEvidence::PostIssuedTargetObserved)
+            } else {
+                Ok(DispatchEvidence::PostIssuedUnobserved)
+            }
+        }
+    }
+
+    /// Owns one private-state event source for an entire playback session.
+    /// It has no target-specific posting API and always uses the system HID tap.
+    struct NativeEventPoster {
+        source: CFRetained<CGEventSource>,
+    }
+
+    thread_local! {
+        static NATIVE_EVENT_POSTER: RefCell<Option<(u64, NativeEventPoster)>> = const { RefCell::new(None) };
+    }
+
+    fn with_native_poster<T>(
+        source_session: u64,
+        operation: impl FnOnce(&NativeEventPoster) -> Result<T, String>,
+    ) -> Result<T, String> {
+        NATIVE_EVENT_POSTER.with(|poster| {
+            let mut poster = poster.borrow_mut();
+            if poster
+                .as_ref()
+                .is_none_or(|(active_session, _)| *active_session != source_session)
+            {
+                *poster = Some((source_session, NativeEventPoster::new()?));
+            }
+            operation(
+                &poster
+                    .as_ref()
+                    .expect("native event poster was initialized")
+                    .1,
+            )
+        })
+    }
+
+    impl NativeEventPoster {
+        fn new() -> Result<Self, String> {
+            let source = CGEventSource::new(CGEventSourceStateID::Private)
+                .ok_or_else(|| "failed to create a private macOS event source".to_string())?;
+            CGEventSource::set_user_data(Some(&source), super::SOURCE_ID as i64);
+            Ok(Self { source })
+        }
+
+        fn post(&self, descriptor: &MacosEvent) -> Result<(), String> {
+            if descriptor.source_id != super::SOURCE_ID {
+                return Err("macOS event marker did not match the owned playback source".into());
+            }
+            let event = match descriptor.kind {
+                MacosEventKind::Key { key_code, down } => {
+                    CGEvent::new_keyboard_event(Some(&self.source), key_code, down)
+                }
+                MacosEventKind::PointerMove { x, y, drag_button } => {
+                    let (event_type, native_button) = match drag_button {
+                        None => (CGEventType::MouseMoved, CGMouseButton::Left),
+                        Some(SchemaV2MouseButton::Left) => {
+                            (CGEventType::LeftMouseDragged, CGMouseButton::Left)
+                        }
+                        Some(SchemaV2MouseButton::Right) => {
+                            (CGEventType::RightMouseDragged, CGMouseButton::Right)
+                        }
+                        Some(SchemaV2MouseButton::Middle) => {
+                            (CGEventType::OtherMouseDragged, CGMouseButton::Center)
+                        }
+                        Some(SchemaV2MouseButton::X1 | SchemaV2MouseButton::X2) => {
+                            unreachable!(
+                                "auxiliary buttons are rejected before native construction"
+                            )
+                        }
+                    };
+                    CGEvent::new_mouse_event(
+                        Some(&self.source),
+                        event_type,
+                        CGPoint { x, y },
+                        native_button,
+                    )
+                }
+                MacosEventKind::Button { button, down, x, y } => {
+                    let (event_type, native_button) = mouse_event(button, down);
+                    CGEvent::new_mouse_event(
+                        Some(&self.source),
+                        event_type,
+                        CGPoint { x, y },
+                        native_button,
+                    )
+                }
+                MacosEventKind::VerticalScroll { lines, .. } => CGEvent::new_scroll_wheel_event2(
+                    Some(&self.source),
+                    CGScrollEventUnit::Line,
+                    1,
+                    lines,
+                    0,
+                    0,
+                ),
+            }
+            .ok_or_else(|| "CoreGraphics refused to construct a macOS input event".to_string())?;
+            CGEvent::set_integer_value_field(
+                Some(&event),
+                CGEventField::EventSourceUserData,
+                descriptor.source_id as i64,
+            );
+            CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
+            Ok(())
+        }
+
+        fn release_observed(&self, descriptor: &MacosEvent) -> Result<bool, String> {
+            match descriptor.kind {
+                MacosEventKind::Key {
+                    key_code,
+                    down: false,
+                } => Ok(!CGEventSource::key_state(
+                    CGEventSourceStateID::CombinedSessionState,
+                    key_code,
+                )),
+                MacosEventKind::Button {
+                    button,
+                    down: false,
+                    ..
+                } => Ok(!CGEventSource::button_state(
+                    CGEventSourceStateID::CombinedSessionState,
+                    mouse_event(button, false).1,
+                )),
+                _ => Err("release observation requires a key-up or button-up event".into()),
+            }
+        }
+    }
+
+    fn mouse_event(button: SchemaV2MouseButton, down: bool) -> (CGEventType, CGMouseButton) {
+        match (button, down) {
+            (SchemaV2MouseButton::Left, true) => (CGEventType::LeftMouseDown, CGMouseButton::Left),
+            (SchemaV2MouseButton::Left, false) => (CGEventType::LeftMouseUp, CGMouseButton::Left),
+            (SchemaV2MouseButton::Right, true) => {
+                (CGEventType::RightMouseDown, CGMouseButton::Right)
+            }
+            (SchemaV2MouseButton::Right, false) => {
+                (CGEventType::RightMouseUp, CGMouseButton::Right)
+            }
+            (SchemaV2MouseButton::Middle, true) => {
+                (CGEventType::OtherMouseDown, CGMouseButton::Center)
+            }
+            (SchemaV2MouseButton::Middle, false) => {
+                (CGEventType::OtherMouseUp, CGMouseButton::Center)
+            }
+            (SchemaV2MouseButton::X1 | SchemaV2MouseButton::X2, _) => {
+                unreachable!("auxiliary buttons are rejected before native construction")
+            }
+        }
+    }
+}
+
+#[cfg(all(target_os = "macos", feature = "native-test-harness"))]
+pub(crate) use native::NativePlaybackAdapter;
