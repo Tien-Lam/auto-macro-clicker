@@ -1,4 +1,5 @@
 mod lifecycle;
+mod macos_playback;
 mod macos_recording;
 pub mod model;
 mod platform;
@@ -27,6 +28,12 @@ pub mod native_test {
 
     #[cfg(target_os = "macos")]
     use parking_lot::Mutex;
+
+    #[cfg(target_os = "macos")]
+    use tauri::AppHandle;
+
+    #[cfg(target_os = "macos")]
+    use crate::schema_v2::SchemaV2WindowTarget;
 
     use crate::{
         model::{InputStep, MacroProfile},
@@ -71,6 +78,81 @@ pub mod native_test {
     pub fn current_macos_display_topology(
     ) -> Result<crate::schema_v2::SchemaV2DisplayTopology, String> {
         crate::platform::current_display_topology_for_native_test()
+    }
+
+    /// Opt-in Phase 5 facade. It compiles the real exact-window/native-post
+    /// composition only with `native-test-harness`; the shipping backend stays
+    /// unavailable. Ordinary CI constructs no facade and posts no input.
+    #[cfg(target_os = "macos")]
+    pub struct MacosPlaybackHarness {
+        core:
+            crate::macos_playback::MacosPlaybackCore<crate::macos_playback::NativePlaybackAdapter>,
+        environment: Arc<crate::platform::Environment>,
+    }
+
+    #[cfg(target_os = "macos")]
+    impl MacosPlaybackHarness {
+        pub fn new(app: AppHandle) -> Self {
+            let environment = Arc::new(crate::platform::Environment::new(
+                app,
+                Arc::new(AtomicU64::new(0)),
+                Arc::new(|_| {}),
+                Arc::new(|_| {}),
+                Arc::new(|| {}),
+            ));
+            let adapter = crate::macos_playback::NativePlaybackAdapter::new(environment.clone());
+            Self {
+                core: crate::macos_playback::MacosPlaybackCore::new(adapter),
+                environment,
+            }
+        }
+
+        pub fn select_target(
+            &self,
+            discovery_target_id: String,
+        ) -> Result<SchemaV2WindowTarget, String> {
+            self.environment
+                .select_target(discovery_target_id)
+                .map(|selection| selection.target)
+        }
+
+        pub fn run(
+            &self,
+            profile: &crate::schema_v2::SchemaV2MacroProfile,
+            generation: Arc<AtomicU64>,
+            expected_generation: u64,
+            cancelled: Arc<AtomicBool>,
+            paused: Arc<AtomicBool>,
+        ) -> Result<(), String> {
+            self.core.execute(
+                profile,
+                crate::macos_playback::PlaybackControl {
+                    expected_generation,
+                    generation,
+                    cancelled,
+                    paused,
+                },
+            )
+        }
+
+        pub fn stop(&self) -> Result<(), String> {
+            self.core.cancel_and_wait()
+        }
+
+        pub fn shutdown(&self) -> Result<(), String> {
+            let mut errors = Vec::new();
+            if let Err(error) = self.core.shutdown() {
+                errors.push(error);
+            }
+            if let Err(error) = self.environment.shutdown() {
+                errors.push(error);
+            }
+            if errors.is_empty() {
+                Ok(())
+            } else {
+                Err(errors.join("; "))
+            }
+        }
     }
 
     /// Opt-in harness facade for the Phase 4 recorder. It compiles the real

@@ -1243,6 +1243,7 @@ mod native_scaffolding {
     const POINTER_READBACK_TOLERANCE_POINTS: f64 = 0.5;
 
     type PointerDispatch = Box<dyn FnOnce() -> Result<(), String> + Send>;
+    type PlaybackDispatch = Box<dyn FnOnce() -> Result<(), String> + Send>;
 
     #[allow(dead_code)] // Exposed when the renderer selection command lands in TIE-177.
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2936,6 +2937,123 @@ mod native_scaffolding {
             }
         }
 
+        pub(crate) fn dispatch_validated_nonpointer_action(
+            &self,
+            target: SchemaV2WindowTarget,
+            cancelled: CancellationProbe,
+            dispatch: PlaybackDispatch,
+        ) -> Result<(), String> {
+            self.require_target_lifecycle_observation()?;
+            let registry = self.target_registry.clone();
+            let epoch = self.state.target_session_epoch.clone();
+            let deadline = Instant::now() + POINTER_OPERATION_TIMEOUT;
+            if let Some(marker) = MainThreadMarker::new() {
+                let retained = resolve_registered_target(marker, registry, &target)?;
+                return dispatch_nonpointer_target_now(
+                    &retained,
+                    &epoch,
+                    cancelled.as_ref(),
+                    dispatch,
+                    deadline,
+                );
+            }
+            let bridge_cancelled = cancelled.clone();
+            match run_on_main_thread_bounded(
+                &self.app,
+                START_TIMEOUT,
+                bridge_cancelled,
+                move |gate| {
+                    let marker = MainThreadMarker::new().ok_or_else(|| {
+                        "macOS playback validation did not run on the main thread".to_string()
+                    })?;
+                    let retained = resolve_registered_target(marker, registry, &target)?;
+                    let playback_gate = gate.clone();
+                    gate.commit(|| {
+                        dispatch_nonpointer_target_now(
+                            &retained,
+                            &epoch,
+                            &|| playback_gate.is_cancelled(),
+                            dispatch,
+                            deadline,
+                        )
+                    })
+                },
+            )? {
+                MainThreadBridgeOutcome::Completed(()) => Ok(()),
+                MainThreadBridgeOutcome::Pending(pending) => pending.wait(START_TIMEOUT),
+            }
+        }
+
+        pub(crate) fn observe_exact_playback_focus(
+            &self,
+            target: SchemaV2WindowTarget,
+            cancelled: CancellationProbe,
+        ) -> Result<(), String> {
+            self.require_target_lifecycle_observation()?;
+            let registry = self.target_registry.clone();
+            let epoch = self.state.target_session_epoch.clone();
+            let deadline = Instant::now() + POINTER_OPERATION_TIMEOUT;
+            if let Some(marker) = MainThreadMarker::new() {
+                let retained = resolve_registered_target(marker, registry, &target)?;
+                return observe_exact_playback_focus_now(
+                    &retained,
+                    &epoch,
+                    cancelled.as_ref(),
+                    deadline,
+                );
+            }
+            let bridge_cancelled = cancelled.clone();
+            match run_on_main_thread_bounded(
+                &self.app,
+                START_TIMEOUT,
+                bridge_cancelled,
+                move |gate| {
+                    let marker = MainThreadMarker::new().ok_or_else(|| {
+                        "macOS playback observation did not run on the main thread".to_string()
+                    })?;
+                    let retained = resolve_registered_target(marker, registry, &target)?;
+                    let observation_gate = gate.clone();
+                    gate.commit(|| {
+                        observe_exact_playback_focus_now(
+                            &retained,
+                            &epoch,
+                            &|| observation_gate.is_cancelled(),
+                            deadline,
+                        )
+                    })
+                },
+            )? {
+                MainThreadBridgeOutcome::Completed(()) => Ok(()),
+                MainThreadBridgeOutcome::Pending(pending) => pending.wait(START_TIMEOUT),
+            }
+        }
+
+        pub(crate) fn dispatch_unconditional_playback_cleanup(
+            &self,
+            dispatch: PlaybackDispatch,
+        ) -> Result<(), String> {
+            if MainThreadMarker::new().is_some() {
+                return dispatch();
+            }
+            match run_on_main_thread_bounded(
+                &self.app,
+                STOP_TIMEOUT,
+                Arc::new(|| false),
+                move |gate| gate.commit(dispatch),
+            )? {
+                MainThreadBridgeOutcome::Completed(()) => Ok(()),
+                MainThreadBridgeOutcome::Pending(pending) => pending.wait(STOP_TIMEOUT),
+            }
+        }
+
+        pub(crate) fn current_playback_topology(&self) -> Result<SchemaV2DisplayTopology, String> {
+            current_display_topology()
+        }
+
+        pub(crate) fn current_playback_cursor(&self) -> Result<(f64, f64), String> {
+            current_cursor_point()
+        }
+
         #[allow(dead_code)] // Connected to schema-v2 pointer playback in TIE-171.
         pub(crate) fn validate_pointer_before_move(
             &self,
@@ -2943,7 +3061,17 @@ mod native_scaffolding {
             position: SchemaV2PointerPosition,
             cancelled: CancellationProbe,
         ) -> Result<(), String> {
-            self.validate_pointer_target(target, position, cancelled, None)
+            self.validate_pointer_target(target, position, cancelled, false, None)
+        }
+
+        pub(crate) fn dispatch_validated_pointer_move(
+            &self,
+            target: SchemaV2WindowTarget,
+            position: SchemaV2PointerPosition,
+            cancelled: CancellationProbe,
+            dispatch: PointerDispatch,
+        ) -> Result<(), String> {
+            self.validate_pointer_target(target, position, cancelled, false, Some(dispatch))
         }
 
         #[allow(dead_code)] // The injected dispatch remains unwired until TIE-171.
@@ -2954,7 +3082,7 @@ mod native_scaffolding {
             cancelled: CancellationProbe,
             dispatch: PointerDispatch,
         ) -> Result<(), String> {
-            self.validate_pointer_target(target, position, cancelled, Some(dispatch))
+            self.validate_pointer_target(target, position, cancelled, true, Some(dispatch))
         }
 
         fn validate_pointer_target(
@@ -2962,6 +3090,7 @@ mod native_scaffolding {
             target: SchemaV2WindowTarget,
             position: SchemaV2PointerPosition,
             cancelled: CancellationProbe,
+            require_readback: bool,
             dispatch: Option<PointerDispatch>,
         ) -> Result<(), String> {
             self.require_target_lifecycle_observation()?;
@@ -2975,6 +3104,7 @@ mod native_scaffolding {
                     &epoch,
                     &position,
                     cancelled.as_ref(),
+                    require_readback,
                     dispatch,
                     deadline,
                 );
@@ -2996,6 +3126,7 @@ mod native_scaffolding {
                             &epoch,
                             &position,
                             &|| pointer_gate.is_cancelled(),
+                            require_readback,
                             dispatch,
                             deadline,
                         )
@@ -3125,11 +3256,11 @@ mod native_scaffolding {
         lifecycle_epoch: &AtomicU64,
         position: &SchemaV2PointerPosition,
         cancelled: &dyn Fn() -> bool,
+        require_readback: bool,
         dispatch: Option<PointerDispatch>,
         deadline: Instant,
     ) -> Result<(), String> {
         require_pointer_operation_continues(cancelled, deadline)?;
-        let require_readback = dispatch.is_some();
         if require_readback {
             require_pointer_readback(position, current_cursor_point()?)?;
         }
@@ -3143,6 +3274,39 @@ mod native_scaffolding {
             dispatch()?;
         }
         Ok(())
+    }
+
+    fn dispatch_nonpointer_target_now(
+        retained: &RetainedMacSelection,
+        lifecycle_epoch: &AtomicU64,
+        cancelled: &dyn Fn() -> bool,
+        dispatch: PlaybackDispatch,
+        deadline: Instant,
+    ) -> Result<(), String> {
+        require_pointer_operation_continues(cancelled, deadline)?;
+        require_retained_focus_preconditions(retained, lifecycle_epoch, &|| {
+            require_pointer_operation_continues(cancelled, deadline)
+        })?;
+        require_secure_input_clear()?;
+        require_pointer_operation_continues(cancelled, deadline)?;
+        require_retained_active_focus(retained)?;
+        require_pointer_operation_continues(cancelled, deadline)?;
+        dispatch()
+    }
+
+    fn observe_exact_playback_focus_now(
+        retained: &RetainedMacSelection,
+        lifecycle_epoch: &AtomicU64,
+        cancelled: &dyn Fn() -> bool,
+        deadline: Instant,
+    ) -> Result<(), String> {
+        require_pointer_operation_continues(cancelled, deadline)?;
+        require_retained_focus_preconditions(retained, lifecycle_epoch, &|| {
+            require_pointer_operation_continues(cancelled, deadline)
+        })?;
+        require_secure_input_clear()?;
+        require_pointer_operation_continues(cancelled, deadline)?;
+        require_retained_active_focus(retained)
     }
 
     fn clear_target_registry(
