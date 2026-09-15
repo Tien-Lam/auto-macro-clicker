@@ -857,7 +857,7 @@ impl SchemaV2MacroProfile {
         })
     }
 
-    fn validate(&self) -> Result<(), String> {
+    pub(crate) fn validate(&self) -> Result<(), String> {
         require_nonempty(&self.id, "macro id")?;
         require_nonempty(&self.name, "macro name")?;
         validate_target_identity(&self.target)?;

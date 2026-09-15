@@ -138,6 +138,11 @@ impl PlaybackRuntime {
         self.inner.lock().status.clone()
     }
 
+    pub fn cleanup_is_verified(&self) -> bool {
+        let inner = self.inner.lock();
+        inner.status.state != PlaybackState::Stopping && inner.pending_releases.is_empty()
+    }
+
     pub fn play(
         &self,
         app: AppHandle,
@@ -1256,6 +1261,7 @@ mod tests {
             .retry_pending_releases_with_mechanics(&failing, |_| {})
             .unwrap_err();
         assert!(error.contains("injected release failure for A"));
+        assert!(!runtime.cleanup_is_verified());
         assert_eq!(runtime.status().state, PlaybackState::Stopping);
         assert_eq!(runtime.inner.lock().pending_releases.len(), 1);
 
@@ -1268,6 +1274,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(runtime.status().state, PlaybackState::Idle);
+        assert!(runtime.cleanup_is_verified());
         assert!(runtime.inner.lock().pending_releases.is_empty());
         assert_eq!(*states.lock(), vec![PlaybackState::Idle]);
     }

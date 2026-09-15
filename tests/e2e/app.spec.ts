@@ -94,8 +94,8 @@ test("does not treat a prompt request as grant and accepts a later async preflig
 
   const record = page.getByRole("button", { name: "Record", exact: true });
   await record.click();
-  await expect(page.getByText("Recording", { exact: true })).toHaveCount(0);
   await expect(record).toBeEnabled();
+  await expect(page.locator(".recording-context")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Open Input Monitoring settings" })).toHaveCount(0);
 });
 
@@ -135,7 +135,7 @@ test("fails closed when the native capability response contains an unknown state
   await expect(page.getByRole("heading", { name: "Demo text click" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Record" })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Run" })).toBeDisabled();
-  await expect(page.getByText(/native capability response was invalid/i)).toBeVisible();
+  await expect(page.locator(".capability-alert")).toContainText(/native capability response was invalid/i);
 });
 
 test("keeps editing usable while target control is not granted", async ({ page }) => {
@@ -158,8 +158,8 @@ test("shows only opaque macOS discovery choices and keeps them inactive", async 
   const browser = targetSelect.locator("option", { hasText: "Browser · Documentation" });
   await expect(editor).toBeDisabled();
   await expect(browser).toBeDisabled();
-  await expect(editor).toHaveAttribute("value", /^macos-target:[0-9a-f]+$/);
-  await expect(browser).toHaveAttribute("value", /^macos-target:[0-9a-f]+$/);
+  await expect(editor).toHaveAttribute("value", /^macos-target:[0-9a-f]{64}$/);
+  await expect(browser).toHaveAttribute("value", /^macos-target:[0-9a-f]{64}$/);
   await expect(targetSelect).toHaveValue("global");
   await expect(page.locator("body")).not.toContainText("/Applications/");
 });
@@ -1330,7 +1330,8 @@ test("labels foreign v2 profiles inactive while adjacent v1 profiles remain edit
   }).click();
   await expect(page.getByRole("heading", { name: "MacBook editing macro" })).toBeVisible();
   await expect(page.getByText("Created for macos; inactive on this windows host")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Edit native data" })).toBeDisabled();
+  await page.getByText("Advanced native identity").click();
+  await expect(page.getByRole("button", { name: "Edit draft key code" })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Record" })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Run" })).toBeDisabled();
 
@@ -1355,6 +1356,224 @@ test("labels foreign v2 profiles inactive while adjacent v1 profiles remain edit
     "Editable Windows neighbor",
   );
   await expect(page.getByText("MacBook editing macro")).toBeVisible();
+});
+
+test("uses Mac terminology, opaque exact-target selection, and keyboard-only draft editing", async ({
+  page,
+}) => {
+  await page.goto("/?mockPlatform=macos&mockForeignSchemaV2=1&mockMacTargets=1");
+  await page.getByRole("button", {
+    name: "MacBook editing macro, inactive schema v2 macos macro",
+  }).click();
+
+  await expect(page.getByText("Mac macro workbench")).toBeVisible();
+  await expect(page.getByText("Stop: Control+Option+Escape")).toBeVisible();
+  const target = page.getByRole("combobox", { name: "Mac target window" });
+  const candidate = target.locator("option", { hasText: "Editor · Window 1" });
+  const opaqueId = await candidate.getAttribute("value");
+  expect(opaqueId).toMatch(/^macos-target:[0-9a-f]{64}$/);
+  await target.selectOption(opaqueId!);
+  await expect(target).toHaveValue(opaqueId!);
+  await expect(page.getByRole("button", { name: "Export draft" })).toBeEnabled();
+  await expect(page.locator("body")).not.toContainText("/Applications/");
+
+  await page.getByText("Advanced native identity").click();
+  await page.getByRole("button", { name: "Edit draft key code" }).press("Enter");
+  const keyCode = page.getByLabel("Mac key code");
+  await keyCode.fill("65536");
+  await page.getByRole("button", { name: "Apply to draft" }).press("Enter");
+  await expect(page.getByRole("alert")).toContainText("whole number from 0 to 65535");
+  await keyCode.fill("12");
+  await page.getByRole("button", { name: "Apply to draft" }).press("Enter");
+  await expect(page.locator(".schema-v2-timeline").getByText("Mac key code 12")).toBeVisible();
+
+  const downloadPromise = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Export draft" }).press("Enter");
+  const draftPath = await (await downloadPromise).path();
+  expect(draftPath).not.toBeNull();
+  const exported = JSON.parse(await readFile(draftPath!, "utf8"));
+  expect(exported.steps[0].key.keyCode).toBe(12);
+  expect(exported.target.kind).toBe("window");
+});
+
+test("offers explicit first-run Accessibility remediation in the inactive Mac workspace", async ({
+  page,
+}) => {
+  await page.goto(
+    "/?mockPlatform=macos&mockForeignSchemaV2=1&mockMacTargets=1&mockTargetControlNotGranted=1&mockCapabilityRequestDelayMs=300",
+  );
+  await page.getByRole("button", {
+    name: "MacBook editing macro, inactive schema v2 macos macro",
+  }).click();
+  const target = page.getByRole("combobox", { name: "Mac target window" });
+  await expect(target).toBeDisabled();
+
+  await page.getByRole("button", { name: "Request Target control access" }).click();
+  await expect(page.locator(".native-state.requestPending")).toContainText("Target control");
+  const settings = page.getByRole("button", { name: "Open Accessibility settings" });
+  await expect(settings).toBeVisible();
+  await settings.press("Enter");
+  await expect(page.locator(".status-bar")).toContainText("Opened Accessibility settings");
+  await expect(settings).toBeFocused();
+  await expect(target).toBeDisabled();
+});
+
+test("renders every typed Mac target rejection and never offers Global fallback", async ({ page }) => {
+  const cases = {
+    staleTarget: "Saved target is stale",
+    missingTarget: "Target is missing",
+    ambiguousTarget: "Target identity is ambiguous",
+    focusRefused: "refused exact-window focus",
+    permissionLost: "Accessibility permission was lost",
+    protectedDestination: "destination is protected",
+    unsupported: "selection is unsupported",
+    backendError: "native target backend failed",
+  } as const;
+
+  for (const [reason, message] of Object.entries(cases)) {
+    await page.goto(
+      `/?mockPlatform=macos&mockForeignSchemaV2=1&mockMacTargets=1&mockTargetSelectionFailure=${reason}`,
+    );
+    await page.getByRole("button", {
+      name: "MacBook editing macro, inactive schema v2 macos macro",
+    }).click();
+    const target = page.getByRole("combobox", { name: "Mac target window" });
+    const value = await target.locator("option", { hasText: "Editor · Window 1" }).getAttribute("value");
+    await target.selectOption(value!);
+    await expect(page.getByRole("alert")).toContainText(message);
+    await expect(target).toBeFocused();
+    await expect(target).toHaveValue("");
+    await expect(target.locator("option", { hasText: /Global/i })).toHaveCount(0);
+  }
+});
+
+test("invalidates a Mac target after a session capability transition", async ({ page }) => {
+  await page.goto(
+    "/?mockPlatform=macos&mockForeignSchemaV2=1&mockMacTargets=1&mockSessionTransitionAfterTargetSelection=1",
+  );
+  await page.getByRole("button", {
+    name: "MacBook editing macro, inactive schema v2 macos macro",
+  }).click();
+  const target = page.getByRole("combobox", { name: "Mac target window" });
+  const value = await target.locator("option", { hasText: "Editor · Window 1" }).getAttribute("value");
+  await target.selectOption(value!);
+
+  await expect(page.getByRole("alert")).toContainText("invalidated by a permission or session transition");
+  await expect(target).toHaveValue("");
+  await expect(target).toBeDisabled();
+});
+
+test("ignores a stale Mac target response after switching inactive profiles", async ({ page }) => {
+  await page.goto(
+    "/?mockPlatform=macos&mockForeignSchemaV2=1&mockMultipleForeignSchemaV2=1&mockMacTargets=1&mockTargetSelectionDelayMs=300",
+  );
+  await page.getByRole("button", {
+    name: "MacBook editing macro, inactive schema v2 macos macro",
+  }).click();
+  const target = page.getByRole("combobox", { name: "Mac target window" });
+  const value = await target.locator("option", { hasText: "Editor · Window 1" }).getAttribute("value");
+  await target.selectOption(value!);
+  await page.getByRole("button", {
+    name: "MacBook review macro, inactive schema v2 macos macro",
+  }).click();
+
+  await expect(page.getByRole("heading", { name: "MacBook review macro" })).toBeVisible();
+  await page.waitForTimeout(400);
+  await expect(page.getByRole("heading", { name: "MacBook review macro" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Export draft" })).toBeDisabled();
+});
+
+test("keeps inactive Mac actions in a stable keyboard focus order", async ({ page }) => {
+  await page.goto("/?mockPlatform=macos&mockForeignSchemaV2=1&mockMacTargets=1");
+  await page.getByRole("button", {
+    name: "MacBook editing macro, inactive schema v2 macos macro",
+  }).click();
+
+  const target = page.getByRole("combobox", { name: "Mac target window" });
+  await target.focus();
+  await expect(target).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: "Refresh Mac targets" })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: "Export unchanged" })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: /Inspect step 1/ })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: /Inspect step 2/ })).toBeFocused();
+});
+
+test("exposes cleanup recovery and disabled native reasons to the accessibility tree", async ({
+  page,
+}) => {
+  await page.goto("/?mockPlatform=macos&mockCleanupUnverified=1");
+  const record = page.getByRole("button", { name: "Record", exact: true });
+  const run = page.getByRole("button", { name: "Run", exact: true });
+  await expect(record).toBeDisabled();
+  await expect(run).toBeDisabled();
+  await expect(record).toHaveAttribute("aria-describedby", "record-control-disabled-reason");
+  await expect(run).toHaveAttribute("aria-describedby", "run-control-disabled-reason");
+  await page.getByRole("button", { name: "Retry native status" }).press("Enter");
+  await expect(page.locator(".status-bar")).toContainText("Native cleanup verified");
+  await expect(page.locator(".native-state.cleanupUnverified")).toHaveCount(0);
+});
+
+test("surfaces a real playback cleanup failure and retries it before returning idle", async ({
+  page,
+}) => {
+  await page.goto("/?mockPlatform=macos&mockCleanupFailsOnStop=1");
+  await page.getByRole("button", { name: "Run", exact: true }).click();
+  await expect(page.locator(".status-bar")).toContainText("Playback: running");
+  await page.getByRole("button", { name: "Stop playback" }).click();
+
+  await expect(page.locator(".native-state.cleanupUnverified")).toContainText(
+    "Held-input cleanup",
+  );
+  await expect(page.getByRole("button", { name: "Run", exact: true })).toBeDisabled();
+  await page.getByRole("button", { name: "Retry native status" }).press("Enter");
+  await expect(page.locator(".native-state.cleanupUnverified")).toHaveCount(0);
+  await expect(page.locator(".status-bar")).toContainText("Playback: idle");
+});
+
+test("preserves controls across minimum, zoomed, text-scaled, and larger layouts", async ({ page }) => {
+  const variants = [
+    { width: 1040, height: 680, zoom: "1", fontSize: "14px" },
+    { width: 2080, height: 1360, zoom: "2", fontSize: "14px" },
+    { width: 1300, height: 850, zoom: "1", fontSize: "17.5px" },
+    { width: 1440, height: 900, zoom: "1", fontSize: "14px" },
+  ];
+
+  for (const variant of variants) {
+    await page.setViewportSize({ width: variant.width, height: variant.height });
+    await page.goto("/?mockPlatform=macos&mockForeignSchemaV2=1&mockMacTargets=1");
+    await page.getByRole("button", {
+      name: "MacBook editing macro, inactive schema v2 macos macro",
+    }).click();
+    await page.evaluate(({ zoom, fontSize }) => {
+      document.body.style.zoom = zoom;
+      document.documentElement.style.fontSize = fontSize;
+    }, variant);
+    await expect(page.getByRole("button", { name: "Record" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Run" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Stop playback" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Export unchanged" })).toBeVisible();
+    for (const control of [
+      page.getByRole("button", { name: "Record" }),
+      page.getByRole("button", { name: "Run" }),
+      page.getByRole("button", { name: "Stop playback" }),
+      page.getByRole("button", { name: "Export unchanged" }),
+    ]) {
+      const insideViewport = await control.evaluate((element) => {
+        const bounds = element.getBoundingClientRect();
+        return bounds.left >= 0 &&
+          bounds.top >= 0 &&
+          bounds.right <= window.innerWidth + 1 &&
+          bounds.bottom <= window.innerHeight + 1;
+      });
+      expect(insideViewport).toBe(true);
+    }
+    const fits = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1);
+    expect(fits).toBe(true);
+  }
 });
 
 test("exports every stored macro without changing unsupported numeric values", async ({

@@ -13,10 +13,12 @@ import type {
   HotkeyCapabilityState,
   HotkeyRegistrationStatus,
   InputStep,
+  InputCleanupState,
   MacroProfile,
   MouseButton,
   PermissionCapabilityState,
   PlatformCapabilitySnapshot,
+  RuntimePlatform,
   PlatformSafetyStopStatus,
   PlaybackConfig,
   PlaybackStatus,
@@ -25,6 +27,7 @@ import type {
   RecordingStatus,
   SecureInputState,
   TargetWindow,
+  TargetSelectionFailureKind,
   TargetSpec,
   TriggerFired,
   TriggerHealthStatus,
@@ -55,6 +58,9 @@ interface WindowsV1IpcStatusContract {
   hotkeyCapabilityStates: HotkeyCapabilityState[];
   secureInputStates: SecureInputState[];
   userSessionStates: UserSessionState[];
+  runtimePlatforms: RuntimePlatform[];
+  inputCleanupStates: InputCleanupState[];
+  targetSelectionFailureKinds: TargetSelectionFailureKind[];
   capabilityRequestKinds: CapabilityRequestKind[];
   gamepadAvailabilities: GamepadAvailability[];
 }
@@ -163,7 +169,7 @@ const typedStatusContract = {
   },
   macosTargetWindow: {
     platform: "macos",
-    targetId: "macos-target:0123456789abcdef",
+    targetId: "macos-target:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
     label: "Editor · Window 1 · 1280×720 at 0,24",
   },
   recordingStatuses: [
@@ -282,12 +288,14 @@ const typedStatusContract = {
   ],
   platformCapabilities: {
     revision: 9,
+    platform: "windows",
     recording: { state: "available", detail: null },
     inputPosting: { state: "available", detail: null },
     targetControl: { state: "available", detail: null },
     hotkeys: { state: "unavailable", detail: "reserved shortcut unavailable" },
     secureInput: { state: "clear", detail: null },
     userSession: { state: "active", detail: null },
+    inputCleanup: { state: "verified", detail: null },
     requestAttempts: {
       recording: false,
       inputPosting: true,
@@ -332,6 +340,18 @@ const typedStatusContract = {
   hotkeyCapabilityStates: ["available", "unavailable", "error"],
   secureInputStates: ["clear", "active", "unknown", "error"],
   userSessionStates: ["active", "inactive", "unknown", "error"],
+  runtimePlatforms: ["windows", "macos", "unsupported"],
+  inputCleanupStates: ["verified", "unverified"],
+  targetSelectionFailureKinds: [
+    "staleTarget",
+    "missingTarget",
+    "ambiguousTarget",
+    "focusRefused",
+    "permissionLost",
+    "protectedDestination",
+    "unsupported",
+    "backendError",
+  ],
   capabilityRequestKinds: ["recording", "inputPosting", "targetControl"],
   gamepadAvailabilities: ["initializing", "available", "unavailable"],
 } satisfies WindowsV1IpcStatusContract;

@@ -10,6 +10,7 @@ import {
 } from "./schema-v2-import-validation";
 import { playbackAvailability, recordingAvailability } from "./capability-policy";
 import { parseShortcut, shortcutIdentity } from "./shortcut";
+import { schemaV2U32 } from "./types";
 import type {
   CapabilityRequestKind,
   EmergencyStopHotkeyStatus,
@@ -18,6 +19,7 @@ import type {
   GamepadStatus,
   HotkeyRegistrationStatus,
   InactiveSchemaV2MacroSummary,
+  InspectedSchemaV2MacroProfile,
   InputStep,
   MacroImportInspection,
   MacroProfile,
@@ -30,6 +32,8 @@ import type {
   SchemaV2RestoreResult,
   SchemaV2UpgradeStatus,
   TargetWindow,
+  TargetSelectionFailureKind,
+  TargetSelectionOutcome,
   TriggerHealthStatus,
   TriggerSpec,
 } from "./types";
@@ -180,9 +184,18 @@ const mockForeignSchemaV2Raw = JSON.stringify({
   updatedAt: "2026-08-19T00:00:00Z",
 });
 type MockInactiveSchemaV2 = InactiveSchemaV2MacroSummary & { raw: string };
-let mockInactiveSchemaV2: MockInactiveSchemaV2[] = new URLSearchParams(
-  window.location.search,
-).has("mockForeignSchemaV2")
+const mockQuery = new URLSearchParams(window.location.search);
+const mockSecondForeignSchemaV2Raw = JSON.stringify({
+  ...(JSON.parse(mockForeignSchemaV2Raw) as Record<string, unknown>),
+  id: "mock-second-macos-v2",
+  name: "MacBook review macro",
+  target: {
+    ...(JSON.parse(mockForeignSchemaV2Raw).target as Record<string, unknown>),
+    windowId: 84,
+    title: "Review",
+  },
+});
+let mockInactiveSchemaV2: MockInactiveSchemaV2[] = mockQuery.has("mockForeignSchemaV2")
   ? [
       {
         storageKey: "mock:mock-foreign-macos-v2",
@@ -190,9 +203,22 @@ let mockInactiveSchemaV2: MockInactiveSchemaV2[] = new URLSearchParams(
         platform: "macos",
         id: "mock-foreign-macos-v2",
         name: "MacBook editing macro",
-        reason: "Created for macos; inactive on this windows host",
+        reason: new URLSearchParams(window.location.search).get("mockPlatform") === "macos"
+          ? "Schema v2 native actions are not enabled yet; inspection and export remain available."
+          : "Created for macos; inactive on this windows host",
         raw: mockForeignSchemaV2Raw,
       },
+      ...(mockQuery.has("mockMultipleForeignSchemaV2")
+        ? [{
+            storageKey: "mock:mock-second-macos-v2",
+            schemaVersion: 2 as const,
+            platform: "macos" as const,
+            id: "mock-second-macos-v2",
+            name: "MacBook review macro",
+            reason: "Schema v2 native actions are not enabled yet; inspection and export remain available.",
+            raw: mockSecondForeignSchemaV2Raw,
+          }]
+        : []),
     ]
   : [];
 let mockRecording = false;
@@ -238,6 +264,9 @@ let mockPlaybackRunId = 0;
 let mockPlatformSafetyStopTriggered = false;
 let mockPlaybackIdleTimer: number | null = null;
 let mockCapabilityRevision = 0;
+let mockCleanupVerified = !new URLSearchParams(window.location.search).has(
+  "mockCleanupUnverified",
+);
 let mockTargetListCalls = 0;
 let mockPlatformSessionInactive = false;
 const mockCapabilityRequestAttempts = {
@@ -264,6 +293,7 @@ function mockPlatformCapabilities(): PlatformCapabilitySnapshot {
   const emergency = mockEmergencyStopHotkeyStatus();
   const snapshot: PlatformCapabilitySnapshot = {
     revision: mockCapabilityRevision,
+    platform: query.get("mockPlatform") === "macos" ? "macos" : "windows",
     recording: permission("Recording"),
     inputPosting: permission("InputPosting"),
     targetControl: permission("TargetControl"),
@@ -276,6 +306,12 @@ function mockPlatformCapabilities(): PlatformCapabilitySnapshot {
     userSession: query.has("mockUserSessionInactive") || mockPlatformSessionInactive
       ? { state: "inactive", detail: "The user session is inactive." }
       : { state: "active", detail: null },
+    inputCleanup: !mockCleanupVerified
+      ? {
+          state: "unverified",
+          detail: "Held-input cleanup is unverified; retry cleanup before native work.",
+        }
+      : { state: "verified", detail: null },
     requestAttempts: { ...mockCapabilityRequestAttempts },
   };
   if (query.has("mockUnknownCapabilityState")) {
@@ -376,6 +412,13 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       const entry = mockInactiveSchemaV2.find((item) => item.storageKey === storageKey);
       if (!entry) throw new Error("inactive macro selection is stale; reload the library");
       return entry.raw as T;
+    }
+    case "inspect_inactive_schema_v2": {
+      const storageKey = args?.storageKey as string;
+      const entry = mockInactiveSchemaV2.find((item) => item.storageKey === storageKey);
+      if (!entry) throw new Error("inactive macro selection is stale; reload the library");
+      await validateSchemaV2ImportForMock(entry.raw);
+      return JSON.parse(entry.raw) as InspectedSchemaV2MacroProfile as T;
     }
     case "inspect_macro_import": {
       const raw = args?.raw as string;
@@ -698,6 +741,12 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       {
         clearMockPlaybackIdleTimer();
         mockPlaybackRunId += 1;
+        if (new URLSearchParams(window.location.search).has("mockCleanupFailsOnStop")) {
+          mockCleanupVerified = false;
+          mockPlayback = { state: "stopping", macroId: mockPlayback.macroId };
+          emitMock("playback:state", mockPlayback);
+          return mockPlayback as T;
+        }
         const staleStoppingResponse: PlaybackStatus = {
           state: "stopping",
           macroId: mockPlayback.macroId,
@@ -728,6 +777,14 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       }
       return mockPlatformCapabilities() as T;
     }
+    case "retry_input_cleanup":
+      mockCleanupVerified = true;
+      mockCapabilityRevision += 1;
+      mockPlayback = { state: "idle", macroId: null };
+      emitMock("playback:state", mockPlayback);
+      return mockPlatformCapabilities() as T;
+    case "report_renderer_ready":
+      return undefined as T;
     case "request_platform_capability": {
       const capability = args?.capability as CapabilityRequestKind;
       if (!(["recording", "inputPosting", "targetControl"] as const).includes(capability)) {
@@ -737,6 +794,12 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
         return mockPlatformCapabilities() as T;
       }
       const query = new URLSearchParams(window.location.search);
+      const requestDelayMs = Number(query.get("mockCapabilityRequestDelayMs") ?? 0);
+      if (Number.isFinite(requestDelayMs) && requestDelayMs > 0) {
+        await new Promise((resolve) =>
+          window.setTimeout(resolve, Math.min(requestDelayMs, 2_000))
+        );
+      }
       if (capability === "targetControl" && query.has("mockRejectUnexpectedTargetRequest")) {
         throw new Error("target-control request was not expected after shared authorization");
       }
@@ -789,12 +852,12 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
         return [
           {
             platform: "macos",
-            targetId: "macos-target:7d9dbaf4b8284c42893a95a20d824d30",
+            targetId: "macos-target:7d9dbaf4b8284c42893a95a20d824d307d9dbaf4b8284c42893a95a20d824d30",
             label: "Editor · Window 1 · 1280×720 at 0,24",
           },
           {
             platform: "macos",
-            targetId: "macos-target:56cd664867134323a660246e4962eb45",
+            targetId: "macos-target:56cd664867134323a660246e4962eb4556cd664867134323a660246e4962eb45",
             label: "Browser · Documentation · Window 1 · 1440×900 at 1280,0",
           },
         ] as TargetWindow[] as T;
@@ -825,6 +888,77 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
           title: "Elevated Admin Tool",
         },
       ] as TargetWindow[] as T;
+    case "select_macos_target": {
+      const discoveryTargetId = args?.discoveryTargetId as string;
+      const selectionDelayMs = Number(
+        new URLSearchParams(window.location.search).get("mockTargetSelectionDelayMs") ?? 0,
+      );
+      if (Number.isFinite(selectionDelayMs) && selectionDelayMs > 0) {
+        await new Promise((resolve) =>
+          window.setTimeout(resolve, Math.min(selectionDelayMs, 2_000))
+        );
+      }
+      const failure = new URLSearchParams(window.location.search).get(
+        "mockTargetSelectionFailure",
+      ) as TargetSelectionFailureKind | null;
+      if (failure) {
+        const details: Record<TargetSelectionFailureKind, string> = {
+          staleTarget: "The selected macOS target became stale after a session transition.",
+          missingTarget: "The selected macOS target is no longer available.",
+          ambiguousTarget: "The selected macOS target matched more than one window.",
+          focusRefused: "The selected application refused exact-window focus.",
+          permissionLost: "Accessibility permission was lost during target selection.",
+          protectedDestination: "The destination is protected by Secure Input.",
+          unsupported: "macOS target selection is unsupported on this host.",
+          backendError: "The native target backend failed.",
+        };
+        return {
+          status: "rejected",
+          reason: failure,
+          detail: details[failure],
+        } satisfies TargetSelectionOutcome as T;
+      }
+      const candidate = (await mockInvoke<TargetWindow[]>("list_targets")).find(
+        (target) => "targetId" in target && target.targetId === discoveryTargetId,
+      );
+      if (!candidate || !("targetId" in candidate)) {
+        return {
+          status: "rejected",
+          reason: "missingTarget",
+          detail: "The selected macOS target is no longer available.",
+        } satisfies TargetSelectionOutcome as T;
+      }
+      if (mockPlatformCapabilities().targetControl.state !== "available") {
+        return {
+          status: "rejected",
+          reason: "permissionLost",
+          detail: "Accessibility permission is not granted.",
+        } satisfies TargetSelectionOutcome as T;
+      }
+      if (new URLSearchParams(window.location.search).has("mockSessionTransitionAfterTargetSelection")) {
+        window.setTimeout(() => {
+          mockPlatformSessionInactive = true;
+          mockCapabilityRevision += 1;
+          emitMock("platform-capabilities:changed", mockPlatformCapabilities());
+        }, 200);
+      }
+      return {
+        status: "selected",
+        platform: "macos",
+        selectionId: candidate.targetId,
+        label: candidate.label,
+        target: {
+          platform: "macos",
+          windowId: schemaV2U32(42, "windowId"),
+          processId: schemaV2U32(1234, "processId"),
+          bundleId: "com.example.Editor",
+          executablePath: "/Applications/Editor.app/Contents/MacOS/Editor",
+          processStartedAt: "2026-09-14T00:00:00Z",
+          userSessionId: `mock-session:${crypto.randomUUID()}`,
+          title: "Draft",
+        },
+      } satisfies TargetSelectionOutcome as T;
+    }
     case "bind_trigger": {
       if (mockRecording) {
         throw new Error("stop or discard the active recording before changing macros");

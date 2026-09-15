@@ -183,6 +183,18 @@ jobs:
           mise exec bun@1.3.14 rust@1.88.0 -- bunx tauri build --bundles app --no-sign --ci
           scripts/macos-app-bundle-smoke.sh
 
+      - name: Generate autonomous and deferred macOS QA matrix
+        run: mise exec bun@1.3.14 -- bun run test:platform:macos
+
+      - name: Upload macOS platform QA evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-platform-qa-${{ github.run_id }}
+          path: test-results/macos-platform-qa/
+          if-no-files-found: error
+          retention-days: 14
+
   merge-gate:
     name: Required CI
     if: always()

@@ -9,12 +9,14 @@ import type { PlatformCapabilitySnapshot } from "../../src/types";
 
 const availableSnapshot = (): PlatformCapabilitySnapshot => ({
   revision: 3,
+  platform: "windows",
   recording: { state: "available", detail: null },
   inputPosting: { state: "available", detail: null },
   targetControl: { state: "available", detail: null },
   hotkeys: { state: "available", detail: null },
   secureInput: { state: "clear", detail: null },
   userSession: { state: "active", detail: null },
+  inputCleanup: { state: "verified", detail: null },
   requestAttempts: { recording: false, inputPosting: false, targetControl: false },
 });
 
@@ -78,5 +80,19 @@ describe("platform capability policy", () => {
     inactiveSession.userSession = { state: "inactive", detail: "Session inactive." };
     expect(recordingAvailability(inactiveSession).available).toBe(false);
     expect(playbackAvailability(inactiveSession).available).toBe(false);
+  });
+
+  test("blocks every native start while held-input cleanup is unverified", () => {
+    const cleanupUnverified = availableSnapshot();
+    cleanupUnverified.inputCleanup = {
+      state: "unverified",
+      detail: "Held-input cleanup is unverified.",
+    };
+
+    expect(recordingAvailability(cleanupUnverified)).toMatchObject({
+      available: false,
+      reason: "Held-input cleanup is unverified.",
+    });
+    expect(playbackAvailability(cleanupUnverified).available).toBe(false);
   });
 });

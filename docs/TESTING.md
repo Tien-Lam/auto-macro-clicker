@@ -22,7 +22,9 @@ unit-test, and build the renderer; compile both Apple architecture targets; run
 native-host Clippy and Rust tests; and build an unsigned release `.app`. The
 bounded app-bundle smoke validates metadata and executable layout, rejects a
 provisioning profile or certificate-backed signature, launches the bundled
-executable briefly, and requires bounded termination. It does not use
+executable, requires the React workbench to mount and complete IPC hydration in
+the main production WKWebView, writes an automated readiness receipt, and
+requires bounded termination. It does not use
 AppleScript, request TCC permissions, post native events, or establish live
 native-input support.
 
@@ -31,8 +33,9 @@ loss routing, Privacy & Security remediation mapping, the public Secure Input
 capability shape, owned polling-worker teardown, conservative Quartz session
 classification, the state-machine response to workspace lifecycle events, and
 pure window-discovery filtering/opaque-identity policy. Renderer E2E verifies
-that macOS discovery exposes only opaque IDs and labels and does not make those
-targets selectable before exact native selection is implemented.
+that macOS discovery exposes only opaque IDs and labels, exact selection returns
+a typed outcome, stale or unsafe outcomes require explicit reselection, and no
+failure falls back to Global input. Native schema-v2 playback remains disabled.
 These are noninteractive contract tests: they never call a permission-request
 API or open System Settings, and they do not synthesize a real permission
 change, login transition, screen lock, Fast User Switch, sleep/wake cycle, or
@@ -46,6 +49,14 @@ is explicitly build-only: it does not sign a helper, open a GUI target, request
 permission, move the pointer, or post input. Entries marked `pendingLive` remain
 unverified until their separate live evidence is attached; their presence in
 the matrix is not a passing result.
+
+The cross-tier macOS QA definition is stored at
+`tests/fixtures/macos-platform-qa-cases.json`. `bun run test:platform:macos`
+validates every referenced deterministic source and generates
+`test-results/macos-platform-qa/matrix.json` with source digests. Automated and
+simulated coverage is separate from manual/live rows. Manual rows stay
+`unverified`, platform support claims stay disabled, and later live validation
+attaches separate receipts rather than rewriting these generated results.
 
 The Phase 4 emergency/recording matrix is stored at
 `src-tauri/tests/fixtures/macos-emergency-recording-matrix.json`. Required CI

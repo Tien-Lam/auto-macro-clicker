@@ -9,6 +9,8 @@ use crate::model::{
     SecureInputCapability, TargetSpec, TargetWindow, UserSessionCapability,
 };
 use crate::schema_v2::SchemaV2PlatformPayload;
+#[cfg(target_os = "macos")]
+use crate::schema_v2::SchemaV2WindowTarget;
 use tauri::AppHandle;
 
 #[cfg(not(target_os = "macos"))]
@@ -472,6 +474,15 @@ pub(crate) fn environment_capabilities(
 
 pub fn list_targets() -> Result<Vec<TargetWindow>, String> {
     list_targets_with(&legacy_backend())
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn select_macos_target(
+    environment: &Environment,
+    discovery_target_id: String,
+) -> Result<(String, SchemaV2WindowTarget), String> {
+    let selection = environment.select_target(discovery_target_id)?;
+    Ok((selection.label, selection.target))
 }
 
 pub fn focus_target(target: &TargetSpec) -> Result<(), String> {

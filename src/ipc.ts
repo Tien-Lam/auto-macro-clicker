@@ -7,8 +7,10 @@ import {
 import type {
   CapabilityRequestKind,
   InactiveSchemaV2MacroSummary,
+  InspectedSchemaV2MacroProfile,
   MacroImportInspection,
   PlatformCapabilitySnapshot,
+  TargetSelectionOutcome,
   SchemaV2ImportSummary,
 } from "./types";
 import { parsePlatformCapabilitySnapshot } from "./capability-policy";
@@ -53,6 +55,12 @@ export function exportInactiveSchemaV2(storageKey: string): Promise<string> {
   return invoke("export_inactive_schema_v2", { storageKey });
 }
 
+export function inspectInactiveSchemaV2(
+  storageKey: string,
+): Promise<InspectedSchemaV2MacroProfile> {
+  return invoke("inspect_inactive_schema_v2", { storageKey });
+}
+
 export function inspectMacroImport(raw: string): Promise<MacroImportInspection> {
   return invoke("inspect_macro_import", { raw });
 }
@@ -62,6 +70,15 @@ export async function getPlatformCapabilities(
 ): Promise<PlatformCapabilitySnapshot> {
   return parsePlatformCapabilitySnapshot(
     await invoke<unknown>("platform_capabilities"),
+    fallbackRevision,
+  );
+}
+
+export async function retryInputCleanup(
+  fallbackRevision = 0,
+): Promise<PlatformCapabilitySnapshot> {
+  return parsePlatformCapabilitySnapshot(
+    await invoke<unknown>("retry_input_cleanup"),
     fallbackRevision,
   );
 }
@@ -80,4 +97,14 @@ export function openPlatformCapabilitySettings(
   capability: CapabilityRequestKind,
 ): Promise<void> {
   return invoke("open_platform_capability_settings", { capability });
+}
+
+export function selectMacosTarget(
+  discoveryTargetId: string,
+): Promise<TargetSelectionOutcome> {
+  return invoke("select_macos_target", { discoveryTargetId });
+}
+
+export function reportRendererReady(): Promise<void> {
+  return invoke("report_renderer_ready");
 }

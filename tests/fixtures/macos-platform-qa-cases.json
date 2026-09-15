@@ -1,0 +1,141 @@
+{
+  "schemaVersion": 1,
+  "platform": "macos",
+  "supportClaims": {
+    "minimumMacos": { "enabled": false, "reason": "Requires live evidence on the minimum supported OS." },
+    "currentMacos": { "enabled": false, "reason": "Requires live evidence on the current supported OS." },
+    "appleSilicon": { "enabled": false, "reason": "Requires live evidence on Apple Silicon." },
+    "intel": { "enabled": false, "reason": "Requires live evidence on Intel hardware." },
+    "nativeInputReleaseReady": { "enabled": false, "reason": "Manual and live rows remain unverified." }
+  },
+  "rows": [
+    {
+      "id": "renderer-browser-e2e",
+      "area": "renderer",
+      "evidenceType": "automated",
+      "result": "automatedCovered",
+      "sourcePaths": ["tests/e2e/app.spec.ts", ".github/workflows/ci.yml"],
+      "command": "bun run test:e2e"
+    },
+    {
+      "id": "renderer-accessibility",
+      "area": "accessibility",
+      "evidenceType": "automated",
+      "result": "automatedCovered",
+      "sourcePaths": ["tests/e2e/accessibility.spec.ts", "docs/ACCESSIBILITY.md"],
+      "command": "bun run test:a11y"
+    },
+    {
+      "id": "wkwebview-production-ready",
+      "area": "wkwebview",
+      "evidenceType": "automated",
+      "result": "automatedCovered",
+      "sourcePaths": ["scripts/macos-app-bundle-smoke.sh", "src-tauri/src/lib.rs"],
+      "command": "scripts/macos-app-bundle-smoke.sh"
+    },
+    {
+      "id": "unsigned-bundle-structure",
+      "area": "packaging",
+      "evidenceType": "automated",
+      "result": "automatedCovered",
+      "sourcePaths": ["scripts/macos-app-bundle-smoke.sh", "src-tauri/tauri.conf.json"],
+      "command": "scripts/macos-app-bundle-smoke.sh"
+    },
+    {
+      "id": "native-target-contracts",
+      "area": "target",
+      "evidenceType": "simulated",
+      "result": "automatedCovered",
+      "sourcePaths": ["src-tauri/tests/fixtures/macos-target-safety-matrix.json", "src-tauri/tests/macos_native_input.rs"],
+      "command": "cargo test --features native-test-harness --test macos_native_input"
+    },
+    {
+      "id": "native-emergency-recording-contracts",
+      "area": "lifecycle",
+      "evidenceType": "simulated",
+      "result": "automatedCovered",
+      "sourcePaths": ["src-tauri/tests/fixtures/macos-emergency-recording-matrix.json", "src-tauri/tests/macos_emergency_recording.rs"],
+      "command": "cargo test --features native-test-harness --test macos_emergency_recording"
+    },
+    {
+      "id": "native-playback-cleanup-contracts",
+      "area": "cleanup",
+      "evidenceType": "simulated",
+      "result": "automatedCovered",
+      "sourcePaths": ["src-tauri/tests/fixtures/macos-playback-cleanup-matrix.json", "src-tauri/tests/macos_playback_cleanup.rs"],
+      "command": "cargo test --features native-test-harness --test macos_playback_cleanup"
+    },
+    {
+      "id": "display-topology-fixtures",
+      "area": "display",
+      "evidenceType": "simulated",
+      "result": "automatedCovered",
+      "sourcePaths": ["src-tauri/tests/fixtures/schema-v2-macos-mixed-display-pointer.json", "src-tauri/src/schema_v2.rs"],
+      "command": "cargo test --lib schema_v2::tests"
+    },
+    {
+      "id": "permission-and-session-fail-closed",
+      "area": "permission",
+      "evidenceType": "simulated",
+      "result": "automatedCovered",
+      "sourcePaths": ["tests/unit/capability-policy.test.ts", "tests/e2e/accessibility.spec.ts"],
+      "command": "bun run test:unit:ts && bun run test:a11y"
+    },
+    {
+      "id": "minimum-current-os-and-cpu",
+      "area": "compatibility",
+      "evidenceType": "liveManual",
+      "result": "unverified",
+      "finalIssue": "TIE-263",
+      "sourcePaths": ["docs/native-input-acceptance.md"]
+    },
+    {
+      "id": "live-display-topologies",
+      "area": "display",
+      "evidenceType": "liveManual",
+      "result": "unverified",
+      "finalIssue": "TIE-263",
+      "sourcePaths": ["docs/native-input-acceptance.md"]
+    },
+    {
+      "id": "live-tcc-prompts-settings-and-secure-input",
+      "area": "permission",
+      "evidenceType": "liveManual",
+      "result": "unverified",
+      "finalIssue": "TIE-263",
+      "sourcePaths": ["docs/native-input-acceptance.md"]
+    },
+    {
+      "id": "live-target-focus",
+      "area": "target",
+      "evidenceType": "liveManual",
+      "result": "unverified",
+      "finalIssue": "TIE-263",
+      "sourcePaths": ["docs/native-input-acceptance.md"]
+    },
+    {
+      "id": "live-session-sleep-wake-and-shutdown",
+      "area": "lifecycle",
+      "evidenceType": "liveManual",
+      "result": "unverified",
+      "finalIssue": "TIE-263",
+      "sourcePaths": ["docs/native-input-acceptance.md"]
+    },
+    {
+      "id": "voiceover-keyboard-and-visual-review",
+      "area": "accessibility",
+      "evidenceType": "manual",
+      "result": "unverified",
+      "finalIssue": "TIE-262",
+      "sourcePaths": ["docs/ACCESSIBILITY.md"]
+    },
+    {
+      "id": "physical-gamepad-lifecycle",
+      "area": "hardware",
+      "evidenceType": "liveManual",
+      "result": "unverified",
+      "finalIssue": "TIE-180",
+      "sourcePaths": ["docs/native-input-acceptance.md"]
+    }
+  ]
+}

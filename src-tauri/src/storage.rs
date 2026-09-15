@@ -15,7 +15,9 @@ use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 
 use crate::model::{MacroProfile, CURRENT_MACRO_SCHEMA_VERSION, UNVERSIONED_LEGACY_SCHEMA_VERSION};
-use crate::schema_v2::{validate_schema_v2_import, MacroPlatform, SchemaV2ImportSummary};
+use crate::schema_v2::{
+    validate_schema_v2_import, MacroPlatform, SchemaV2ImportSummary, SchemaV2MacroProfile,
+};
 
 #[derive(Clone, Serialize)]
 #[serde(untagged)]
@@ -204,6 +206,21 @@ impl MacroStore {
     /// both verified so a stale renderer key can fail safely after a store
     /// mutation instead of selecting a different raw profile.
     pub fn export_inactive_schema_v2(&self, storage_key: &str) -> Result<String> {
+        Ok(self.inactive_schema_v2_raw(storage_key)?.to_owned())
+    }
+
+    /// Return a fully validated schema-v2 profile for read-only inspection and
+    /// an ephemeral export draft. The authoritative stored bytes remain raw and
+    /// are never rewritten by this operation.
+    pub fn inspect_inactive_schema_v2(&self, storage_key: &str) -> Result<SchemaV2MacroProfile> {
+        let raw = self.inactive_schema_v2_raw(storage_key)?;
+        let profile: SchemaV2MacroProfile = serde_json::from_str(&raw)
+            .context("inactive schema v2 profile changed after validation")?;
+        profile.validate().map_err(anyhow::Error::msg)?;
+        Ok(profile)
+    }
+
+    fn inactive_schema_v2_raw(&self, storage_key: &str) -> Result<String> {
         let (occurrence, expected_digest) = parse_inactive_storage_key(storage_key)?;
         let entries = self.entries.read();
         let raw = entries
@@ -917,6 +934,18 @@ mod tests {
                 .export_inactive_schema_v2(&summaries[0].storage_key)
                 .unwrap(),
             raw
+        );
+        let inspected = store
+            .inspect_inactive_schema_v2(&summaries[0].storage_key)
+            .unwrap();
+        assert_eq!(inspected.id, expected_id);
+        assert_eq!(inspected.platform, profile_platform);
+        assert_eq!(
+            store
+                .export_inactive_schema_v2(&summaries[0].storage_key)
+                .unwrap(),
+            raw,
+            "validated inspection must not rewrite the authoritative stored bytes"
         );
 
         let exported = store.export_json().unwrap();

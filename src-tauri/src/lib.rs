@@ -260,14 +260,16 @@ use lifecycle::{RecordingInterruptionRuntime, RecordingPreviewRuntime};
 use model::{
     CapabilityRequestAttempts, CapabilityRequestKind, CapabilityStatus, EmergencyStopHotkeyStatus,
     EmergencyStopStatus, GamepadStatus, HotkeyCapabilityState, HotkeyRegistrationStatus,
-    MacroProfile, PermissionCapabilityState, PlatformCapabilitySnapshot, PlatformSafetyStopStatus,
-    PlaybackState, PlaybackStatus, RecordingEdit, RecordingStatus, SecureInputState, TargetWindow,
-    TriggerHealthStatus, TriggerSpec, UserSessionState,
+    InputCleanupState, MacosTargetIdentity, MacosTargetPlatform, MacroProfile,
+    PermissionCapabilityState, PlatformCapabilitySnapshot, PlatformSafetyStopStatus, PlaybackState,
+    PlaybackStatus, RecordingEdit, RecordingStatus, RuntimePlatform, SecureInputState,
+    TargetSelectionFailureKind, TargetSelectionOutcome, TargetWindow, TriggerHealthStatus,
+    TriggerSpec, UserSessionState,
 };
 use parking_lot::Mutex;
 use platform::Recorder;
 use playback::PlaybackRuntime;
-use schema_v2::{MacroImportInspection, SchemaV2ImportSummary};
+use schema_v2::{MacroImportInspection, SchemaV2ImportSummary, SchemaV2MacroProfile};
 use storage::{
     InactiveSchemaV2MacroSummary, MacroStore, SchemaV2RestoreResult, SchemaV2UpgradeStatus,
 };
@@ -510,6 +512,17 @@ impl AppState {
             &self.environment,
             self.capability_revision.load(Ordering::SeqCst),
         );
+        let input_cleanup = if self.playback.cleanup_is_verified() {
+            CapabilityStatus::new(InputCleanupState::Verified, None)
+        } else {
+            CapabilityStatus::new(
+                InputCleanupState::Unverified,
+                Some(
+                    "Playback cleanup is pending or a synthetic release could not be verified; retry cleanup before native work"
+                        .into(),
+                ),
+            )
+        };
         let hotkeys = if emergency.registered {
             CapabilityStatus::new(HotkeyCapabilityState::Available, None)
         } else if let Some(error) = emergency.error {
@@ -523,12 +536,14 @@ impl AppState {
 
         PlatformCapabilitySnapshot {
             revision: environment.revision,
+            platform: current_runtime_platform(),
             recording: environment.recording,
             input_posting: environment.input_posting,
             target_control: environment.target_control,
             hotkeys,
             secure_input: environment.secure_input,
             user_session: environment.user_session,
+            input_cleanup,
             request_attempts: self.capability_request_attempts.lock().clone(),
         }
     }
@@ -565,9 +580,108 @@ impl AppState {
     }
 }
 
+const fn current_runtime_platform() -> RuntimePlatform {
+    #[cfg(target_os = "windows")]
+    {
+        RuntimePlatform::Windows
+    }
+    #[cfg(target_os = "macos")]
+    {
+        RuntimePlatform::Macos
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        RuntimePlatform::Unsupported
+    }
+}
+
 #[tauri::command]
 fn list_macros(state: State<'_, AppState>) -> Result<Vec<MacroProfile>, String> {
     Ok(state.store.list())
+}
+
+fn classify_target_selection_failure(error: &str) -> TargetSelectionFailureKind {
+    let normalized = error.to_ascii_lowercase();
+    if normalized.contains("secure input") || normalized.contains("protected") {
+        TargetSelectionFailureKind::ProtectedDestination
+    } else if normalized.contains("ambiguous")
+        || normalized.contains("more than one")
+        || normalized.contains("multiple")
+    {
+        TargetSelectionFailureKind::AmbiguousTarget
+    } else if normalized.contains("stale")
+        || normalized.contains("changed")
+        || normalized.contains("transition")
+        || normalized.contains("replaced")
+    {
+        TargetSelectionFailureKind::StaleTarget
+    } else if normalized.contains("no longer")
+        || normalized.contains("no complete")
+        || normalized.contains("not found")
+        || normalized.contains("no matching")
+        || normalized.contains("closed")
+    {
+        TargetSelectionFailureKind::MissingTarget
+    } else if normalized.contains("focus")
+        || normalized.contains("frontmost")
+        || normalized.contains("activation")
+    {
+        TargetSelectionFailureKind::FocusRefused
+    } else if normalized.contains("permission") || normalized.contains("accessibility") {
+        TargetSelectionFailureKind::PermissionLost
+    } else {
+        TargetSelectionFailureKind::BackendError
+    }
+}
+
+fn valid_macos_discovery_target_id(value: &str) -> bool {
+    value.strip_prefix("macos-target:").is_some_and(|opaque| {
+        opaque.len() == 64 && opaque.bytes().all(|byte| byte.is_ascii_hexdigit())
+    })
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+fn select_macos_target(
+    state: State<'_, AppState>,
+    discovery_target_id: String,
+) -> Result<TargetSelectionOutcome, String> {
+    if !valid_macos_discovery_target_id(&discovery_target_id) {
+        return Ok(TargetSelectionOutcome::Rejected {
+            reason: TargetSelectionFailureKind::BackendError,
+            detail: "macOS target selection ID is invalid; refresh targets and choose again".into(),
+        });
+    }
+    match platform::select_macos_target(&state.environment, discovery_target_id.clone()) {
+        Ok((label, target)) => match MacosTargetIdentity::try_from(target) {
+            Ok(target) => Ok(TargetSelectionOutcome::Selected {
+                platform: MacosTargetPlatform::Macos,
+                selection_id: discovery_target_id,
+                label,
+                target,
+            }),
+            Err(detail) => Ok(TargetSelectionOutcome::Rejected {
+                reason: TargetSelectionFailureKind::BackendError,
+                detail,
+            }),
+        },
+        Err(detail) => Ok(TargetSelectionOutcome::Rejected {
+            reason: classify_target_selection_failure(&detail),
+            detail,
+        }),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+#[tauri::command]
+fn select_macos_target(
+    _state: State<'_, AppState>,
+    _discovery_target_id: String,
+) -> Result<TargetSelectionOutcome, String> {
+    Ok(TargetSelectionOutcome::Rejected {
+        reason: TargetSelectionFailureKind::Unsupported,
+        detail: "macOS target selection is unavailable on this operating system".into(),
+    })
 }
 
 #[tauri::command]
@@ -590,6 +704,17 @@ fn export_inactive_schema_v2(
     state
         .store
         .export_inactive_schema_v2(&storage_key)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn inspect_inactive_schema_v2(
+    state: State<'_, AppState>,
+    storage_key: String,
+) -> Result<SchemaV2MacroProfile, String> {
+    state
+        .store
+        .inspect_inactive_schema_v2(&storage_key)
         .map_err(|error| error.to_string())
 }
 
@@ -986,6 +1111,66 @@ fn pause_macro(app: AppHandle, state: State<'_, AppState>) -> Result<PlaybackSta
 #[tauri::command]
 fn stop_macro(app: AppHandle, state: State<'_, AppState>) -> Result<PlaybackStatus, String> {
     Ok(state.playback.stop(&app))
+}
+
+#[tauri::command]
+fn retry_input_cleanup(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<PlatformCapabilitySnapshot, String> {
+    state.playback.cancel_and_wait()?;
+    let status = state.playback.status();
+    let _ = app.emit("playback:state", status);
+    Ok(state.platform_capability_snapshot())
+}
+
+#[tauri::command]
+fn report_renderer_ready(webview: tauri::WebviewWindow) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::io::Write;
+        use std::path::PathBuf;
+
+        if webview.label() != "main" {
+            return Err("renderer readiness is accepted only from the main webview".into());
+        }
+        let Ok(receipt_path) = std::env::var("AMC_WKWEBVIEW_SMOKE_RECEIPT") else {
+            return Ok(());
+        };
+        let receipt_path = PathBuf::from(receipt_path);
+        if !receipt_path.is_absolute() {
+            return Err("WKWebView smoke receipt path must be absolute".into());
+        }
+        let renderer_url = webview.url().map_err(|error| error.to_string())?;
+        let receipt = serde_json::json!({
+            "schemaVersion": 1,
+            "kind": "wkwebviewRendererReady",
+            "webview": "main",
+            "rendererUrl": renderer_url.as_str(),
+            "platform": "macos",
+            "evidenceType": "automated",
+            "liveInteraction": false,
+            "workspaceHydrated": true
+        });
+        let write_result = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&receipt_path)
+            .and_then(|mut file| {
+                file.write_all(
+                    &serde_json::to_vec_pretty(&receipt)
+                        .expect("serialize WKWebView smoke receipt"),
+                )
+            });
+        if let Err(error) = write_result {
+            if error.kind() != std::io::ErrorKind::AlreadyExists {
+                return Err(format!("failed to write WKWebView smoke receipt: {error}"));
+            }
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = webview;
+    Ok(())
 }
 
 #[tauri::command]
@@ -1486,6 +1671,12 @@ fn capability_failure(detail: Option<&str>, fallback: &str) -> String {
 }
 
 fn ensure_common_native_capabilities(snapshot: &PlatformCapabilitySnapshot) -> Result<(), String> {
+    if snapshot.input_cleanup.state != InputCleanupState::Verified {
+        return Err(capability_failure(
+            snapshot.input_cleanup.detail.as_deref(),
+            "held-input cleanup could not be verified",
+        ));
+    }
     if snapshot.hotkeys.state != HotkeyCapabilityState::Available {
         return Err(capability_failure(
             snapshot.hotkeys.detail.as_deref(),
@@ -1602,6 +1793,7 @@ pub fn run() {
             export_stored_macros,
             list_inactive_schema_v2,
             export_inactive_schema_v2,
+            inspect_inactive_schema_v2,
             import_schema_v2,
             inspect_macro_import,
             schema_v2_upgrade_status,
@@ -1614,7 +1806,10 @@ pub fn run() {
             play_macro,
             pause_macro,
             stop_macro,
+            retry_input_cleanup,
+            report_renderer_ready,
             list_targets,
+            select_macos_target,
             bind_trigger,
             unbind_trigger,
             gamepad_status,
@@ -1644,6 +1839,75 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn target_selection_failures_are_classified_without_unsafe_fallbacks() {
+        let cases = [
+            (
+                "Accessibility permission was revoked",
+                TargetSelectionFailureKind::PermissionLost,
+            ),
+            (
+                "Secure Input protects this destination",
+                TargetSelectionFailureKind::ProtectedDestination,
+            ),
+            (
+                "multiple matching windows are ambiguous",
+                TargetSelectionFailureKind::AmbiguousTarget,
+            ),
+            (
+                "target identity changed after a session transition",
+                TargetSelectionFailureKind::StaleTarget,
+            ),
+            (
+                "the selected window is no longer available",
+                TargetSelectionFailureKind::MissingTarget,
+            ),
+            (
+                "frontmost activation was refused",
+                TargetSelectionFailureKind::FocusRefused,
+            ),
+            (
+                "unexpected AX backend response",
+                TargetSelectionFailureKind::BackendError,
+            ),
+            (
+                "Accessibility window correlation is ambiguous",
+                TargetSelectionFailureKind::AmbiguousTarget,
+            ),
+            (
+                "no complete public-API Accessibility window correlation",
+                TargetSelectionFailureKind::MissingTarget,
+            ),
+        ];
+
+        for (detail, expected) in cases {
+            assert_eq!(
+                classify_target_selection_failure(detail),
+                expected,
+                "{detail}"
+            );
+        }
+    }
+
+    #[test]
+    fn macos_discovery_target_ids_accept_only_the_opaque_contract() {
+        assert!(valid_macos_discovery_target_id(
+            "macos-target:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        ));
+        assert!(!valid_macos_discovery_target_id(
+            "macos-target:raw-window-42"
+        ));
+        assert!(!valid_macos_discovery_target_id(
+            "macos-target:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdeg"
+        ));
+        assert!(!valid_macos_discovery_target_id(
+            "windows-target:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        ));
+        assert!(!valid_macos_discovery_target_id(
+            "macos-target:0123456789abcdef0123456789abcdef"
+        ));
+    }
 
     #[test]
     fn emergency_epoch_rejects_commands_queued_before_or_during_stop() {
@@ -1761,12 +2025,14 @@ mod tests {
     fn available_capabilities() -> PlatformCapabilitySnapshot {
         PlatformCapabilitySnapshot {
             revision: 0,
+            platform: RuntimePlatform::Windows,
             recording: CapabilityStatus::new(PermissionCapabilityState::Available, None),
             input_posting: CapabilityStatus::new(PermissionCapabilityState::Available, None),
             target_control: CapabilityStatus::new(PermissionCapabilityState::Available, None),
             hotkeys: CapabilityStatus::new(HotkeyCapabilityState::Available, None),
             secure_input: CapabilityStatus::new(SecureInputState::Clear, None),
             user_session: CapabilityStatus::new(UserSessionState::Active, None),
+            input_cleanup: CapabilityStatus::new(InputCleanupState::Verified, None),
             request_attempts: CapabilityRequestAttempts::default(),
         }
     }
@@ -1790,6 +2056,16 @@ mod tests {
         snapshot.secure_input = CapabilityStatus::new(SecureInputState::Unknown, None);
         assert!(ensure_recording_capabilities(&snapshot).is_err());
         assert!(ensure_playback_capabilities(&snapshot).is_err());
+
+        snapshot.secure_input = CapabilityStatus::new(SecureInputState::Clear, None);
+        snapshot.input_cleanup = CapabilityStatus::new(
+            InputCleanupState::Unverified,
+            Some("held release receipt missing".into()),
+        );
+        assert_eq!(
+            ensure_playback_capabilities(&snapshot).unwrap_err(),
+            "held release receipt missing"
+        );
     }
 
     #[test]
