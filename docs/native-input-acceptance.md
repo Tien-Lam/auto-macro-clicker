@@ -1,25 +1,43 @@
 # Native Input Acceptance
 
-This is the reusable manual acceptance checklist for Windows native input changes.
+This document separates reusable safety assertions from platform-specific live evidence. Hosted CI validates deterministic contracts and build structure; it does not prove that a real desktop accepted recording, focus, event posting, TCC changes, hardware input, or shutdown cleanup.
 
-Run it when a change touches:
+## Shared safety core
 
-- Recording hooks.
-- Playback or `SendInput`.
-- Target window focus/discovery.
-- Hotkey triggers.
-- Gamepad triggers.
-- Stop, discard, or cancellation behavior.
+Run the applicable platform appendix whenever recording, playback, targeting, triggers, cancellation, or shutdown changes. Every live run must establish all of these shared properties:
 
-## Environment
+- Recording and playback are mutually exclusive, and edits cannot retarget an active recording session.
+- The reserved emergency shortcut wins over queued commands and stale trigger events; nothing restarts after emergency stop.
+- A selected destination is revalidated and focused immediately before every dispatched action. Missing, recycled, ambiguous, covered, protected, or foreground-refusing targets fail closed without switching to Global.
+- Stop, interruption, permission loss, session change, and shutdown cancel work before teardown is reported complete.
+- Synthetic held keys and mouse buttons are released on every terminal path. Failed or unverified cleanup remains blocking and retryable.
+- Unsupported or foreign stored behavior is preserved without coercion, activation, or rewrite.
 
-- Windows desktop session with normal user privileges.
-- Auto Macro Clicker built from the branch under test.
-- Notepad or another simple text editor available as a target.
-- One elevated/admin test target when validating target, focus, permission, or input failure messaging.
-- A connected gamepad when validating gamepad trigger behavior.
+For each run, record the exact clean commit, build identity, OS version/build, CPU architecture, target application, matrix case and variant, pass/fail result, evidence paths and digests, and any timing, focus, permission, or cleanup issue.
 
-## Checklist
+## Hosted CI boundary
+
+Required CI may compile native code, run pure and injected contract fixtures, audit the browser renderer, load the production renderer in an unsigned WKWebView bundle, and validate packaging structure. It must not request TCC access, open System Settings, post native events, move the pointer, focus third-party applications, wait for an operator, use physical hardware, or claim a live OS/CPU result.
+
+Generate the immutable evidence inventory with:
+
+```sh
+mise exec bun@1.3.14 -- bun run test:platform:macos
+```
+
+The generated `test-results/macos-platform-qa/matrix.json` records automated/simulated coverage separately from manual/live rows. Manual rows remain `unverified`, all platform-support claims remain disabled, and a later live gate consumes the matrix without changing those results; it attaches separate receipts instead.
+
+## Windows appendix
+
+### Environment
+
+- Interactive Windows desktop session with normal user privileges.
+- Auto Macro Clicker built from the clean commit under test.
+- Notepad or another disposable text editor target with no valuable content.
+- One elevated/admin disposable target when validating focus or permission failure.
+- A connected disposable gamepad only when validating gamepad behavior.
+
+### Checklist
 
 - [ ] Record a short keyboard sequence and replay it globally.
 - [ ] Record and replay extended keys such as right Ctrl and arrow/navigation keys, confirming left/right and navigation behavior is preserved.
@@ -52,16 +70,92 @@ Run it when a change touches:
 - [ ] Start a second app instance and confirm it exits without opening the macro store while the original window is shown, restored, and focused.
 - [ ] Otherwise occupy `Ctrl+Alt+Esc`; confirm the app reports emergency stop unavailable and disables starting recording or playback while existing stop/discard controls remain usable.
 
-## Emergency Stop
+The canonical Windows emergency identity is `Ctrl+Alt+Esc`; it must never be bindable as a macro trigger.
 
-The default global emergency stop hotkey is `Ctrl+Alt+Esc`. It is reserved for system stop behavior and must not be bindable as a macro trigger.
+### Windows harness
 
-## Evidence
+Run only in a disposable interactive Windows profile where focus and pointer changes are acceptable:
 
-Record the following with the pull request or release evidence:
+```powershell
+$env:AMC_NATIVE_INTEGRATION = '1'
+mise exec rust@1.88.0 -- cargo test --manifest-path src-tauri/Cargo.toml --features native-test-harness --test windows_native_input -- --ignored --test-threads=1
+Remove-Item Env:\AMC_NATIVE_INTEGRATION
+```
 
-- Build or commit tested.
-- Windows version.
-- Target application used.
-- Pass/fail result for each checklist item.
-- Any observed timing, focus, permission, or cleanup issues.
+Afterward, close disposable targets, verify normal typing/clicking, remove the environment variable, and retain the test log with the commit and host metadata.
+
+## macOS appendix
+
+### Safe environment and identity
+
+- Use a disposable local macOS account in an unlocked GUI session. Never use a target containing valuable text or controls.
+- Use TextEdit with a new unsaved empty document, or the repository's isolated test target, as the only posting destination.
+- Start from a clean reviewed commit. Build the exact harness executable once, sign it with the reviewed certificate-backed identity, and do not rebuild after granting TCC access.
+- Record macOS product/build version, Apple Silicon or Intel architecture, application bundle identifier, signing identifier, team identifier, designated-requirement digest, executable digest, and source/matrix digests.
+- Treat a moved, rebuilt, re-signed, quarantined, or differently installed app as a different TCC/installer identity and rerun the applicable cases.
+
+The displayed emergency shortcut is `Control+Option+Escape`; IPC and stored identity remain canonically `Ctrl+Alt+Esc`.
+
+### TCC and capability states
+
+- [ ] From fresh, denied, granted, and revoked Input Monitoring states, confirm nonprompting preflight reports the authoritative state and only an explicit Record action may request access.
+- [ ] From fresh, denied, granted, and revoked Accessibility states, confirm only an explicit Run/target-remediation action may request access or open the correct Privacy & Security pane.
+- [ ] Confirm denial leaves editing, import, and export available while Record/Run remain fail-closed.
+- [ ] Confirm request-pending, restart-required, backend-error, and cleanup-unverified states remain distinct and announced without moving focus.
+- [ ] Activate and clear Secure Input using a disposable system surface; confirm active or indeterminate state stops native work and never auto-restarts it.
+
+### CG/AX target identity and focus
+
+- [ ] Confirm discovery exposes only opaque renderer IDs and permitted labels; raw CGWindowID/PID/path identity stays in Rust.
+- [ ] Exercise stale window ID, recycled ID/PID, relaunch, same-PID exec, window recreation, wrong same-app window, identical candidates, title change, modal sheet/popover/menu, focus refusal, foreign overlay, and protected-system-surface cases.
+- [ ] After application restart or GUI-session transition, confirm the saved target requires explicit reselection.
+- [ ] Immediately before each post, confirm CG/AX identity, exact focused window, pointer ownership, cancellation generation, permission, Secure Input, session, and display topology are revalidated.
+- [ ] Confirm every failure is explicit and never falls back to Global input.
+
+### Session, lifecycle, and displays
+
+- [ ] Exercise session resign/return, screen sleep/wake, system sleep/wake, Fast User Switching, lock/unlock, and orderly quit.
+- [ ] Confirm each unsafe transition advances the stop generation, cancels capture/playback, invalidates selection, and releases held input before completion.
+- [ ] Exercise single Retina, mixed-scale, external-left, external-above, display disconnect/reconnect, and topology change during a pointer sequence.
+- [ ] Confirm recorded Quartz global points retain their topology fingerprint and mismatched topology refuses playback.
+- [ ] Run minimum-supported and current macOS on each claimed CPU architecture. Until every required variant has a receipt, the corresponding support claim stays disabled.
+
+### Signed observer commands
+
+First run the noninteractive contracts; these do not grant live acceptance:
+
+```sh
+mise exec rust@1.88.0 -- cargo test --locked --manifest-path src-tauri/Cargo.toml --features native-test-harness --test macos_native_input
+mise exec rust@1.88.0 -- cargo test --locked --manifest-path src-tauri/Cargo.toml --features native-test-harness --test macos_emergency_recording
+mise exec rust@1.88.0 -- cargo test --locked --manifest-path src-tauri/Cargo.toml --features native-test-harness --test macos_playback_cleanup
+```
+
+For one reviewed target-safety matrix case, use an explicit case and optional required variant:
+
+```sh
+AMC_NATIVE_INTEGRATION=1 \
+AMC_MACOS_ACCEPTANCE_CASE=protected-system-surface \
+AMC_MACOS_ACCEPTANCE_EVIDENCE_DIR=test-results/macos-target-safety \
+mise exec rust@1.88.0 -- cargo test --manifest-path src-tauri/Cargo.toml \
+  --features native-test-harness --test macos_native_input \
+  signed_gui_target_safety_case -- --ignored --exact --test-threads=1
+```
+
+Set `AMC_MACOS_ACCEPTANCE_VARIANT` when the selected matrix case declares variants. A case with `postsInput: true` additionally requires `AMC_MACOS_PHASE0_POST=1`. Never set posting opt-in until the disposable target is selected and all other applications are closed. Hosted CI refuses live execution.
+
+The recording and playback observers similarly require `AMC_NATIVE_INTEGRATION=1`, an exact matrix case (`AMC_MACOS_PHASE4_CASE` or `AMC_MACOS_PHASE5_CASE`), an explicit receipt path, and the pinned `AMC_MACOS_SIGNING_IDENTIFIER`, `AMC_MACOS_TEAM_IDENTIFIER`, and `AMC_MACOS_DESIGNATED_REQUIREMENT_SHA256` values required by the runner. Read the selected matrix entry and ignored-test guard before setting them.
+
+### Evidence and cleanup
+
+Expected live evidence is a sanitized machine-readable receipt plus adjacent observer logs/plists whose relative paths and SHA-256 digests match the receipt. It must identify the exact clean commit, compiled safety-source set, matrix, runner executable, signing requirement, OS/build, and architecture. Copy the receipt digest into review evidence; a receipt's adjacent `.sha256` file is only an integrity check, not an independent trust anchor.
+
+After every case:
+
+1. Stop the harness and application through their bounded shutdown paths.
+2. Verify ordinary typing and clicking to prove no synthetic input remains held.
+3. Close and discard the disposable target document.
+4. Remove all `AMC_*` opt-in variables from the shell.
+5. Revoke temporary TCC grants for the disposable identity when the matrix no longer needs them.
+6. Verify the working tree is still clean and archive receipts outside generated build directories.
+
+Physical gamepads, actual prompts, live TCC/System Settings behavior, VoiceOver, human visual review, and real session/display transitions are always manual evidence; automated compilation or fixtures cannot mark them passed.

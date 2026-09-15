@@ -1245,7 +1245,6 @@ mod native_scaffolding {
     type PointerDispatch = Box<dyn FnOnce() -> Result<(), String> + Send>;
     type PlaybackDispatch = Box<dyn FnOnce() -> Result<(), String> + Send>;
 
-    #[allow(dead_code)] // Exposed when the renderer selection command lands in TIE-177.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub(crate) struct MacTargetSelection {
         pub(crate) label: String,
@@ -2825,7 +2824,6 @@ mod native_scaffolding {
             self.state.observe_permissions(query_permissions());
         }
 
-        #[allow(dead_code)] // Connected to renderer target selection in TIE-177.
         pub(crate) fn select_target(
             &self,
             discovery_target_id: String,

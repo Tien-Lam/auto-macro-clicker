@@ -1,11 +1,12 @@
 use auto_macro_clicker_lib::model::{
     CapabilityRequestAttempts, CapabilityRequestKind, CapabilityStatus, EmergencyStopHotkeyStatus,
     EmergencyStopStatus, GamepadAvailability, GamepadInfo, GamepadRegistrationStatus,
-    GamepadStatus, HotkeyCapabilityState, HotkeyRegistrationStatus, InputStep, MacosTargetPlatform,
-    MacroProfile, MouseButton, PermissionCapabilityState, PlatformCapabilitySnapshot,
-    PlatformSafetyStopStatus, PlaybackConfig, PlaybackState, PlaybackStatus, RecordingEdit,
-    RecordingEvent, RecordingStatus, SecureInputState, TargetSpec, TargetWindow, TimingMode,
-    TriggerFired, TriggerHealthStatus, TriggerSpec, UserSessionState,
+    GamepadStatus, HotkeyCapabilityState, HotkeyRegistrationStatus, InputCleanupState, InputStep,
+    MacosTargetIdentity, MacosTargetPlatform, MacroProfile, MouseButton, PermissionCapabilityState,
+    PlatformCapabilitySnapshot, PlatformSafetyStopStatus, PlaybackConfig, PlaybackState,
+    PlaybackStatus, RecordingEdit, RecordingEvent, RecordingStatus, RuntimePlatform,
+    SecureInputState, TargetSelectionFailureKind, TargetSelectionOutcome, TargetSpec, TargetWindow,
+    TimingMode, TriggerFired, TriggerHealthStatus, TriggerSpec, UserSessionState,
     UNVERSIONED_LEGACY_SCHEMA_VERSION,
 };
 
@@ -24,12 +25,17 @@ fn macro_profile_serializes_with_playback_defaults() {
 fn platform_capability_snapshot_is_typed_and_rejects_unknown_states() {
     let snapshot = PlatformCapabilitySnapshot {
         revision: 7,
+        platform: RuntimePlatform::Macos,
         recording: CapabilityStatus::new(PermissionCapabilityState::Available, None),
         input_posting: CapabilityStatus::new(PermissionCapabilityState::NotGranted, None),
         target_control: CapabilityStatus::new(PermissionCapabilityState::Error, Some("AX".into())),
         hotkeys: CapabilityStatus::new(HotkeyCapabilityState::Unavailable, None),
         secure_input: CapabilityStatus::new(SecureInputState::Unknown, None),
         user_session: CapabilityStatus::new(UserSessionState::Inactive, None),
+        input_cleanup: CapabilityStatus::new(
+            InputCleanupState::Unverified,
+            Some("cleanup receipt missing".into()),
+        ),
         request_attempts: CapabilityRequestAttempts {
             recording: false,
             input_posting: true,
@@ -41,6 +47,8 @@ fn platform_capability_snapshot_is_typed_and_rejects_unknown_states() {
     assert_eq!(value["recording"]["state"], "available");
     assert_eq!(value["inputPosting"]["state"], "notGranted");
     assert_eq!(value["secureInput"]["state"], "unknown");
+    assert_eq!(value["platform"], "macos");
+    assert_eq!(value["inputCleanup"]["state"], "unverified");
     assert_eq!(value["requestAttempts"]["inputPosting"], true);
 
     let mut unknown = value.clone();
@@ -51,6 +59,47 @@ fn platform_capability_snapshot_is_typed_and_rejects_unknown_states() {
     extra["requestAttempts"]["promptSucceeded"] = serde_json::json!(true);
     assert!(serde_json::from_value::<PlatformCapabilitySnapshot>(extra).is_err());
     assert!(serde_json::from_str::<CapabilityRequestKind>("\"futurePermission\"").is_err());
+}
+
+#[test]
+fn target_selection_outcome_has_a_closed_tagged_contract() {
+    let selected = TargetSelectionOutcome::Selected {
+        platform: MacosTargetPlatform::Macos,
+        selection_id:
+            "macos-target:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+        label: "Editor · Draft".into(),
+        target: MacosTargetIdentity {
+            platform: MacosTargetPlatform::Macos,
+            window_id: 42,
+            process_id: 31337,
+            bundle_id: "com.example.Editor".into(),
+            executable_path: "/Applications/Editor.app/Contents/MacOS/Editor".into(),
+            process_started_at: "2026-09-14T00:00:00Z".into(),
+            user_session_id: "session-1".into(),
+            title: "Draft".into(),
+        },
+    };
+    let rejected = TargetSelectionOutcome::Rejected {
+        reason: TargetSelectionFailureKind::StaleTarget,
+        detail: "target identity changed".into(),
+    };
+
+    assert_eq!(
+        serde_json::to_value(&selected).unwrap()["status"],
+        "selected"
+    );
+    assert_eq!(
+        serde_json::to_value(&selected).unwrap()["target"]["platform"],
+        "macos"
+    );
+    assert_eq!(
+        serde_json::to_value(rejected).unwrap(),
+        serde_json::json!({
+            "status": "rejected",
+            "reason": "staleTarget",
+            "detail": "target identity changed"
+        })
+    );
 }
 
 #[test]
@@ -470,7 +519,8 @@ fn windows_v1_ipc_status_and_event_shapes_match_the_shared_exact_fixture() {
     };
     let macos_target_window = TargetWindow::Macos {
         platform: MacosTargetPlatform::Macos,
-        target_id: "macos-target:0123456789abcdef".into(),
+        target_id: "macos-target:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+            .into(),
         label: "Editor · Window 1 · 1280×720 at 0,24".into(),
     };
     let recording_statuses = [
@@ -611,6 +661,7 @@ fn windows_v1_ipc_status_and_event_shapes_match_the_shared_exact_fixture() {
     ];
     let platform_capabilities = PlatformCapabilitySnapshot {
         revision: 9,
+        platform: RuntimePlatform::Windows,
         recording: CapabilityStatus::new(PermissionCapabilityState::Available, None),
         input_posting: CapabilityStatus::new(PermissionCapabilityState::Available, None),
         target_control: CapabilityStatus::new(PermissionCapabilityState::Available, None),
@@ -620,6 +671,7 @@ fn windows_v1_ipc_status_and_event_shapes_match_the_shared_exact_fixture() {
         ),
         secure_input: CapabilityStatus::new(SecureInputState::Clear, None),
         user_session: CapabilityStatus::new(UserSessionState::Active, None),
+        input_cleanup: CapabilityStatus::new(InputCleanupState::Verified, None),
         request_attempts: CapabilityRequestAttempts {
             recording: false,
             input_posting: true,
@@ -682,6 +734,22 @@ fn windows_v1_ipc_status_and_event_shapes_match_the_shared_exact_fixture() {
         UserSessionState::Unknown,
         UserSessionState::Error,
     ];
+    let runtime_platforms = [
+        RuntimePlatform::Windows,
+        RuntimePlatform::Macos,
+        RuntimePlatform::Unsupported,
+    ];
+    let input_cleanup_states = [InputCleanupState::Verified, InputCleanupState::Unverified];
+    let target_selection_failure_kinds = [
+        TargetSelectionFailureKind::StaleTarget,
+        TargetSelectionFailureKind::MissingTarget,
+        TargetSelectionFailureKind::AmbiguousTarget,
+        TargetSelectionFailureKind::FocusRefused,
+        TargetSelectionFailureKind::PermissionLost,
+        TargetSelectionFailureKind::ProtectedDestination,
+        TargetSelectionFailureKind::Unsupported,
+        TargetSelectionFailureKind::BackendError,
+    ];
     let capability_request_kinds = [
         CapabilityRequestKind::Recording,
         CapabilityRequestKind::InputPosting,
@@ -716,6 +784,9 @@ fn windows_v1_ipc_status_and_event_shapes_match_the_shared_exact_fixture() {
         "hotkeyCapabilityStates": hotkey_capability_states,
         "secureInputStates": secure_input_states,
         "userSessionStates": user_session_states,
+        "runtimePlatforms": runtime_platforms,
+        "inputCleanupStates": input_cleanup_states,
+        "targetSelectionFailureKinds": target_selection_failure_kinds,
         "capabilityRequestKinds": capability_request_kinds,
         "gamepadAvailabilities": gamepad_availabilities,
     });

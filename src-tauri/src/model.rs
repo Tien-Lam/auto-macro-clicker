@@ -418,6 +418,21 @@ pub enum UserSessionState {
     Error,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum RuntimePlatform {
+    Windows,
+    Macos,
+    Unsupported,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum InputCleanupState {
+    Verified,
+    Unverified,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CapabilityStatus<T> {
@@ -435,6 +450,7 @@ pub type PermissionCapability = CapabilityStatus<PermissionCapabilityState>;
 pub type HotkeyCapability = CapabilityStatus<HotkeyCapabilityState>;
 pub type SecureInputCapability = CapabilityStatus<SecureInputState>;
 pub type UserSessionCapability = CapabilityStatus<UserSessionState>;
+pub type InputCleanupCapability = CapabilityStatus<InputCleanupState>;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -471,13 +487,90 @@ impl CapabilityRequestAttempts {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PlatformCapabilitySnapshot {
     pub revision: u64,
+    pub platform: RuntimePlatform,
     pub recording: PermissionCapability,
     pub input_posting: PermissionCapability,
     pub target_control: PermissionCapability,
     pub hotkeys: HotkeyCapability,
     pub secure_input: SecureInputCapability,
     pub user_session: UserSessionCapability,
+    pub input_cleanup: InputCleanupCapability,
     pub request_attempts: CapabilityRequestAttempts,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum TargetSelectionFailureKind {
+    StaleTarget,
+    MissingTarget,
+    AmbiguousTarget,
+    FocusRefused,
+    PermissionLost,
+    ProtectedDestination,
+    Unsupported,
+    BackendError,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MacosTargetIdentity {
+    pub platform: MacosTargetPlatform,
+    pub window_id: u32,
+    pub process_id: u32,
+    pub bundle_id: String,
+    pub executable_path: String,
+    pub process_started_at: String,
+    pub user_session_id: String,
+    pub title: String,
+}
+
+impl TryFrom<crate::schema_v2::SchemaV2WindowTarget> for MacosTargetIdentity {
+    type Error = String;
+
+    fn try_from(target: crate::schema_v2::SchemaV2WindowTarget) -> Result<Self, Self::Error> {
+        match target {
+            crate::schema_v2::SchemaV2WindowTarget::Macos {
+                window_id,
+                process_id,
+                bundle_id,
+                executable_path,
+                process_started_at,
+                user_session_id,
+                title,
+            } => Ok(Self {
+                platform: MacosTargetPlatform::Macos,
+                window_id,
+                process_id,
+                bundle_id,
+                executable_path,
+                process_started_at,
+                user_session_id,
+                title,
+            }),
+            crate::schema_v2::SchemaV2WindowTarget::Windows { .. } => {
+                Err("macOS target selection returned a foreign platform identity".into())
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(
+    tag = "status",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum TargetSelectionOutcome {
+    Selected {
+        platform: MacosTargetPlatform,
+        selection_id: String,
+        label: String,
+        target: MacosTargetIdentity,
+    },
+    Rejected {
+        reason: TargetSelectionFailureKind,
+        detail: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

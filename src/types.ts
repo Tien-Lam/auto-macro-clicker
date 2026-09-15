@@ -97,6 +97,11 @@ export type SchemaV2WindowTarget =
       title: string;
     };
 
+export type SchemaV2MacosWindowIdentity = Omit<
+  Extract<SchemaV2WindowTarget, { platform: "macos" }>,
+  "kind"
+>;
+
 export type SchemaV2TargetSpec =
   | { kind: "global"; platform: MacroPlatform }
   | SchemaV2WindowTarget;
@@ -371,6 +376,10 @@ export type SchemaV2InputStepFor<TPlatform extends MacroPlatform> =
       readonly durationMs: SchemaV2JsonSafeU64;
     });
 
+export type SchemaV2InputStep =
+  | SchemaV2InputStepFor<"windows">
+  | SchemaV2InputStepFor<"macos">;
+
 /**
  * Complete receive-only schema-v2 profile contract. The current renderer does
  * not construct or edit this shape; raw imports are validated by Rust and kept
@@ -393,6 +402,25 @@ export type SchemaV2MacroProfile<
       readonly updatedAt: string;
     }
   : never;
+
+/**
+ * Renderer inspection shape returned only after Rust validates the complete,
+ * platform-correlated profile. It is widened so export-only draft updates can
+ * be expressed without weakening the persisted schema contract above.
+ */
+export interface InspectedSchemaV2MacroProfile {
+  readonly schemaVersion: typeof MACRO_SCHEMA_VERSION_V2;
+  readonly platform: MacroPlatform;
+  readonly id: string;
+  readonly name: string;
+  readonly target: SchemaV2TargetSpec;
+  readonly trigger: SchemaV2TriggerSpec;
+  readonly playback: SchemaV2PlaybackConfig;
+  readonly steps: readonly SchemaV2InputStep[];
+  readonly notes: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
 
 export interface SchemaV2ImportSummary {
   readonly platform: MacroPlatform;
@@ -509,6 +537,8 @@ export type PermissionCapabilityState = "available" | "notGranted" | "error";
 export type HotkeyCapabilityState = "available" | "unavailable" | "error";
 export type SecureInputState = "clear" | "active" | "unknown" | "error";
 export type UserSessionState = "active" | "inactive" | "unknown" | "error";
+export type RuntimePlatform = "windows" | "macos" | "unsupported";
+export type InputCleanupState = "verified" | "unverified";
 
 export interface CapabilityStatus<TState extends string> {
   state: TState;
@@ -525,14 +555,40 @@ export interface CapabilityRequestAttempts {
 
 export interface PlatformCapabilitySnapshot {
   revision: number;
+  platform: RuntimePlatform;
   recording: CapabilityStatus<PermissionCapabilityState>;
   inputPosting: CapabilityStatus<PermissionCapabilityState>;
   targetControl: CapabilityStatus<PermissionCapabilityState>;
   hotkeys: CapabilityStatus<HotkeyCapabilityState>;
   secureInput: CapabilityStatus<SecureInputState>;
   userSession: CapabilityStatus<UserSessionState>;
+  inputCleanup: CapabilityStatus<InputCleanupState>;
   requestAttempts: CapabilityRequestAttempts;
 }
+
+export type TargetSelectionFailureKind =
+  | "staleTarget"
+  | "missingTarget"
+  | "ambiguousTarget"
+  | "focusRefused"
+  | "permissionLost"
+  | "protectedDestination"
+  | "unsupported"
+  | "backendError";
+
+export type TargetSelectionOutcome =
+  | {
+      status: "selected";
+      platform: "macos";
+      selectionId: string;
+      label: string;
+      target: SchemaV2MacosWindowIdentity;
+    }
+  | {
+      status: "rejected";
+      reason: TargetSelectionFailureKind;
+      detail: string;
+    };
 
 export interface GamepadInfo {
   id: string;

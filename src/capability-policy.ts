@@ -2,8 +2,10 @@ import type {
   CapabilityRequestKind,
   CapabilityStatus,
   HotkeyCapabilityState,
+  InputCleanupState,
   PermissionCapabilityState,
   PlatformCapabilitySnapshot,
+  RuntimePlatform,
   SecureInputState,
   UserSessionState,
 } from "./types";
@@ -36,6 +38,8 @@ const userSessionStates = new Set<UserSessionState>([
   "unknown",
   "error",
 ]);
+const runtimePlatforms = new Set<RuntimePlatform>(["windows", "macos", "unsupported"]);
+const inputCleanupStates = new Set<InputCleanupState>(["verified", "unverified"]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -56,12 +60,14 @@ export function failClosedPlatformCapabilities(detail: string): PlatformCapabili
   const error = { state: "error" as const, detail };
   return {
     revision: 0,
+    platform: "unsupported",
     recording: error,
     inputPosting: error,
     targetControl: error,
     hotkeys: error,
     secureInput: { state: "unknown", detail },
     userSession: { state: "unknown", detail },
+    inputCleanup: { state: "unverified", detail },
     requestAttempts: {
       recording: false,
       inputPosting: false,
@@ -89,14 +95,18 @@ export function parsePlatformCapabilitySnapshot(
   const hotkeys = status(value.hotkeys, hotkeyStates);
   const secureInput = status(value.secureInput, secureInputStates);
   const userSession = status(value.userSession, userSessionStates);
+  const inputCleanup = status(value.inputCleanup, inputCleanupStates);
   const attempts = value.requestAttempts;
   if (
     !recording ||
+    typeof value.platform !== "string" ||
+    !runtimePlatforms.has(value.platform as RuntimePlatform) ||
     !inputPosting ||
     !targetControl ||
     !hotkeys ||
     !secureInput ||
     !userSession ||
+    !inputCleanup ||
     !isRecord(attempts) ||
     typeof attempts.recording !== "boolean" ||
     typeof attempts.inputPosting !== "boolean" ||
@@ -106,12 +116,14 @@ export function parsePlatformCapabilitySnapshot(
   }
   return {
     revision: value.revision as number,
+    platform: value.platform as RuntimePlatform,
     recording,
     inputPosting,
     targetControl,
     hotkeys,
     secureInput,
     userSession,
+    inputCleanup,
     requestAttempts: {
       recording: attempts.recording,
       inputPosting: attempts.inputPosting,
@@ -139,6 +151,12 @@ function permissionReason(
 }
 
 function commonNativeBlocker(snapshot: PlatformCapabilitySnapshot): NativeActionAvailability | null {
+  if (snapshot.inputCleanup.state !== "verified") {
+    return unavailable(
+      snapshot.inputCleanup.detail ??
+        "Held-input cleanup could not be verified. Retry cleanup before starting native work.",
+    );
+  }
   if (snapshot.hotkeys.state !== "available") {
     return unavailable(snapshot.hotkeys.detail ?? "The emergency stop hotkey is unavailable.");
   }

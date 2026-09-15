@@ -9,6 +9,7 @@ fi
 
 readonly app_bundle="${1:-src-tauri/target/release/bundle/macos/Auto Macro Clicker.app}"
 readonly info_plist="${app_bundle}/Contents/Info.plist"
+readonly evidence_path="${2:-test-results/macos-platform-qa/wkwebview-renderer.json}"
 
 if [[ ! -d "${app_bundle}" || ! -f "${info_plist}" ]]; then
   print -u2 "Expected app bundle was not created: ${app_bundle}"
@@ -61,7 +62,9 @@ elif [[ "${signature_output}" != *"code object is not signed at all"* ]]; then
   exit 1
 fi
 
-smoke_log="$(mktemp -t auto-macro-clicker-app-smoke)"
+smoke_dir="$(mktemp -d -t auto-macro-clicker-app-smoke)"
+smoke_log="${smoke_dir}/app.log"
+renderer_receipt="${smoke_dir}/wkwebview-renderer.json"
 app_pid=""
 
 cleanup() {
@@ -76,21 +79,41 @@ cleanup() {
     fi
     wait "${app_pid}" 2>/dev/null || true
   fi
-  rm -f "${smoke_log}"
+  rm -f "${smoke_log}" "${renderer_receipt}"
+  rmdir "${smoke_dir}" 2>/dev/null || true
 }
 trap cleanup EXIT INT TERM
 
-"${executable_path}" >"${smoke_log}" 2>&1 &
+AMC_WKWEBVIEW_SMOKE_RECEIPT="${renderer_receipt}" \
+  "${executable_path}" >"${smoke_log}" 2>&1 &
 app_pid=$!
 
-for _ in {1..12}; do
+for _ in {1..40}; do
   if ! kill -0 "${app_pid}" 2>/dev/null; then
     print -u2 "Unsigned app exited during launch smoke."
     sed -n '1,160p' "${smoke_log}" >&2
     exit 1
   fi
+  [[ -f "${renderer_receipt}" ]] && break
   sleep 0.25
 done
+
+if [[ ! -f "${renderer_receipt}" ]]; then
+  print -u2 "WKWebView did not report a finished production renderer load."
+  sed -n '1,160p' "${smoke_log}" >&2
+  exit 1
+fi
+if [[ "$(plutil -extract kind raw -o - "${renderer_receipt}")" != "wkwebviewRendererReady" ]] || \
+   [[ "$(plutil -extract webview raw -o - "${renderer_receipt}")" != "main" ]] || \
+   [[ "$(plutil -extract evidenceType raw -o - "${renderer_receipt}")" != "automated" ]] || \
+   [[ "$(plutil -extract liveInteraction raw -o - "${renderer_receipt}")" != "false" ]] || \
+   [[ "$(plutil -extract workspaceHydrated raw -o - "${renderer_receipt}")" != "true" ]]; then
+  print -u2 "WKWebView renderer receipt did not match the automated smoke contract."
+  sed -n '1,160p' "${renderer_receipt}" >&2
+  exit 1
+fi
+mkdir -p "$(dirname "${evidence_path}")"
+cp "${renderer_receipt}" "${evidence_path}"
 
 if ! kill -TERM "${app_pid}" 2>/dev/null; then
   print -u2 "Unsigned app exited before the shutdown smoke began."

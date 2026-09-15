@@ -36,8 +36,13 @@ import {
   listen,
   listInactiveSchemaV2,
   openPlatformCapabilitySettings,
+  reportRendererReady,
   requestPlatformCapability,
+  retryInputCleanup,
 } from "./ipc";
+import { InactiveSchemaV2Workspace } from "./inactive-schema-v2-workspace";
+import { openCapabilitySettingsRemediation } from "./capability-remediation";
+import { NativeStateStrip } from "./native-state-strip";
 import {
   failClosedPlatformCapabilities,
   parsePlatformCapabilitySnapshot,
@@ -45,6 +50,8 @@ import {
   recordingAvailability,
   targetAvailability,
 } from "./capability-policy";
+import { nativeSafetyStates, platformProductLabel } from "./platform-ux";
+import { emergencyStopDisplay } from "./shortcut";
 import {
   createEmptyMacro,
   createInputStep,
@@ -69,6 +76,7 @@ import type {
   GamepadStatus,
   HotkeyRegistrationStatus,
   InactiveSchemaV2MacroSummary,
+  InspectedSchemaV2MacroProfile,
   InputStep,
   MacroProfile,
   PlaybackConfig,
@@ -250,7 +258,12 @@ export default function App() {
   const triggerHealthRevision = useRef(0);
   const capabilityRevision = useRef(0);
   const pendingCapabilityRequests = useRef(new Set<CapabilityRequestKind>());
+  const [pendingCapabilityState, setPendingCapabilityState] = useState<
+    Set<CapabilityRequestKind>
+  >(new Set());
+  const [nativeStatusPending, setNativeStatusPending] = useState(false);
   const workspaceLoadRevision = useRef(0);
+  const rendererReadyReported = useRef(false);
   const emergencyGeneration = useRef(0);
   const emergencyStatusActive = useRef(false);
   const hotkeyStatusErrorActive = useRef(false);
@@ -384,20 +397,29 @@ export default function App() {
   const requestCapability = useCallback(
     async (capability: CapabilityRequestKind) => {
       pendingCapabilityRequests.current.add(capability);
+      setPendingCapabilityState(new Set(pendingCapabilityRequests.current));
       let snapshot: PlatformCapabilitySnapshot;
       try {
         snapshot = await requestPlatformCapability(capability, capabilityRevision.current);
       } catch (error) {
         pendingCapabilityRequests.current.delete(capability);
+        setPendingCapabilityState(new Set(pendingCapabilityRequests.current));
         throw error;
       }
       applyPlatformCapabilities(snapshot);
+      setPendingCapabilityState((current) => {
+        const next = new Set(current);
+        next.delete(capability);
+        return next;
+      });
       const authoritative = snapshot[capability];
       if (authoritative.state === "available") {
         pendingCapabilityRequests.current.delete(capability);
+        setPendingCapabilityState(new Set(pendingCapabilityRequests.current));
         showStatus("Native access is available.");
       } else if (authoritative.state === "error") {
         pendingCapabilityRequests.current.delete(capability);
+        setPendingCapabilityState(new Set(pendingCapabilityRequests.current));
         showError(authoritative.detail ?? "The native permission request failed.");
       } else {
         showStatus(
@@ -418,7 +440,7 @@ export default function App() {
 
   const openCapabilitySettings = useCallback(
     async (capability: CapabilityRequestKind) => {
-      await openPlatformCapabilitySettings(capability);
+      await openCapabilitySettingsRemediation(capability, openPlatformCapabilitySettings);
       showStatus(
         capability === "recording"
           ? "Opened Input Monitoring settings. Restart Auto Macro Clicker if macOS still reports access unavailable after the change."
@@ -427,6 +449,19 @@ export default function App() {
     },
     [showStatus],
   );
+
+  const retryNativeStatus = useCallback(async () => {
+    setNativeStatusPending(true);
+    try {
+      const snapshot = await retryInputCleanup(capabilityRevision.current);
+      applyPlatformCapabilities(snapshot);
+      showStatus("Native cleanup verified.");
+    } catch (error) {
+      showError(error);
+    } finally {
+      setNativeStatusPending(false);
+    }
+  }, [applyPlatformCapabilities, showError, showStatus]);
 
   const load = useCallback(async () => {
     const loadRevision = ++workspaceLoadRevision.current;
@@ -552,6 +587,16 @@ export default function App() {
   }, [applyPlatformCapabilities, showError, showStatus]);
 
   useEffect(() => {
+    if (!workspaceHydrated || rendererReadyReported.current) return;
+    const frame = window.requestAnimationFrame(() => {
+      if (rendererReadyReported.current) return;
+      rendererReadyReported.current = true;
+      reportRendererReady().catch(showError);
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [showError, workspaceHydrated]);
+
+  useEffect(() => {
     let disposed = false;
     const unlisteners: Array<() => void> = [];
 
@@ -572,6 +617,11 @@ export default function App() {
       listen<PlaybackStatus>("playback:state", (event) => {
         playbackEventVersion.current += 1;
         setPlayback(event.payload);
+        if (event.payload.state === "stopping" || event.payload.state === "idle") {
+          getPlatformCapabilities(capabilityRevision.current)
+            .then(applyPlatformCapabilities)
+            .catch(showError);
+        }
         if (event.payload.state === "idle" && emergencyStatusActive.current) return;
         if (event.payload.state !== "idle" || statusKindRef.current !== "error") {
           showStatus(`Playback ${event.payload.state}`);
@@ -670,6 +720,9 @@ export default function App() {
         );
         for (const capability of granted) {
           pendingCapabilityRequests.current.delete(capability);
+        }
+        if (granted.length > 0) {
+          setPendingCapabilityState(new Set(pendingCapabilityRequests.current));
         }
         applyPlatformCapabilities(snapshot);
         if (granted.length > 0) {
@@ -1185,6 +1238,14 @@ export default function App() {
     showStatus("All stored macros exported");
   };
 
+  const exportSchemaV2Draft = (profile: InspectedSchemaV2MacroProfile) => {
+    downloadJson(
+      JSON.stringify(profile, null, 2),
+      `${profile.name.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}.draft.macro.json`,
+    );
+    showStatus("Schema v2 export draft downloaded; stored data is unchanged");
+  };
+
   const importMacro = async (file: File) => {
     const raw = await file.text();
     let inspection;
@@ -1261,6 +1322,7 @@ export default function App() {
     runCapability.reason,
     targetCapability.reason,
   ].filter((reason): reason is string => Boolean(reason)))];
+  const nativeStates = nativeSafetyStates(platformCapabilities, pendingCapabilityState);
   const attemptedCapabilityRequest = Object.values(platformCapabilities.requestAttempts).some(
     Boolean,
   );
@@ -1271,6 +1333,31 @@ export default function App() {
       platformCapabilities[capability].state === "notGranted" &&
       !platformCapabilities.requestAttempts[capability],
   );
+  const targetControlDisabled = macroEditingLocked || !targetCapability.available;
+  const recordControlDisabled =
+    recordingPending ||
+    playbackPending ||
+    playback.state !== "idle" ||
+    (!recording && !emergencyHotkey.registered && !canRequestRecording) ||
+    (!recording && !recordCapability.available && !canRequestRecording) ||
+    (!selected && recording);
+  const runControlDisabled =
+    !selected ||
+    timelineSteps.length === 0 ||
+    playback.state !== "idle" ||
+    recording ||
+    recordingPending ||
+    playbackPending ||
+    (!emergencyHotkey.registered && !canRequestRun) ||
+    (!runCapability.available && !canRequestRun);
+  const targetControlDisabledReason = macroEditingLocked
+    ? "Target selection is unavailable while the workspace is loading or recording."
+    : targetCapability.reason ?? "Target control is unavailable.";
+  const recordControlDisabledReason = recording
+    ? "Recording is being finalized."
+    : recordCapability.reason ?? "Record is unavailable in the current native state.";
+  const runControlDisabledReason = runCapability.reason ??
+    "Run requires a selected macro with steps while recording and playback are idle.";
   const capabilityRemediations: Array<{
     capability: CapabilityRequestKind;
     label: string;
@@ -1301,7 +1388,7 @@ export default function App() {
         <div className="brand-row">
           <div>
             <h1>Auto Macro Clicker</h1>
-            <p>Windows macro recorder</p>
+            <p>{platformProductLabel(platformCapabilities.platform)}</p>
           </div>
           <div className="brand-actions">
             <button
@@ -1443,57 +1530,22 @@ export default function App() {
 
       <main className="workspace">
         {selectedInactive ? (
-          <section
-            className="inactive-workspace"
-            aria-labelledby="inactive-macro-heading"
-          >
-            <div className="inactive-workspace-header">
-              <div>
-                <span className="inactive-badge">Inactive schema v2</span>
-                <h2 id="inactive-macro-heading">{selectedInactive.name}</h2>
-                <p>{selectedInactive.reason}</p>
-              </div>
-              <button
-                className="secondary-button"
-                onClick={() => exportSelected().catch(showError)}
-              >
-                <Download size={16} />
-                Export unchanged
-              </button>
-            </div>
-
-            <div className="inactive-safety-note" role="status">
-              <Ban size={20} />
-              <div>
-                <strong>Native actions are disabled</strong>
-                <p>
-                  This profile is visible for identification and exact export only. Its target,
-                  trigger, native key codes, and steps are not loaded into the editable runtime.
-                </p>
-              </div>
-            </div>
-
-            <dl className="inactive-metadata">
-              <div><dt>Platform</dt><dd>{selectedInactive.platform}</dd></div>
-              <div><dt>Schema</dt><dd>Version {selectedInactive.schemaVersion}</dd></div>
-              <div><dt>Profile ID</dt><dd>{selectedInactive.id}</dd></div>
-            </dl>
-
-            <div className="inactive-transport" aria-label="Inactive macro actions">
-              <button className="record-button" disabled><Circle size={16} /> Record</button>
-              <button className="primary-button" disabled><Play size={16} /> Run</button>
-              <button className="secondary-button" disabled><Edit3 size={16} /> Edit native data</button>
-              <button
-                className="icon-button danger"
-                onClick={stopPlayback}
-                disabled={playback.state === "idle"}
-                title="Stop playback"
-                aria-label="Stop playback"
-              >
-                <Square size={16} />
-              </button>
-            </div>
-          </section>
+          <InactiveSchemaV2Workspace
+            summary={selectedInactive}
+            targets={targets}
+            capabilities={platformCapabilities}
+            playback={playback}
+            onRefreshTargets={refreshTargets}
+            onStopPlayback={stopPlayback}
+            onExportUnchanged={exportSelected}
+            onExportDraft={exportSchemaV2Draft}
+            onRetryNativeStatus={() => void retryNativeStatus()}
+            pendingCapabilityRequests={pendingCapabilityState}
+            onRequestCapability={requestCapability}
+            onOpenCapabilitySettings={openCapabilitySettings}
+            onStatus={showStatus}
+            onError={showError}
+          />
         ) : (
           <>
         <section className="main-panel">
@@ -1502,9 +1554,10 @@ export default function App() {
               <Crosshair size={17} />
               <select
                 aria-label="Target window"
+                aria-describedby={targetControlDisabled ? "target-control-disabled-reason" : undefined}
                 value={targetValue}
                 onChange={(event) => updateTarget(event.target.value)}
-                disabled={macroEditingLocked || !targetCapability.available}
+                disabled={targetControlDisabled}
               >
                 <option value="global">Global target</option>
                 {targets.map((target) => (
@@ -1531,14 +1584,8 @@ export default function App() {
               <button
                 className={`record-button ${recording ? "active" : ""}`}
                 onClick={() => recordOrRequestAccess().catch(showError)}
-                disabled={
-                  recordingPending ||
-                  playbackPending ||
-                  playback.state !== "idle" ||
-                  (!recording && !emergencyHotkey.registered && !canRequestRecording) ||
-                  (!recording && !recordCapability.available && !canRequestRecording) ||
-                  (!selected && recording)
-                }
+                disabled={recordControlDisabled}
+                aria-describedby={recordControlDisabled ? "record-control-disabled-reason" : undefined}
               >
                 {recording ? <Square size={16} /> : <Circle size={16} />}
                 {recording ? "Stop Rec" : "Record"}
@@ -1556,16 +1603,8 @@ export default function App() {
               <button
                 className="primary-button"
                 onClick={() => playOrRequestAccess().catch(showError)}
-                disabled={
-                  !selected ||
-                  timelineSteps.length === 0 ||
-                  playback.state !== "idle" ||
-                  recording ||
-                  recordingPending ||
-                  playbackPending ||
-                  (!emergencyHotkey.registered && !canRequestRun) ||
-                  (!runCapability.available && !canRequestRun)
-                }
+                disabled={runControlDisabled}
+                aria-describedby={runControlDisabled ? "run-control-disabled-reason" : undefined}
               >
                 <Play size={16} />
                 Run
@@ -1588,6 +1627,22 @@ export default function App() {
               </button>
             </div>
           </div>
+
+          {targetControlDisabled && (
+            <span id="target-control-disabled-reason" className="visually-hidden">
+              {targetControlDisabledReason}
+            </span>
+          )}
+          {recordControlDisabled && (
+            <span id="record-control-disabled-reason" className="visually-hidden">
+              {recordControlDisabledReason}
+            </span>
+          )}
+          {runControlDisabled && (
+            <span id="run-control-disabled-reason" className="visually-hidden">
+              {runControlDisabledReason}
+            </span>
+          )}
 
           {capabilityIssues.length > 0 && (
             <div className="capability-alert" role="status" aria-live="polite">
@@ -1615,6 +1670,12 @@ export default function App() {
               )}
             </div>
           )}
+
+          <NativeStateStrip
+            states={nativeStates}
+            onRetry={() => void retryNativeStatus()}
+            retryPending={nativeStatusPending}
+          />
 
           {visibleIssue && (
             <div className="status-alert" role="alert" aria-live="assertive">
@@ -1822,7 +1883,11 @@ export default function App() {
           Target: {selectedInactive ? `Inactive (${selectedInactive.platform})` : selected ? targetLabel(selected.target) : "None"}
         </span>
         <span title={emergencyHotkey.error ?? undefined}>
-          Stop: {emergencyHotkey.registered ? emergencyHotkey.hotkey : "unavailable"}
+          Stop: {emergencyHotkey.registered
+            ? emergencyStopDisplay(
+                platformCapabilities.platform === "macos" ? "macos" : "windows",
+              )
+            : "unavailable"}
         </span>
         <span title={capabilityIssues.join("\n") || undefined}>
           Native: {recordCapability.available && runCapability.available ? "ready" : "limited"}

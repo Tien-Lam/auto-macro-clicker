@@ -152,4 +152,51 @@ test.describe("WCAG 2.2 AA accessibility gate", () => {
     await page.getByRole("heading", { name: "MacBook editing macro" }).waitFor();
     await assertNoAutomatedWcagViolations(page, "inactive schema v2 presentation");
   });
+
+  test("audits permission, target recovery, playback, and cleanup recovery states", async ({
+    page,
+  }) => {
+    await page.goto(
+      "/?mockPlatform=macos&mockRecordingNotGranted=1&mockInputPostingNotGranted=1&mockTargetControlNotGranted=1&mockCapabilityRequestDelayMs=750",
+    );
+    await page.getByRole("button", { name: "Record", exact: true }).click();
+    await page.locator(".native-state.requestPending").waitFor();
+    await assertNoAutomatedWcagViolations(page, "permission request-pending state");
+    await page.getByRole("button", { name: "Run", exact: true }).click();
+    await page.getByRole("button", { name: "Open Input Monitoring settings" }).waitFor();
+    await assertNoAutomatedWcagViolations(page, "permission remediation state");
+
+    await page.goto(
+      "/?mockPlatform=macos&mockForeignSchemaV2=1&mockMacTargets=1&mockTargetControlNotGranted=1&mockCapabilityRequestDelayMs=500",
+    );
+    await page.getByRole("button", {
+      name: "MacBook editing macro, inactive schema v2 macos macro",
+    }).click();
+    await page.getByRole("button", { name: "Request Target control access" }).click();
+    await page.locator(".native-state.requestPending").waitFor();
+    await assertNoAutomatedWcagViolations(page, "inactive Mac first-run permission state");
+    await page.getByRole("button", { name: "Open Accessibility settings" }).waitFor();
+    await assertNoAutomatedWcagViolations(page, "inactive Mac settings remediation state");
+
+    await page.goto(
+      "/?mockPlatform=macos&mockForeignSchemaV2=1&mockMacTargets=1&mockTargetSelectionFailure=staleTarget",
+    );
+    await page.getByRole("button", {
+      name: "MacBook editing macro, inactive schema v2 macos macro",
+    }).click();
+    const target = page.getByRole("combobox", { name: "Mac target window" });
+    const value = await target.locator("option", { hasText: "Editor · Window 1" }).getAttribute("value");
+    await target.selectOption(value!);
+    await page.getByRole("alert").waitFor();
+    await assertNoAutomatedWcagViolations(page, "typed stale-target recovery state");
+
+    await page.goto("/");
+    await page.getByRole("button", { name: "Run", exact: true }).click();
+    await expect(page.locator(".status-bar")).toContainText("Playback: running");
+    await assertNoAutomatedWcagViolations(page, "active playback state");
+
+    await page.goto("/?mockPlatform=macos&mockCleanupUnverified=1");
+    await page.getByRole("button", { name: "Retry native status" }).waitFor();
+    await assertNoAutomatedWcagViolations(page, "cleanup-unverified recovery state");
+  });
 });
