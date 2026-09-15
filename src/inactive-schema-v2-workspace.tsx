@@ -84,6 +84,7 @@ export function InactiveSchemaV2Workspace({
   const [draftChanged, setDraftChanged] = useState(false);
   const selectionRevision = useRef(0);
   const targetSelectRef = useRef<HTMLSelectElement | null>(null);
+  const restoreTargetFocus = useRef(false);
 
   useEffect(() => {
     selectionRevision.current += 1;
@@ -129,6 +130,12 @@ export function InactiveSchemaV2Workspace({
     }
   }, [capabilities.targetControl.state, capabilities.userSession.state, original, selectionId]);
 
+  useEffect(() => {
+    if (selectionPending || !restoreTargetFocus.current) return;
+    restoreTargetFocus.current = false;
+    targetSelectRef.current?.focus();
+  }, [selectionPending]);
+
   const selectedStep = useMemo(
     () => draft?.steps.find((step) => step.id === selectedStepId) ?? null,
     [draft, selectedStepId],
@@ -172,8 +179,8 @@ export function InactiveSchemaV2Workspace({
       if (revision === selectionRevision.current) onError(error);
     } finally {
       if (revision === selectionRevision.current) {
+        restoreTargetFocus.current = true;
         setSelectionPending(false);
-        window.requestAnimationFrame(() => targetSelectRef.current?.focus());
       }
     }
   };

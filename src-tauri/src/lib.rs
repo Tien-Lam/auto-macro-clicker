@@ -260,12 +260,13 @@ use lifecycle::{RecordingInterruptionRuntime, RecordingPreviewRuntime};
 use model::{
     CapabilityRequestAttempts, CapabilityRequestKind, CapabilityStatus, EmergencyStopHotkeyStatus,
     EmergencyStopStatus, GamepadStatus, HotkeyCapabilityState, HotkeyRegistrationStatus,
-    InputCleanupState, MacosTargetIdentity, MacosTargetPlatform, MacroProfile,
-    PermissionCapabilityState, PlatformCapabilitySnapshot, PlatformSafetyStopStatus, PlaybackState,
-    PlaybackStatus, RecordingEdit, RecordingStatus, RuntimePlatform, SecureInputState,
-    TargetSelectionFailureKind, TargetSelectionOutcome, TargetWindow, TriggerHealthStatus,
-    TriggerSpec, UserSessionState,
+    InputCleanupState, MacroProfile, PermissionCapabilityState, PlatformCapabilitySnapshot,
+    PlatformSafetyStopStatus, PlaybackState, PlaybackStatus, RecordingEdit, RecordingStatus,
+    RuntimePlatform, SecureInputState, TargetSelectionFailureKind, TargetSelectionOutcome,
+    TargetWindow, TriggerHealthStatus, TriggerSpec, UserSessionState,
 };
+#[cfg(target_os = "macos")]
+use model::{MacosTargetIdentity, MacosTargetPlatform};
 use parking_lot::Mutex;
 use platform::Recorder;
 use playback::PlaybackRuntime;
@@ -600,6 +601,7 @@ fn list_macros(state: State<'_, AppState>) -> Result<Vec<MacroProfile>, String> 
     Ok(state.store.list())
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn classify_target_selection_failure(error: &str) -> TargetSelectionFailureKind {
     let normalized = error.to_ascii_lowercase();
     if normalized.contains("secure input") || normalized.contains("protected") {
@@ -634,6 +636,7 @@ fn classify_target_selection_failure(error: &str) -> TargetSelectionFailureKind 
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn valid_macos_discovery_target_id(value: &str) -> bool {
     value.strip_prefix("macos-target:").is_some_and(|opaque| {
         opaque.len() == 64 && opaque.bytes().all(|byte| byte.is_ascii_hexdigit())
