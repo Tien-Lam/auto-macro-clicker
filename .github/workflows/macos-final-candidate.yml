@@ -46,10 +46,6 @@ jobs:
 
       - name: Set up declared toolchains with mise
         uses: jdx/mise-action@v3
-        with:
-          tool_versions: |
-            rust 1.88.0
-            bun 1.3.14
 
       - name: Install frontend dependencies
         run: mise exec bun@1.3.14 -- bun install --frozen-lockfile

@@ -59,17 +59,19 @@ describe("macOS Phase 7 release contract", () => {
       source: "app-icon.svg",
       output: "icon.icns",
     });
-    expect(sha256(source)).toBe(iconManifest.sourceSha256);
+    expect(sha256(source.toString("utf8").replace(/\r\n/g, "\n"))).toBe(
+      iconManifest.sourceSha256,
+    );
     expect(sha256(icon)).toBe(iconManifest.outputSha256);
     expect(sha256(runtimeFallback)).toBe(iconManifest.runtimeFallbackSha256);
     expect(validateIcns(icon)).toEqual(expect.arrayContaining(["ic07", "ic08", "ic09", "ic10"]));
   });
 
   it("signs nested code deepest-first without using codesign --deep for signing", () => {
-    const app = "/stage/Auto Macro Clicker.app";
-    const helper = `${app}/Contents/Helpers/helper`;
-    const nestedApp = `${app}/Contents/PlugIns/Observer.app`;
-    const nestedExecutable = `${nestedApp}/Contents/MacOS/observer`;
+    const app = resolve("/stage/Auto Macro Clicker.app");
+    const helper = resolve(app, "Contents/Helpers/helper");
+    const nestedApp = resolve(app, "Contents/PlugIns/Observer.app");
+    const nestedExecutable = resolve(nestedApp, "Contents/MacOS/observer");
     expect(nestedCodeSigningOrder(app, [helper, nestedApp, nestedExecutable])).toEqual([
       nestedExecutable,
       helper,
