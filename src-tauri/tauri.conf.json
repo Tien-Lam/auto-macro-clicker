@@ -25,31 +25,10 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis"],
     "publisher": "Auto Macro Clicker",
     "homepage": "https://github.com/Tien-Lam/auto-macro-clicker",
     "category": "Utility",
-    "shortDescription": "Windows-first macro recorder and clicker",
-    "longDescription": "Auto Macro Clicker records, edits, and replays keyboard and mouse macros on Windows with focused-window playback, global hotkey and gamepad triggers, repeat modes, and local JSON storage.",
-    "icon": [
-      "icons/32x32.png",
-      "icons/128x128.png",
-      "icons/128x128@2x.png",
-      "icons/icon.ico"
-    ],
-    "windows": {
-      "allowDowngrades": false,
-      "webviewInstallMode": {
-        "type": "downloadBootstrapper",
-        "silent": true
-      },
-      "nsis": {
-        "installerIcon": "icons/icon.ico",
-        "uninstallerIcon": "icons/icon.ico",
-        "installMode": "currentUser",
-        "languages": ["English"],
-        "displayLanguageSelector": false
-      }
-    }
+    "icon": ["icons/icon.png"],
+    "createUpdaterArtifacts": false
   }
 }

@@ -447,13 +447,19 @@ impl AppState {
             app.clone(),
             capability_revision.clone(),
             Arc::new(move |reason| {
-                if let Err(error) = lifecycle_safety_stop.signal_platform_transition(reason) {
-                    eprintln!("failed to queue macOS lifecycle safety stop: {error}");
+                if lifecycle_safety_stop
+                    .signal_platform_transition(reason)
+                    .is_err()
+                {
+                    eprintln!("failed to queue macOS lifecycle safety stop");
                 }
             }),
             Arc::new(move |reason| {
-                if let Err(error) = permission_loss_safety_stop.signal_permission_loss(reason) {
-                    eprintln!("failed to queue macOS permission-loss safety stop: {error}");
+                if permission_loss_safety_stop
+                    .signal_permission_loss(reason)
+                    .is_err()
+                {
+                    eprintln!("failed to queue macOS permission-loss safety stop");
                 }
             }),
             capability_events.changed_handler(),
@@ -1831,8 +1837,8 @@ pub fn run() {
     app.run(|app_handle, event| {
         if matches!(event, tauri::RunEvent::ExitRequested { .. }) {
             if let Some(state) = app_handle.try_state::<AppState>() {
-                if let Err(error) = state.shutdown() {
-                    eprintln!("failed to cleanly stop native input during shutdown: {error}");
+                if state.shutdown().is_err() {
+                    eprintln!("failed to cleanly stop native input during shutdown");
                 }
             }
         }

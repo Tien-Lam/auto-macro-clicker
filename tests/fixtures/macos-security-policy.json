@@ -1,0 +1,173 @@
+{
+  "schemaVersion": 1,
+  "target": "aarch64-apple-darwin",
+  "directMacDependencies": [
+    {
+      "name": "block2",
+      "version": "0.6.2",
+      "license": "MIT",
+      "repository": "https://github.com/madsmtm/objc2",
+      "rustVersion": "1.71",
+      "hasBuildScript": false
+    },
+    {
+      "name": "dispatch2",
+      "version": "0.3.1",
+      "license": "Zlib OR Apache-2.0 OR MIT",
+      "repository": "https://github.com/madsmtm/objc2",
+      "rustVersion": "1.71",
+      "hasBuildScript": false
+    },
+    {
+      "name": "objc2",
+      "version": "0.6.4",
+      "license": "MIT",
+      "repository": "https://github.com/madsmtm/objc2",
+      "rustVersion": "1.71",
+      "hasBuildScript": true
+    },
+    {
+      "name": "objc2-app-kit",
+      "version": "0.3.2",
+      "license": "Zlib OR Apache-2.0 OR MIT",
+      "repository": "https://github.com/madsmtm/objc2",
+      "rustVersion": "1.71",
+      "hasBuildScript": false
+    },
+    {
+      "name": "objc2-application-services",
+      "version": "0.3.2",
+      "license": "Zlib OR Apache-2.0 OR MIT",
+      "repository": "https://github.com/madsmtm/objc2",
+      "rustVersion": "1.71",
+      "hasBuildScript": false
+    },
+    {
+      "name": "objc2-core-foundation",
+      "version": "0.3.2",
+      "license": "Zlib OR Apache-2.0 OR MIT",
+      "repository": "https://github.com/madsmtm/objc2",
+      "rustVersion": "1.71",
+      "hasBuildScript": false
+    },
+    {
+      "name": "objc2-core-graphics",
+      "version": "0.3.2",
+      "license": "Zlib OR Apache-2.0 OR MIT",
+      "repository": "https://github.com/madsmtm/objc2",
+      "rustVersion": "1.71",
+      "hasBuildScript": false
+    },
+    {
+      "name": "objc2-foundation",
+      "version": "0.3.2",
+      "license": "MIT",
+      "repository": "https://github.com/madsmtm/objc2",
+      "rustVersion": "1.71",
+      "hasBuildScript": false
+    }
+  ],
+  "advisories": [
+    {
+      "id": "RUSTSEC-2024-0370",
+      "package": "proc-macro-error",
+      "version": "1.0.4",
+      "kind": "unmaintained",
+      "targetReachable": false,
+      "disposition": "Linux GTK build dependency retained in the cross-platform lockfile; absent from the macOS graph."
+    },
+    {
+      "id": "RUSTSEC-2024-0429",
+      "package": "glib",
+      "version": "0.18.5",
+      "kind": "unsound",
+      "targetReachable": false,
+      "disposition": "Linux GTK runtime dependency retained in the cross-platform lockfile; absent from the macOS graph."
+    },
+    {
+      "id": "RUSTSEC-2025-0075",
+      "package": "unic-char-range",
+      "version": "0.9.0",
+      "kind": "unmaintained",
+      "targetReachable": true,
+      "disposition": "Reachable through Tauri's urlpattern parser; no patched release exists, so the exact transitive version is monitored and any vulnerability remains blocking."
+    },
+    {
+      "id": "RUSTSEC-2025-0080",
+      "package": "unic-common",
+      "version": "0.9.0",
+      "kind": "unmaintained",
+      "targetReachable": true,
+      "disposition": "Reachable through Tauri's urlpattern parser; no patched release exists, so the exact transitive version is monitored and any vulnerability remains blocking."
+    },
+    {
+      "id": "RUSTSEC-2025-0081",
+      "package": "unic-char-property",
+      "version": "0.9.0",
+      "kind": "unmaintained",
+      "targetReachable": true,
+      "disposition": "Reachable through Tauri's urlpattern parser; no patched release exists, so the exact transitive version is monitored and any vulnerability remains blocking."
+    },
+    {
+      "id": "RUSTSEC-2025-0098",
+      "package": "unic-ucd-version",
+      "version": "0.9.0",
+      "kind": "unmaintained",
+      "targetReachable": true,
+      "disposition": "Reachable through Tauri's urlpattern parser; no patched release exists, so the exact transitive version is monitored and any vulnerability remains blocking."
+    },
+    {
+      "id": "RUSTSEC-2025-0100",
+      "package": "unic-ucd-ident",
+      "version": "0.9.0",
+      "kind": "unmaintained",
+      "targetReachable": true,
+      "disposition": "Reachable through Tauri's urlpattern parser; no patched release exists, so the exact transitive version is monitored and any vulnerability remains blocking."
+    }
+  ],
+  "allowedSystemLibraryPrefixes": [
+    "/System/Library/Frameworks/",
+    "/usr/lib/"
+  ],
+  "licensePolicy": {
+    "allowedExpressions": [
+      "(MIT OR Apache-2.0) AND Unicode-3.0",
+      "0BSD OR MIT OR Apache-2.0",
+      "Apache-2.0",
+      "Apache-2.0 / MIT",
+      "Apache-2.0 AND MIT",
+      "Apache-2.0 OR MIT",
+      "Apache-2.0/MIT",
+      "BSD-3-Clause",
+      "BSD-3-Clause AND MIT",
+      "BSD-3-Clause/MIT",
+      "CC0-1.0 OR MIT-0 OR Apache-2.0",
+      "MIT",
+      "MIT OR Apache-2.0",
+      "MIT OR Apache-2.0 OR Zlib",
+      "MIT OR Zlib OR Apache-2.0",
+      "MIT/Apache-2.0",
+      "MPL-2.0",
+      "Unicode-3.0",
+      "Unlicense OR MIT",
+      "Unlicense/MIT",
+      "Zlib",
+      "Zlib OR Apache-2.0 OR MIT"
+    ],
+    "sourceNoticeExpressions": [
+      "MPL-2.0"
+    ],
+    "finalLegalApprovalIssue": "TIE-265"
+  },
+  "privacy": {
+    "telemetryEnabled": false,
+    "crashReportingEnabled": false,
+    "recordingsRemainLocal": true,
+    "sensitiveFieldsExcludedFromDiagnostics": [
+      "captured keys and characters",
+      "window titles",
+      "executable paths",
+      "complete macros"
+    ]
+  }
+}

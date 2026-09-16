@@ -1,6 +1,9 @@
 # Auto Macro Clicker
 
-Windows-first desktop macro recorder built with Tauri 2, Rust, React, TypeScript, Vite, and Bun.
+Desktop macro recorder built with Tauri 2, Rust, React, TypeScript, Vite, and Bun.
+Windows is the only supported release platform. macOS implementation and
+distribution automation are staged for validation but are not supported or
+published.
 
 ## Development
 
@@ -13,6 +16,10 @@ bun run build
 ```
 
 `bun run build` produces the Windows release executable and configured NSIS installer under `src-tauri/target/release/`.
+
+The macOS app/DMG fixture and private candidate procedures are documented in
+[macOS Distribution](docs/MACOS_DISTRIBUTION.md). They keep publishing and
+support claims disabled until the live Final Phase gates pass.
 
 See [Testing](docs/TESTING.md) for focused checks and the interactive native-input harness.
 
@@ -47,4 +54,5 @@ See [Testing](docs/TESTING.md) for focused checks and the interactive native-inp
 - [Testing and acceptance](docs/TESTING.md)
 - [Macro JSON compatibility](docs/macro-schema.md)
 - [Windows packaging and release](docs/WINDOWS_DISTRIBUTION.md)
+- [Staged macOS packaging and release validation](docs/MACOS_DISTRIBUTION.md)
 - [Security policy](SECURITY.md)

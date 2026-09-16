@@ -18,15 +18,26 @@ Browser E2E does not exercise Tauri, Windows hooks, `SendInput`, real hotkey reg
 
 Required CI keeps PowerShell parsing in the Windows frontend job. Its blocking
 macOS job uses the declared mise-managed Bun and Rust versions to type-check,
-unit-test, and build the renderer; compile both Apple architecture targets; run
-native-host Clippy and Rust tests; and build an unsigned release `.app`. The
-bounded app-bundle smoke validates metadata and executable layout, rejects a
+unit-test, audit, and build the renderer; compile both Apple architecture targets;
+run native-host Clippy and Rust tests; and build unsigned release `.app` and DMG
+fixtures for Apple Silicon. The bounded app-bundle smoke validates metadata and executable layout, rejects a
 provisioning profile or certificate-backed signature, launches the bundled
 executable, requires the React workbench to mount and complete IPC hydration in
 the main production WKWebView, writes an automated readiness receipt, and
 requires bounded termination. It does not use
 AppleScript, request TCC permissions, post native events, or establish live
 native-input support.
+
+The distribution fixture gate additionally verifies macOS 14.0 metadata, ICNS
+contents, Apple Silicon-only architecture, nested-code inventory, system-only
+Mach-O links, mounted DMG contents, the Applications symlink, an ad-hoc
+hardened-runtime signature with empty app entitlements, and an exact SHA-256
+manifest. It runs the locked Bun advisory audit and a pinned mise-managed
+`cargo-audit`, then validates every Rust warning against the target-resolved
+maintenance policy. Its generated receipts keep Developer ID, notarization,
+Gatekeeper, clean-install, live privacy, and release eligibility false. See
+[macOS Distribution](MACOS_DISTRIBUTION.md) for evidence classes and the dormant
+credentialed pipeline.
 
 The macOS Rust tier also exercises nonprompting public TCC preflight, permission
 loss routing, Privacy & Security remediation mapping, the public Secure Input
@@ -168,6 +179,7 @@ Keep these contracts in tests rather than expanding this document with case-by-c
 - Use [Native Input Acceptance](native-input-acceptance.md) when recording, playback, targeting, triggers, cancellation, or shutdown behavior changes. Record the commit, environment, and per-item results with the review or release evidence.
 - Use the read-only [Adversarial Review](reviews/adversarial-review.md) for broad architectural, native-input, persistence, security-sensitive, or release-candidate changes.
 - Packaging changes and release candidates use the hosted `Windows Installer Smoke` workflow plus [Windows Installer Acceptance](windows-installer-acceptance.md). Signing is verified separately with `signtool`.
+- macOS packaging uses the autonomous unsigned/ad-hoc gate and the procedures in [macOS Distribution](MACOS_DISTRIBUTION.md). The credentialed workflow, clean-user install, TCC/Gatekeeper observations, minimum-OS and Intel hardware, and human approval remain Final Phase work.
 - Accessibility automation and its manual-review boundary are documented in [Accessibility](ACCESSIBILITY.md).
 
 Do not run `scripts/windows-installer-smoke.ps1` unattended on a normal workstation profile; it installs and uninstalls application state. Full packaging requirements are in [Windows Distribution](WINDOWS_DISTRIBUTION.md#release-checklist).

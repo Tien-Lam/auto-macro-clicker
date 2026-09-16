@@ -1,0 +1,135 @@
+name: macOS Final Candidate (disabled)
+
+on:
+  workflow_dispatch:
+    inputs:
+      final_phase_authorization:
+        description: Enter TIE-265 to authorize the credentialed candidate gate
+        required: true
+        type: string
+
+permissions:
+  checks: read
+  contents: read
+
+concurrency:
+  group: macos-final-candidate-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  candidate:
+    name: Sign, notarize, staple, and verify without publishing
+    if: inputs.final_phase_authorization == 'TIE-265' && github.ref == 'refs/heads/main'
+    runs-on: macos-15
+    environment: macos-final-candidate
+
+    steps:
+      - name: Checkout exact source
+        uses: actions/checkout@v6
+
+      - name: Require the exact main commit to have passed Required CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "${GITHUB_REF}" = refs/heads/main
+          test "$(git rev-parse HEAD)" = "${GITHUB_SHA}"
+          test "$(git rev-parse origin/main)" = "${GITHUB_SHA}"
+          required_conclusion="$(
+            gh api --paginate \
+              -H 'Accept: application/vnd.github+json' \
+              "/repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/check-runs?filter=latest&per_page=100" \
+              --jq '.check_runs[] | select(.name == "Required CI") | .conclusion' |
+              tail -n 1
+          )"
+          test "${required_conclusion}" = success
+
+      - name: Set up declared toolchains with mise
+        uses: jdx/mise-action@v3
+        with:
+          tool_versions: |
+            rust 1.88.0
+            bun 1.3.14
+
+      - name: Install frontend dependencies
+        run: mise exec bun@1.3.14 -- bun install --frozen-lockfile
+
+      - name: Build Apple Silicon app fixture without credentials
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "14.0"
+        run: |
+          test "$(uname -m)" = arm64
+          mise exec bun@1.3.14 rust@1.88.0 -- bunx tauri build --target aarch64-apple-darwin --bundles app --no-sign --ci
+
+      - name: Load ephemeral Developer ID and notary credentials
+        shell: zsh {0}
+        env:
+          CERTIFICATE_BASE64: ${{ secrets.AMC_MACOS_CERTIFICATE_BASE64 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.AMC_MACOS_CERTIFICATE_PASSWORD }}
+          SIGNING_IDENTITY: ${{ secrets.AMC_MACOS_SIGNING_IDENTITY }}
+          TEAM_ID: ${{ secrets.AMC_MACOS_TEAM_ID }}
+          NOTARY_KEY_BASE64: ${{ secrets.AMC_MACOS_NOTARY_KEY_BASE64 }}
+          NOTARY_KEY_ID: ${{ secrets.AMC_MACOS_NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.AMC_MACOS_NOTARY_ISSUER }}
+          FINAL_APPROVAL: ${{ secrets.AMC_MACOS_FINAL_APPROVAL }}
+        run: |
+          set -euo pipefail
+          for secret_name in CERTIFICATE_BASE64 CERTIFICATE_PASSWORD SIGNING_IDENTITY TEAM_ID NOTARY_KEY_BASE64 NOTARY_KEY_ID NOTARY_ISSUER FINAL_APPROVAL; do
+            [[ -n "${(P)secret_name:-}" ]] || { print -u2 "Missing required Final Phase credential: ${secret_name}"; exit 1; }
+          done
+          [[ "${FINAL_APPROVAL}" == TIE-265 ]] || { print -u2 "Final Phase environment approval is invalid."; exit 1; }
+          print "::add-mask::${SIGNING_IDENTITY}"
+          print "::add-mask::${TEAM_ID}"
+          readonly keychain_path="${RUNNER_TEMP}/auto-macro-clicker-final.keychain-db"
+          readonly keychain_password="$(uuidgen)$(uuidgen)"
+          readonly certificate_path="${RUNNER_TEMP}/auto-macro-clicker-final.p12"
+          readonly notary_key_path="${RUNNER_TEMP}/auto-macro-clicker-final-notary-key.p8"
+          printenv CERTIFICATE_BASE64 | base64 --decode > "${certificate_path}"
+          printenv NOTARY_KEY_BASE64 | base64 --decode > "${notary_key_path}"
+          chmod 600 "${certificate_path}" "${notary_key_path}"
+          security create-keychain -p "${keychain_password}" "${keychain_path}"
+          security set-keychain-settings -lut 21600 "${keychain_path}"
+          security unlock-keychain -p "${keychain_password}" "${keychain_path}"
+          security import "${certificate_path}" -k "${keychain_path}" -P "${CERTIFICATE_PASSWORD}" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "${keychain_password}" "${keychain_path}"
+          security find-identity -v -p codesigning "${keychain_path}" | grep -F -- "\"${SIGNING_IDENTITY}\"" >/dev/null
+          xcrun notarytool store-credentials auto-macro-clicker-final \
+            --key "${notary_key_path}" \
+            --key-id "${NOTARY_KEY_ID}" \
+            --issuer "${NOTARY_ISSUER}" \
+            --keychain "${keychain_path}"
+          print "AMC_FINAL_KEYCHAIN=${keychain_path}" >> "${GITHUB_ENV}"
+
+      - name: Produce and verify credentialed candidate
+        env:
+          AMC_MACOS_RELEASE_AUTHORIZED: TIE-265
+          AMC_MACOS_BUILD_COMMIT: ${{ github.sha }}
+          AMC_MACOS_SIGNING_IDENTITY: ${{ secrets.AMC_MACOS_SIGNING_IDENTITY }}
+          AMC_MACOS_TEAM_ID: ${{ secrets.AMC_MACOS_TEAM_ID }}
+          AMC_MACOS_NOTARY_PROFILE: auto-macro-clicker-final
+        run: |
+          AMC_MACOS_NOTARY_KEYCHAIN="${AMC_FINAL_KEYCHAIN}" mise exec bun@1.3.14 -- bun scripts/macos-release-candidate.ts \
+            --app 'src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Auto Macro Clicker.app' \
+            --output-dir "${RUNNER_TEMP}/auto-macro-clicker-candidate"
+
+      - name: Preserve private review candidate without publishing
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-final-candidate-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/auto-macro-clicker-candidate/*.dmg
+            ${{ runner.temp }}/auto-macro-clicker-candidate/SHA256SUMS
+            ${{ runner.temp }}/auto-macro-clicker-candidate/candidate-receipt.json
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Remove ephemeral credentials
+        if: always()
+        shell: zsh {0}
+        run: |
+          keychain_path="${RUNNER_TEMP}/auto-macro-clicker-final.keychain-db"
+          if [[ -f "${keychain_path}" ]]; then
+            security delete-keychain "${keychain_path}" || true
+          fi
+          rm -f "${RUNNER_TEMP}/auto-macro-clicker-final.p12"
+          rm -f "${RUNNER_TEMP}/auto-macro-clicker-final-notary-key.p8"

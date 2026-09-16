@@ -1,0 +1,13 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "targets": ["app", "dmg"],
+    "shortDescription": "Local macro editor with staged macOS support",
+    "longDescription": "Auto Macro Clicker provides local macro editing and an experimental foreground-only macOS backend. Native macOS recording, playback, triggers, distribution, and support remain disabled until the final signed-candidate validation gate passes.",
+    "icon": ["icons/icon.icns"],
+    "macOS": {
+      "minimumSystemVersion": "14.0",
+      "entitlements": "macos/Entitlements.plist"
+    }
+  }
+}

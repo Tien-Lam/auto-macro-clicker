@@ -1,0 +1,76 @@
+{
+  "schemaVersion": 1,
+  "cases": [
+    {
+      "id": "accepted-response-remains-simulated",
+      "evidenceType": "simulated",
+      "response": { "id": "00000000-0000-4000-8000-000000000001", "status": "Accepted" },
+      "submittedArtifactSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "verifiedArtifactSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "responseSource": "currentProcess",
+      "stapleValidated": true,
+      "expectedOutcome": "simulatedAccepted"
+    },
+    {
+      "id": "rejected-response",
+      "evidenceType": "simulated",
+      "response": { "id": "00000000-0000-4000-8000-000000000002", "status": "Invalid" },
+      "submittedArtifactSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "verifiedArtifactSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "responseSource": "currentProcess",
+      "stapleValidated": false,
+      "expectedOutcome": "rejected"
+    },
+    {
+      "id": "notary-timeout",
+      "evidenceType": "simulated",
+      "response": null,
+      "submittedArtifactSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "verifiedArtifactSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "responseSource": "currentProcess",
+      "timedOut": true,
+      "stapleValidated": false,
+      "expectedOutcome": "timedOut"
+    },
+    {
+      "id": "malformed-response",
+      "evidenceType": "simulated",
+      "response": "not-json",
+      "submittedArtifactSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "verifiedArtifactSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "responseSource": "currentProcess",
+      "stapleValidated": false,
+      "expectedOutcome": "malformedResponse"
+    },
+    {
+      "id": "artifact-changed-after-submit",
+      "evidenceType": "simulated",
+      "response": { "id": "00000000-0000-4000-8000-000000000003", "status": "Accepted" },
+      "submittedArtifactSha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "verifiedArtifactSha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "responseSource": "currentProcess",
+      "stapleValidated": true,
+      "expectedOutcome": "artifactMismatch"
+    },
+    {
+      "id": "accepted-without-ticket",
+      "evidenceType": "simulated",
+      "response": { "id": "00000000-0000-4000-8000-000000000004", "status": "Accepted" },
+      "submittedArtifactSha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "verifiedArtifactSha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "responseSource": "currentProcess",
+      "stapleValidated": false,
+      "expectedOutcome": "missingTicket"
+    },
+    {
+      "id": "cached-accepted-response",
+      "evidenceType": "simulated",
+      "response": { "id": "00000000-0000-4000-8000-000000000005", "status": "Accepted" },
+      "submittedArtifactSha256": "2222222222222222222222222222222222222222222222222222222222222222",
+      "verifiedArtifactSha256": "2222222222222222222222222222222222222222222222222222222222222222",
+      "responseSource": "cache",
+      "stapleValidated": true,
+      "expectedOutcome": "cachedResultRefused"
+    }
+  ]
+}

@@ -1,0 +1,288 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+import baseConfig from "../../src-tauri/tauri.conf.json";
+import macosConfig from "../../src-tauri/tauri.macos.conf.json";
+import windowsConfig from "../../src-tauri/tauri.windows.conf.json";
+import iconManifest from "../../src-tauri/icons/icon.icns.json";
+import fixtureDefinition from "../fixtures/macos-release-notary-cases.json";
+import securityPolicy from "../fixtures/macos-security-policy.json";
+import { generateMacosSecurityEvidence } from "../../scripts/generate-macos-security-evidence";
+import { runCredentialedMacosCandidate } from "../../scripts/macos-release-candidate";
+import { verifyMacosDistributionFixture } from "../../scripts/verify-macos-distribution-fixture";
+import {
+  buildReleaseCommandPlan,
+  createSha256Manifest,
+  evaluateCredentialedCandidate,
+  evaluateNotaryFixture,
+  nestedCodeSigningOrder,
+  redactSecrets,
+  sha256,
+  validateCredentialInputs,
+  validateDesignatedRequirement,
+  validateDistributionConfiguration,
+  validateIcns,
+  validateSystemLibraries,
+  verifySha256Manifest,
+  type CredentialedCandidateEvidence,
+  type NotaryFixtureCase,
+} from "../../scripts/lib/macos-release-contract";
+
+const repositoryRoot = resolve(import.meta.dirname, "../..");
+
+describe("macOS Phase 7 release contract", () => {
+  it("exposes the credentialed runner without executing it during deterministic tests", () => {
+    expect(runCredentialedMacosCandidate).toBeTypeOf("function");
+    expect(verifyMacosDistributionFixture).toBeTypeOf("function");
+    expect(generateMacosSecurityEvidence).toBeTypeOf("function");
+  });
+  it("keeps platform bundle configuration separate and support claims disabled", () => {
+    const entitlements = readFileSync(
+      resolve(repositoryRoot, "src-tauri/macos/Entitlements.plist"),
+      "utf8",
+    );
+    expect(() =>
+      validateDistributionConfiguration(baseConfig, windowsConfig, macosConfig, entitlements),
+    ).not.toThrow();
+    expect(windowsConfig.bundle.targets).toEqual(["nsis"]);
+    expect(macosConfig.bundle.targets).toEqual(["app", "dmg"]);
+  });
+
+  it("binds the generated ICNS to canonical artwork and required desktop sizes", () => {
+    const source = readFileSync(resolve(repositoryRoot, "src-tauri/icons/app-icon.svg"));
+    const icon = readFileSync(resolve(repositoryRoot, "src-tauri/icons/icon.icns"));
+    const runtimeFallback = readFileSync(resolve(repositoryRoot, "src-tauri/icons/icon.png"));
+    expect(iconManifest).toMatchObject({
+      schemaVersion: 1,
+      generator: "@tauri-apps/cli icon",
+      generatorVersion: "2.11.4",
+      source: "app-icon.svg",
+      output: "icon.icns",
+    });
+    expect(sha256(source)).toBe(iconManifest.sourceSha256);
+    expect(sha256(icon)).toBe(iconManifest.outputSha256);
+    expect(sha256(runtimeFallback)).toBe(iconManifest.runtimeFallbackSha256);
+    expect(validateIcns(icon)).toEqual(expect.arrayContaining(["ic07", "ic08", "ic09", "ic10"]));
+  });
+
+  it("signs nested code deepest-first without using codesign --deep for signing", () => {
+    const app = "/stage/Auto Macro Clicker.app";
+    const helper = `${app}/Contents/Helpers/helper`;
+    const nestedApp = `${app}/Contents/PlugIns/Observer.app`;
+    const nestedExecutable = `${nestedApp}/Contents/MacOS/observer`;
+    expect(nestedCodeSigningOrder(app, [helper, nestedApp, nestedExecutable])).toEqual([
+      nestedExecutable,
+      helper,
+      nestedApp,
+    ]);
+
+    const plan = buildReleaseCommandPlan({
+      appPath: app,
+      dmgPath: "/stage/Auto Macro Clicker.dmg",
+      entitlementsPath: "/repo/src-tauri/macos/Entitlements.plist",
+      identity: "Developer ID Application: Example (ABCDEFGHIJ)",
+      keychainProfile: "notary-profile",
+      keychainPath: "/private/tmp/private-notary.keychain-db",
+      nestedCodePaths: [helper, nestedApp, nestedExecutable],
+    });
+    const signing = plan.filter((entry) => entry.program === "codesign" && entry.args.includes("--sign"));
+    expect(signing.map((entry) => entry.args[entry.args.length - 1])).toEqual([
+      nestedExecutable,
+      helper,
+      nestedApp,
+      app,
+      "/stage/Auto Macro Clicker.dmg",
+    ]);
+    expect(signing.every((entry) => !entry.args.includes("--deep"))).toBe(true);
+    expect(signing.slice(0, -1).every((entry) => entry.args.includes("runtime"))).toBe(true);
+    expect(signing.every((entry) => entry.args.includes("--keychain"))).toBe(true);
+    const nestedSigning = plan.filter((entry) => entry.purpose === "sign nested code");
+    const appSigning = plan.find((entry) => entry.purpose === "sign application bundle");
+    expect(nestedSigning.every((entry) => !entry.args.includes("--entitlements"))).toBe(true);
+    expect(appSigning?.args).toContain("--entitlements");
+    expect(plan.some((entry) => entry.purpose === "submit and poll notarization")).toBe(true);
+    expect(plan.some((entry) => entry.purpose === "validate notarization ticket")).toBe(true);
+    expect(JSON.stringify(plan.map((entry) => entry.redactedArgs))).not.toContain("notary-profile");
+    expect(JSON.stringify(plan.map((entry) => entry.redactedArgs))).not.toContain("private-notary");
+  });
+
+  it("rejects signing paths that escape the staged app", () => {
+    expect(() => nestedCodeSigningOrder("/stage/App.app", ["/stage/Other.app"])).toThrow(
+      "escapes the app bundle",
+    );
+  });
+
+  it("accepts only a matching Developer ID identity and keychain profile reference", () => {
+    expect(() =>
+      validateCredentialInputs(
+        "Developer ID Application: Example Company (ABCDEFGHIJ)",
+        "auto-macro-clicker-notary",
+        "ABCDEFGHIJ",
+      ),
+    ).not.toThrow();
+    expect(() => validateCredentialInputs("-", "profile", "ABCDEFGHIJ")).toThrow(
+      "Developer ID Application",
+    );
+    expect(() =>
+      validateCredentialInputs(
+        "Developer ID Application: Example Company (ABCDEFGHIJ)",
+        "raw password with spaces",
+        "ABCDEFGHIJ",
+      ),
+    ).toThrow("keychain profile name");
+  });
+
+  it("covers every simulated notary failure without making fixtures releasable", () => {
+    expect(fixtureDefinition.schemaVersion).toBe(1);
+    const results = fixtureDefinition.cases.map((entry) =>
+      evaluateNotaryFixture(entry as NotaryFixtureCase),
+    );
+    expect(results.map((result) => result.outcome)).toEqual([
+      "simulatedAccepted",
+      "rejected",
+      "timedOut",
+      "malformedResponse",
+      "artifactMismatch",
+      "missingTicket",
+      "cachedResultRefused",
+    ]);
+    expect(results.every((result) => !result.candidateReadyForFinalValidation)).toBe(true);
+    expect(results.every((result) => !result.releaseEligible)).toBe(true);
+    expect(results.every((result) => result.finalPhaseIssue === "TIE-265")).toBe(true);
+  });
+
+  it("requires all exact live evidence while still reserving release approval", () => {
+    const evidence: CredentialedCandidateEvidence = {
+      schemaVersion: 1,
+      evidenceType: "credentialedLive",
+      sourceCommit: "a".repeat(40),
+      sourceTreeClean: true,
+      bundleIdentifier: "com.automacroclicker.desktop",
+      minimumSystemVersion: "14.0",
+      architectures: ["arm64"],
+      identityClass: "developerId",
+      expectedTeamIdentifier: "ABCDEFGHIJ",
+      observedTeamIdentifier: "ABCDEFGHIJ",
+      hardenedRuntime: true,
+      entitlements: [],
+      nestedCodeVerified: true,
+      designatedRequirementVerified: true,
+      systemLibrariesOnly: true,
+      privateMaterialBundled: false,
+      checksumVerified: true,
+      notaryResponseSource: "currentProcess",
+      notaryStatus: "Accepted",
+      notarySubmissionId: "00000000-0000-4000-8000-000000000001",
+      submittedArtifactSha256: "b".repeat(64),
+      verifiedArtifactSha256: "b".repeat(64),
+      stapledArtifactSha256: "c".repeat(64),
+      copiedArtifactSha256: "c".repeat(64),
+      checksumArtifactSha256: "c".repeat(64),
+      stapleValidated: true,
+      gatekeeperAccepted: true,
+      secretsLeaked: false,
+    };
+    expect(evaluateCredentialedCandidate(evidence)).toEqual({
+      candidateReadyForFinalValidation: true,
+      releaseEligible: false,
+      finalPhaseIssue: "TIE-265",
+      failures: [],
+    });
+    expect(
+      evaluateCredentialedCandidate({ ...evidence, evidenceType: "credentialedLive", notaryResponseSource: "cache" }),
+    ).toMatchObject({ candidateReadyForFinalValidation: false, releaseEligible: false });
+
+    const unsafeVariants: Array<[Partial<CredentialedCandidateEvidence>, string]> = [
+      [{ sourceCommit: "short" }, "source commit is not exact"],
+      [{ sourceTreeClean: false }, "source tree is dirty"],
+      [{ identityClass: "development" }, "Developer ID identity missing"],
+      [{ observedTeamIdentifier: "ZZZZZZZZZZ" }, "team identity mismatch"],
+      [{ hardenedRuntime: false }, "hardened runtime missing"],
+      [{ entitlements: ["com.apple.security.get-task-allow"] }, "unexpected entitlements present"],
+      [{ nestedCodeVerified: false }, "nested code is unverified"],
+      [{ designatedRequirementVerified: false }, "designated requirement is unverified"],
+      [{ systemLibrariesOnly: false }, "non-system linked library detected"],
+      [{ privateMaterialBundled: true }, "private material is bundled"],
+      [{ checksumVerified: false }, "checksum is unverified"],
+      [{ notaryStatus: "Invalid" }, "notarization not accepted"],
+      [{ verifiedArtifactSha256: "c".repeat(64) }, "artifact digest mismatch"],
+      [{ copiedArtifactSha256: "d".repeat(64) }, "final artifact digest mismatch"],
+      [{ checksumArtifactSha256: "d".repeat(64) }, "final artifact digest mismatch"],
+      [{ stapleValidated: false }, "notarization ticket missing"],
+      [{ gatekeeperAccepted: false }, "Gatekeeper assessment failed"],
+      [{ secretsLeaked: true }, "secret leakage detected"],
+    ];
+    for (const [override, expectedFailure] of unsafeVariants) {
+      expect(evaluateCredentialedCandidate({ ...evidence, ...override }).failures).toContain(
+        expectedFailure,
+      );
+    }
+  });
+
+  it("redacts every supplied secret without changing ordinary evidence", () => {
+    const text = "identity=secret-identity profile=profile-token status=Accepted";
+    expect(redactSecrets(text, ["secret-identity", "profile-token"])).toBe(
+      "identity=<redacted> profile=<redacted> status=Accepted",
+    );
+  });
+
+  it("creates exact checksums and refuses artifact substitution", () => {
+    const entries = [{ name: "Auto Macro Clicker_1.1.0_aarch64.dmg", sha256: "a".repeat(64) }];
+    const manifest = createSha256Manifest(entries);
+    expect(manifest).toBe(`${"a".repeat(64)}  Auto Macro Clicker_1.1.0_aarch64.dmg\n`);
+    expect(() => verifySha256Manifest(manifest, entries)).not.toThrow();
+    expect(() =>
+      verifySha256Manifest(manifest, [{ ...entries[0], sha256: "b".repeat(64) }]),
+    ).toThrow("checksum manifest mismatch");
+    expect(() => createSha256Manifest([{ name: "../escape.dmg", sha256: "a".repeat(64) }])).toThrow(
+      "safe basename",
+    );
+  });
+
+  it("binds Developer ID requirements and linked code to reviewed system paths", () => {
+    expect(() =>
+      validateDesignatedRequirement(
+        'designated => identifier "com.automacroclicker.desktop" and anchor apple generic and certificate leaf[subject.OU] = "ABCDEFGHIJ"',
+        "com.automacroclicker.desktop",
+        "ABCDEFGHIJ",
+      ),
+    ).not.toThrow();
+    expect(() =>
+      validateDesignatedRequirement(
+        'designated => identifier "com.example.substitute" and anchor apple generic',
+        "com.automacroclicker.desktop",
+        "ABCDEFGHIJ",
+      ),
+    ).toThrow("does not bind");
+    expect(() =>
+      validateSystemLibraries(
+        ["/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit", "/usr/lib/libSystem.B.dylib"],
+        securityPolicy.allowedSystemLibraryPrefixes,
+      ),
+    ).not.toThrow();
+    expect(() =>
+      validateSystemLibraries(["/tmp/injected.dylib"], securityPolicy.allowedSystemLibraryPrefixes),
+    ).toThrow("non-system");
+  });
+
+  it("keeps every reviewed advisory explicit and every privacy support claim disabled", () => {
+    expect(securityPolicy.schemaVersion).toBe(1);
+    expect(new Set(securityPolicy.advisories.map((entry) => entry.id)).size).toBe(
+      securityPolicy.advisories.length,
+    );
+    expect(securityPolicy.advisories.some((entry) => entry.targetReachable)).toBe(true);
+    expect(securityPolicy.advisories.some((entry) => !entry.targetReachable)).toBe(true);
+    expect(securityPolicy.licensePolicy).toMatchObject({
+      sourceNoticeExpressions: ["MPL-2.0"],
+      finalLegalApprovalIssue: "TIE-265",
+    });
+    expect(new Set(securityPolicy.licensePolicy.allowedExpressions).size).toBe(
+      securityPolicy.licensePolicy.allowedExpressions.length,
+    );
+    expect(securityPolicy.privacy).toMatchObject({
+      telemetryEnabled: false,
+      crashReportingEnabled: false,
+      recordingsRemainLocal: true,
+    });
+  });
+});
