@@ -635,6 +635,23 @@ export interface PlaybackStatus {
   macroId: string | null;
 }
 
+export interface FinalCandidateGateState {
+  enabled: boolean;
+  gate: string;
+  nativeRecording: boolean;
+  selectedWindowPlayback: boolean;
+  globalPlayback: boolean;
+  storageActivation: boolean;
+}
+
+export interface FinalCandidateRecordingStatus {
+  active: boolean;
+  draftRetained: boolean;
+  sessionId: string | null;
+  macroProfile: InspectedSchemaV2MacroProfile | null;
+  steps: readonly SchemaV2InputStep[];
+}
+
 export interface RecordingStatus {
   active: boolean;
   macroId: string | null;

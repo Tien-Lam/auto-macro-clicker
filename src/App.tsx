@@ -29,6 +29,7 @@ import {
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   exportInactiveSchemaV2,
+  getFinalCandidateGateState,
   getPlatformCapabilities,
   importSchemaV2,
   inspectMacroImport,
@@ -73,6 +74,7 @@ import type {
   CapabilityRequestKind,
   EmergencyStopHotkeyStatus,
   EmergencyStopStatus,
+  FinalCandidateGateState,
   GamepadStatus,
   HotkeyRegistrationStatus,
   InactiveSchemaV2MacroSummary,
@@ -188,6 +190,15 @@ type StepEditorContext =
   | { mode: "edit"; stepId: string }
   | { mode: "insert"; index: number };
 
+const disabledFinalCandidateGate: FinalCandidateGateState = {
+  enabled: false,
+  gate: "disabled",
+  nativeRecording: false,
+  selectedWindowPlayback: false,
+  globalPlayback: false,
+  storageActivation: false,
+};
+
 export default function App() {
   const [macros, setMacros] = useState<MacroProfile[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -226,6 +237,7 @@ export default function App() {
   const [recording, setRecording] = useState(false);
   const [recordingInterruptedReason, setRecordingInterruptedReason] = useState<string | null>(null);
   const [recordingPending, setRecordingPending] = useState(false);
+  const [candidateRecordingBlocked, setCandidateRecordingBlocked] = useState(false);
   const [playbackPending, setPlaybackPending] = useState(false);
   const [recordedPreview, setRecordedPreview] = useState<InputStep[]>([]);
   const [playback, setPlayback] = useState<PlaybackStatus>({
@@ -240,6 +252,9 @@ export default function App() {
   });
   const [platformCapabilities, setPlatformCapabilities] = useState<PlatformCapabilitySnapshot>(() =>
     failClosedPlatformCapabilities("Native capabilities have not loaded yet."),
+  );
+  const [finalCandidateGate, setFinalCandidateGate] = useState<FinalCandidateGateState>(
+    disabledFinalCandidateGate,
   );
   const [status, setStatus] = useState("Ready");
   const [statusKind, setStatusKind] = useState<StatusKind>("info");
@@ -480,6 +495,7 @@ export default function App() {
       loadedEmergencyHotkey,
       loadedTriggerHealth,
       loadedSchemaV2Upgrade,
+      loadedFinalCandidateGate,
     ] = await Promise.all([
       getPlatformCapabilities().then(async (capabilities) => {
         try {
@@ -498,6 +514,7 @@ export default function App() {
       invoke<EmergencyStopHotkeyStatus>("emergency_stop_hotkey"),
       invoke<TriggerHealthStatus>("trigger_health_status"),
       invoke<SchemaV2UpgradeStatus>("schema_v2_upgrade_status"),
+      getFinalCandidateGateState(),
     ]);
     if (loadRevision !== workspaceLoadRevision.current) {
       return { inactiveSchemaV2: loadedInactiveSchemaV2 };
@@ -534,6 +551,7 @@ export default function App() {
     );
     setTargets(loadedTargets);
     applyPlatformCapabilities(loadedPlatformCapabilities);
+    setFinalCandidateGate(loadedFinalCandidateGate);
     setSchemaV2Upgrade(loadedSchemaV2Upgrade);
     if (loadedGamepadStatus.revision >= gamepadRevision.current) {
       gamepadRevision.current = loadedGamepadStatus.revision;
@@ -645,6 +663,10 @@ export default function App() {
           emergencyGeneration.current,
           event.payload.generation,
         );
+        setEmergencyHotkey((current) => ({
+          ...current,
+          generation: Math.max(current.generation, event.payload.generation),
+        }));
         playbackStartVersion.current += 1;
         recordingMutationVersion.current += 1;
         setPlaybackPending(false);
@@ -673,6 +695,10 @@ export default function App() {
           emergencyGeneration.current,
           event.payload.generation,
         );
+        setEmergencyHotkey((current) => ({
+          ...current,
+          generation: Math.max(current.generation, event.payload.generation),
+        }));
         playbackEventVersion.current += 1;
         playbackStartVersion.current += 1;
         recordingMutationVersion.current += 1;
@@ -1311,7 +1337,8 @@ export default function App() {
   const canMoveDown = selectionIsContiguous &&
     selectedIndexes[selectedIndexes.length - 1] < (selected?.steps.length ?? 0) - 1 &&
     !stepQuery.trim();
-  const macroEditingLocked = !workspaceHydrated || recording || recordingPending;
+  const macroEditingLocked =
+    !workspaceHydrated || recording || recordingPending || candidateRecordingBlocked;
   const targetValue =
     selected?.target.kind === "window" ? String(selected.target.hwnd) : "global";
   const triggerKind = selected?.trigger.kind ?? "manual";
@@ -1335,6 +1362,7 @@ export default function App() {
   );
   const targetControlDisabled = macroEditingLocked || !targetCapability.available;
   const recordControlDisabled =
+    candidateRecordingBlocked ||
     recordingPending ||
     playbackPending ||
     playback.state !== "idle" ||
@@ -1342,6 +1370,7 @@ export default function App() {
     (!recording && !recordCapability.available && !canRequestRecording) ||
     (!selected && recording);
   const runControlDisabled =
+    candidateRecordingBlocked ||
     !selected ||
     timelineSteps.length === 0 ||
     playback.state !== "idle" ||
@@ -1517,7 +1546,7 @@ export default function App() {
                 className="secondary-button"
                 onClick={() => restorePreV2Backup().catch(showError)}
                 disabled={
-                  restorePending || recording || recordingPending || playback.state !== "idle"
+                  restorePending || macroEditingLocked || playback.state !== "idle"
                 }
               >
                 <RefreshCw size={15} className={restorePending ? "spin" : undefined} />
@@ -1535,6 +1564,9 @@ export default function App() {
             targets={targets}
             capabilities={platformCapabilities}
             playback={playback}
+            finalCandidateGate={finalCandidateGate}
+            emergencyGeneration={emergencyHotkey.generation}
+            onCandidateRecordingBlockedChange={setCandidateRecordingBlocked}
             onRefreshTargets={refreshTargets}
             onStopPlayback={stopPlayback}
             onExportUnchanged={exportSelected}

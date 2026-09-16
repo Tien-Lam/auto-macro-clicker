@@ -10,6 +10,7 @@ import {
   createSha256Manifest,
   evaluateCredentialedCandidate,
   nestedCodeSigningOrder,
+  parseDesignatedRequirement,
   redactSecrets,
   sha256,
   validateCredentialInputs,
@@ -173,10 +174,21 @@ export function discoverMachOFiles(appPath: string): string[] {
   return files.sort();
 }
 
-function parseCodesignDetails(output: string): { teamIdentifier: string; hardenedRuntime: boolean } {
+function parseCodesignDetails(output: string): {
+  identifier: string;
+  teamIdentifier: string;
+  cdHash: string;
+  hardenedRuntime: boolean;
+} {
+  const identifier = output.match(/(?:^|\n)Identifier=([^\n]+)/)?.[1]?.trim() ?? "";
   const team = output.match(/(?:^|\n)TeamIdentifier=([^\n]+)/)?.[1]?.trim() ?? "";
+  const cdHash = output.match(/(?:^|\n)CDHash=([^\n]+)/)?.[1]?.trim() ?? "";
   const hardenedRuntime = /flags=0x[0-9a-f]+\([^)]*\bruntime\b[^)]*\)/i.test(output);
-  return { teamIdentifier: team, hardenedRuntime };
+  return { identifier, teamIdentifier: team, cdHash, hardenedRuntime };
+}
+
+function fileHashInventory(repositoryRoot: string, paths: string[]): Record<string, string> {
+  return Object.fromEntries(paths.map((path) => [path, fileSha256(join(repositoryRoot, path))]));
 }
 
 function entitlementKeys(output: string): string[] {
@@ -234,6 +246,14 @@ export function runCredentialedMacosCandidate(): void {
   const teamId = requiredEnvironment("AMC_MACOS_TEAM_ID");
   const keychainProfile = requiredEnvironment("AMC_MACOS_NOTARY_PROFILE");
   const buildCommit = requiredEnvironment("AMC_MACOS_BUILD_COMMIT");
+  const buildWorkflowRef = requiredEnvironment("AMC_MACOS_BUILD_WORKFLOW_REF");
+  const buildRunId = requiredEnvironment("AMC_MACOS_BUILD_RUN_ID");
+  const buildRunAttempt = requiredEnvironment("AMC_MACOS_BUILD_RUN_ATTEMPT");
+  const buildRepository = requiredEnvironment("AMC_MACOS_BUILD_REPOSITORY");
+  const capabilityGate = requiredEnvironment("AMC_MACOS_CAPABILITY_GATE");
+  if (capabilityGate !== MACOS_RELEASE_POLICY.capabilityGate) {
+    fail(`credentialed candidate must use the ${MACOS_RELEASE_POLICY.capabilityGate} capability gate`);
+  }
   const keychainPath = process.env.AMC_MACOS_NOTARY_KEYCHAIN?.trim();
   validateCredentialInputs(identity, keychainProfile, teamId);
   const secrets = [identity, keychainProfile, keychainPath ?? ""].filter(Boolean);
@@ -274,12 +294,14 @@ export function runCredentialedMacosCandidate(): void {
 
   const nestedCodePaths = discoverNestedCode(stagedApp);
   const dmgName = `Auto Macro Clicker_${version}_aarch64.dmg`;
+  const appArchiveName = `Auto Macro Clicker_${version}_aarch64.app.zip`;
   const stagedDmg = join(workDirectory, dmgName);
   const finalApp = join(outputDirectory, basename(stagedApp));
+  const finalAppArchive = join(outputDirectory, appArchiveName);
   const finalDmg = join(outputDirectory, dmgName);
-  const receiptPath = join(outputDirectory, "candidate-receipt.json");
+  const manifestPath = join(outputDirectory, "promotion-manifest.json");
   const checksumPath = join(outputDirectory, "SHA256SUMS");
-  for (const path of [finalApp, finalDmg, receiptPath, checksumPath]) {
+  for (const path of [finalApp, finalAppArchive, finalDmg, manifestPath, checksumPath]) {
     if (existsSync(path)) fail(`candidate output already exists: ${basename(path)}`);
   }
   const plan = buildReleaseCommandPlan({
@@ -298,6 +320,7 @@ export function runCredentialedMacosCandidate(): void {
   for (const path of [...nestedCodePaths, stagedApp]) {
     run("codesign", ["--verify", "--strict", "--verbose=4", path], "verify signed code", secrets);
   }
+  const nestedCodeIdentities = [];
   for (const path of nestedCodePaths) {
     const nestedDetailsOutput = run("codesign", ["--display", "--verbose=4", path], "inspect nested signature", secrets);
     const nestedDetails = parseCodesignDetails(`${nestedDetailsOutput.stdout}\n${nestedDetailsOutput.stderr}`);
@@ -313,14 +336,38 @@ export function runCredentialedMacosCandidate(): void {
     if (entitlementKeys(`${nestedEntitlementsOutput.stdout}\n${nestedEntitlementsOutput.stderr}`).length > 0) {
       fail("nested code contains unexpected entitlements");
     }
+    const nestedRequirementOutput = run(
+      "codesign",
+      ["--display", "--requirements", "-", path],
+      "inspect nested designated requirement",
+      secrets,
+    );
+    const nestedRequirement = parseDesignatedRequirement(
+      `${nestedRequirementOutput.stdout}\n${nestedRequirementOutput.stderr}`,
+    );
+    if (!nestedDetails.identifier || !nestedDetails.cdHash || !nestedRequirement) {
+      fail("nested code identity is incomplete");
+    }
+    nestedCodeIdentities.push({
+      path: path.slice(stagedApp.length + 1),
+      identifier: nestedDetails.identifier,
+      teamIdentifier: nestedDetails.teamIdentifier,
+      cdHash: nestedDetails.cdHash,
+      hardenedRuntime: nestedDetails.hardenedRuntime,
+      entitlements: [],
+      designatedRequirementSha256: sha256(nestedRequirement),
+    });
   }
   run("codesign", ["--verify", "--deep", "--strict", "--verbose=4", stagedApp], "verify complete application signature", secrets);
   const detailsOutput = run("codesign", ["--display", "--verbose=4", stagedApp], "inspect application signature", secrets);
   const details = parseCodesignDetails(`${detailsOutput.stdout}\n${detailsOutput.stderr}`);
+  if (!details.identifier || !details.cdHash) fail("application signing identity is incomplete");
   const entitlementOutput = run("codesign", ["--display", "--entitlements", ":-", stagedApp], "inspect application entitlements", secrets);
   const entitlements = entitlementKeys(`${entitlementOutput.stdout}\n${entitlementOutput.stderr}`);
   const requirementOutput = run("codesign", ["--display", "--requirements", "-", stagedApp], "inspect designated requirement", secrets);
-  const designatedRequirement = `${requirementOutput.stdout}\n${requirementOutput.stderr}`.trim();
+  const designatedRequirement = parseDesignatedRequirement(
+    `${requirementOutput.stdout}\n${requirementOutput.stderr}`,
+  );
   validateDesignatedRequirement(designatedRequirement, bundleIdentifier, teamId);
 
   const dmgContents = join(workDirectory, "dmg");
@@ -353,20 +400,31 @@ export function runCredentialedMacosCandidate(): void {
   run(assess.program, assess.args, assess.purpose, secrets);
 
   const stapledArtifactSha256 = fileSha256(stagedDmg);
-  const finalAppSha256 = fileSha256(join(stagedApp, "Contents", "MacOS", executable));
+  const finalExecutableSha256 = fileSha256(join(stagedApp, "Contents", "MacOS", executable));
   const finalStatus = run("git", ["status", "--porcelain", "--untracked-files=all"], "reverify clean source", secrets, { cwd: repositoryRoot }).stdout.trim();
 
   createdOutputs.push(finalApp);
   run("ditto", [stagedApp, finalApp], "preserve signed application candidate", secrets);
+  createdOutputs.push(finalAppArchive);
+  run(
+    "ditto",
+    ["-c", "-k", "--sequesterRsrc", "--keepParent", finalApp, finalAppArchive],
+    "archive exact signed application candidate",
+    secrets,
+  );
+  rmSync(finalApp, { recursive: true });
   createdOutputs.push(finalDmg);
   run("ditto", [stagedDmg, finalDmg], "preserve notarized disk image candidate", secrets);
   const copiedArtifactSha256 = fileSha256(finalDmg);
   const checksumArtifactSha256 = copiedArtifactSha256;
+  const appArchiveSha256 = fileSha256(finalAppArchive);
   const checksumManifest = createSha256Manifest([
     { name: basename(finalDmg), sha256: checksumArtifactSha256 },
+    { name: basename(finalAppArchive), sha256: appArchiveSha256 },
   ]);
   verifySha256Manifest(checksumManifest, [
     { name: basename(finalDmg), sha256: fileSha256(finalDmg) },
+    { name: basename(finalAppArchive), sha256: fileSha256(finalAppArchive) },
   ]);
   createdOutputs.push(checksumPath);
   writeFileSync(checksumPath, checksumManifest, { mode: 0o600 });
@@ -405,23 +463,81 @@ export function runCredentialedMacosCandidate(): void {
     fail(`candidate evidence failed closed: ${evaluation.failures.join("; ")}`);
   }
 
-  const receipt = {
+  const dependencyLockfiles = fileHashInventory(repositoryRoot, [
+    "bun.lock",
+    "src-tauri/Cargo.lock",
+  ]);
+  const releaseConfiguration = fileHashInventory(repositoryRoot, [
+    "mise.toml",
+    "package.json",
+    "src-tauri/Cargo.toml",
+    "src-tauri/tauri.conf.json",
+    "src-tauri/tauri.macos.conf.json",
+    "src-tauri/macos/Entitlements.plist",
+    ".github/workflows/macos-final-candidate.yml",
+    "scripts/macos-release-candidate.ts",
+    "scripts/lib/macos-release-contract.ts",
+    "tests/fixtures/macos-security-policy.json",
+  ]);
+  const promotionManifest = {
+    manifestSchemaVersion: 1,
     ...evidence,
     ...evaluation,
-    app: { name: basename(finalApp), executableSha256: finalAppSha256 },
+    build: {
+      repository: buildRepository,
+      workflowRef: buildWorkflowRef,
+      runId: buildRunId,
+      runAttempt: buildRunAttempt,
+      sourceCommit,
+      dependencyLockfiles,
+      releaseConfiguration,
+      capabilityGate: {
+        name: capabilityGate,
+        nativeRecording: true,
+        selectedWindowPlayback: true,
+        globalPlayback: false,
+        storageActivation: false,
+      },
+    },
+    app: {
+      name: basename(finalApp),
+      archiveName: basename(finalAppArchive),
+      archiveSha256: appArchiveSha256,
+      executableSha256: finalExecutableSha256,
+      bundleIdentifier,
+      version,
+      minimumSystemVersion,
+      architectures,
+      identity: {
+        identifier: details.identifier,
+        teamIdentifier: details.teamIdentifier,
+        cdHash: details.cdHash,
+        hardenedRuntime: details.hardenedRuntime,
+        designatedRequirementSha256: sha256(designatedRequirement),
+      },
+      entitlements: {
+        sourcePath: `src-tauri/${MACOS_RELEASE_POLICY.entitlementsPath}`,
+        sourceSha256: fileSha256(entitlementsPath),
+        observedKeys: entitlements,
+      },
+      nestedCodeIdentities,
+    },
     dmg: { name: basename(finalDmg), sha256: copiedArtifactSha256 },
     checksumManifest: { name: basename(checksumPath), sha256: sha256(checksumManifest) },
     linkedSystemLibraries: systemLibraries,
     machOFilesInspected: machOFiles.map((path) => path.slice(stagedApp.length + 1)),
-    designatedRequirementSha256: sha256(designatedRequirement),
-    nestedCode: nestedCodePaths.map((path) => path.slice(stagedApp.length + 1)),
+    promotionPolicy: {
+      rebuildPermittedAfterApproval: false,
+      exactArtifactChecksumsRequired: true,
+      publicationEnabled: false,
+    },
     publication: { enabled: false, reason: "Final human release approval remains unpassed." },
   };
-  const serialized = `${JSON.stringify(receipt, null, 2)}\n`;
+  const serialized = `${JSON.stringify(promotionManifest, null, 2)}\n`;
   const leaked = secrets.some((secret) => secret && serialized.includes(secret));
-  if (leaked) fail("candidate receipt would leak a credential reference");
-  createdOutputs.push(receiptPath);
-  writeFileSync(receiptPath, serialized, { mode: 0o600 });
+  if (leaked) fail("promotion manifest would leak a credential reference");
+  createdOutputs.push(manifestPath);
+  writeFileSync(manifestPath, serialized, { mode: 0o600 });
   candidateComplete = true;
   process.stdout.write("Credentialed candidate is ready for Final Phase validation; publishing remains disabled.\n");
   } finally {

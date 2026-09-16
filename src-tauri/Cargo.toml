@@ -13,6 +13,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [features]
 default = []
 native-test-harness = []
+macos-final-candidate = []
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

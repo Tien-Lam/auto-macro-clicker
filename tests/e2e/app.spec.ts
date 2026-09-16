@@ -1396,6 +1396,38 @@ test("uses Mac terminology, opaque exact-target selection, and keyboard-only dra
   expect(exported.target.kind).toBe("window");
 });
 
+test("keeps Final Phase native actions behind the explicit candidate gate and exact target", async ({
+  page,
+}) => {
+  await page.goto(
+    "/?mockPlatform=macos&mockForeignSchemaV2=1&mockMacTargets=1&mockFinalCandidate=1",
+  );
+  await page.getByRole("button", {
+    name: "MacBook editing macro, inactive schema v2 macos macro",
+  }).click();
+
+  await expect(page.getByText("Undistributed Final Phase validation candidate")).toBeVisible();
+  await expect(page.getByText(/Schema-v2 storage and Global playback remain unavailable/)).toBeVisible();
+  const run = page.getByRole("button", { name: "Run" });
+  await expect(run).toBeDisabled();
+
+  const target = page.getByRole("combobox", { name: "Mac target window" });
+  const opaqueId = await target.locator("option", { hasText: "Editor · Window 1" }).getAttribute("value");
+  await target.selectOption(opaqueId!);
+  await expect(run).toBeEnabled();
+  await run.click();
+  await expect(page.locator(".status-bar")).toContainText("Playback: running");
+  await page.getByTitle("Stop playback").click();
+
+  await page.getByRole("button", { name: "Record" }).click();
+  await expect(page.getByRole("button", { name: "Stop recording" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Import" })).toBeDisabled();
+  await expect(page.locator(".macro-item", { hasText: "Demo text click" })).toBeDisabled();
+  await page.getByRole("button", { name: "Stop recording" }).click();
+  await expect(page.getByRole("button", { name: "Import" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Export draft" })).toBeEnabled();
+});
+
 test("offers explicit first-run Accessibility remediation in the inactive Mac workspace", async ({
   page,
 }) => {

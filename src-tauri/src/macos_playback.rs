@@ -4,7 +4,8 @@
 //! inactive and the shipping input backend is unavailable. This module makes
 //! the complete event, final-gate, and cleanup policy testable behind an
 //! injected adapter. The native poster is reachable only from the opt-in test
-//! harness; ordinary tests use an observer and never insert input.
+//! harness or the explicitly feature-gated, undistributed Final Phase candidate;
+//! ordinary builds use an observer and never insert input.
 
 #![allow(dead_code)]
 
@@ -1941,5 +1942,8 @@ mod native {
     }
 }
 
-#[cfg(all(target_os = "macos", feature = "native-test-harness"))]
+#[cfg(all(
+    target_os = "macos",
+    any(feature = "native-test-harness", feature = "macos-final-candidate")
+))]
 pub(crate) use native::NativePlaybackAdapter;

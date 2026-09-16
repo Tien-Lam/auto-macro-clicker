@@ -16,6 +16,7 @@ import {
   evaluateCredentialedCandidate,
   evaluateNotaryFixture,
   nestedCodeSigningOrder,
+  parseDesignatedRequirement,
   redactSecrets,
   sha256,
   validateCredentialInputs,
@@ -46,6 +47,22 @@ describe("macOS Phase 7 release contract", () => {
     ).not.toThrow();
     expect(windowsConfig.bundle.targets).toEqual(["nsis"]);
     expect(macosConfig.bundle.targets).toEqual(["app", "dmg"]);
+  });
+
+  it("keeps the credentialed workflow gated, immutable, and credential-free before upload", () => {
+    const workflow = readFileSync(
+      resolve(repositoryRoot, ".github/workflows/macos-final-candidate.yml"),
+      "utf8",
+    );
+    expect(workflow).toContain("--features macos-final-candidate");
+    expect(workflow).toContain("AMC_MACOS_CAPABILITY_GATE: macos-final-candidate");
+    expect(workflow).toContain("promotion-manifest.json");
+    expect(workflow).toContain("*.app.zip");
+    expect(workflow.indexOf("Remove credentials before artifact handling")).toBeLessThan(
+      workflow.indexOf("Preserve private review candidate without publishing"),
+    );
+    expect(workflow.match(/uses: [^\s]+@[0-9a-f]{40}/g)).toHaveLength(3);
+    expect(workflow).not.toMatch(/uses: [^\s]+@v\d/);
   });
 
   it("binds the generated ICNS to canonical artwork and required desktop sizes", () => {
@@ -242,6 +259,16 @@ describe("macOS Phase 7 release contract", () => {
   });
 
   it("binds Developer ID requirements and linked code to reviewed system paths", () => {
+    expect(
+      parseDesignatedRequirement(
+        'Executable=/private/tmp/random/App.app/Contents/MacOS/App\ndesignated => identifier "com.automacroclicker.desktop" and anchor apple generic',
+      ),
+    ).toBe(
+      'designated => identifier "com.automacroclicker.desktop" and anchor apple generic',
+    );
+    expect(() => parseDesignatedRequirement("Executable=/tmp/App.app")).toThrow(
+      "does not contain a designated requirement",
+    );
     expect(() =>
       validateDesignatedRequirement(
         'designated => identifier "com.automacroclicker.desktop" and anchor apple generic and certificate leaf[subject.OU] = "ABCDEFGHIJ"',

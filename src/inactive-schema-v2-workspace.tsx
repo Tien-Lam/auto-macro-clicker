@@ -11,7 +11,16 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { inspectInactiveSchemaV2, selectMacosTarget } from "./ipc";
+import {
+  discardFinalCandidateMacosRecording,
+  finishFinalCandidateMacosRecording,
+  getFinalCandidateMacosRecordingStatus,
+  inspectInactiveSchemaV2,
+  listen,
+  playFinalCandidateMacosProfile,
+  selectMacosTarget,
+  startFinalCandidateMacosRecording,
+} from "./ipc";
 import { NativeStateStrip } from "./native-state-strip";
 import {
   nativeSafetyStates,
@@ -24,6 +33,8 @@ import {
 import { schemaV2U16 } from "./types";
 import type {
   CapabilityRequestKind,
+  FinalCandidateGateState,
+  FinalCandidateRecordingStatus,
   InactiveSchemaV2MacroSummary,
   InspectedSchemaV2MacroProfile,
   PlatformCapabilitySnapshot,
@@ -45,6 +56,9 @@ export function InactiveSchemaV2Workspace({
   targets,
   capabilities,
   playback,
+  finalCandidateGate,
+  emergencyGeneration,
+  onCandidateRecordingBlockedChange,
   onRefreshTargets,
   onStopPlayback,
   onExportUnchanged,
@@ -60,6 +74,9 @@ export function InactiveSchemaV2Workspace({
   targets: TargetWindow[];
   capabilities: PlatformCapabilitySnapshot;
   playback: PlaybackStatus;
+  finalCandidateGate: FinalCandidateGateState;
+  emergencyGeneration: number;
+  onCandidateRecordingBlockedChange: (blocked: boolean) => void;
   onRefreshTargets: () => Promise<void>;
   onStopPlayback: () => Promise<void>;
   onExportUnchanged: () => Promise<void>;
@@ -82,6 +99,10 @@ export function InactiveSchemaV2Workspace({
   const [keyCodeDraft, setKeyCodeDraft] = useState("");
   const [keyCodeError, setKeyCodeError] = useState<string | null>(null);
   const [draftChanged, setDraftChanged] = useState(false);
+  const [candidateRecording, setCandidateRecording] =
+    useState<FinalCandidateRecordingStatus | null>(null);
+  const [candidatePending, setCandidatePending] = useState(false);
+  const candidateRecordingRef = useRef<FinalCandidateRecordingStatus | null>(null);
   const selectionRevision = useRef(0);
   const targetSelectRef = useRef<HTMLSelectElement | null>(null);
   const restoreTargetFocus = useRef(false);
@@ -100,9 +121,15 @@ export function InactiveSchemaV2Workspace({
     inspectInactiveSchemaV2(summary.storageKey)
       .then((profile) => {
         if (disposed) return;
+        const candidateProfile = candidateRecordingRef.current;
+        const restoredDraft =
+          !candidateProfile?.active && candidateProfile?.macroProfile?.id === profile.id
+            ? candidateProfile.macroProfile
+            : profile;
         setOriginal(profile);
-        setDraft(copyProfile(profile));
-        setSelectedStepId(profile.steps[0]?.id ?? null);
+        setDraft(copyProfile(restoredDraft));
+        setSelectedStepId(restoredDraft.steps[0]?.id ?? null);
+        if (restoredDraft !== profile) setDraftChanged(true);
       })
       .catch((error) => {
         if (disposed) return;
@@ -114,6 +141,55 @@ export function InactiveSchemaV2Workspace({
       disposed = true;
     };
   }, [onError, summary.storageKey]);
+
+  useEffect(() => {
+    if (!finalCandidateGate.enabled) {
+      candidateRecordingRef.current = null;
+      setCandidateRecording(null);
+      return;
+    }
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    const applyStatus = (status: FinalCandidateRecordingStatus) => {
+      if (!disposed) {
+        candidateRecordingRef.current = status;
+        setCandidateRecording(status);
+        if (!status.active && status.macroProfile?.id === summary.id) {
+          setDraft(copyProfile(status.macroProfile));
+          setDraftChanged(true);
+        }
+      }
+    };
+    const connect = async () => {
+      const stop = await listen<FinalCandidateRecordingStatus>(
+        "final-candidate:recording-state",
+        (event) => applyStatus(event.payload),
+      );
+      if (disposed) {
+        stop();
+        return;
+      }
+      unlisten = stop;
+      try {
+        applyStatus(await getFinalCandidateMacosRecordingStatus());
+      } catch (error) {
+        if (!disposed) {
+          onError(error);
+        }
+      }
+    };
+    void connect().catch(onError);
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [finalCandidateGate.enabled, onError, summary.id]);
+
+  useEffect(() => {
+    onCandidateRecordingBlockedChange(
+      Boolean(candidateRecording?.active || candidateRecording?.draftRetained),
+    );
+  }, [candidateRecording?.active, candidateRecording?.draftRetained, onCandidateRecordingBlockedChange]);
 
   useEffect(() => {
     selectionRevision.current += 1;
@@ -152,6 +228,82 @@ export function InactiveSchemaV2Workspace({
           ? (capabilities.secureInput.detail ?? "Secure Input prevents target selection.")
           : null;
   const nativeDisabledReason = summary.reason;
+  const candidateEnabled = finalCandidateGate.enabled && localMacProfile;
+  const candidateCommonReady =
+    capabilities.inputCleanup.state === "verified" &&
+    capabilities.hotkeys.state === "available" &&
+    capabilities.secureInput.state === "clear" &&
+    capabilities.userSession.state === "active";
+  const candidateRecordingReady =
+    candidateEnabled &&
+    finalCandidateGate.nativeRecording &&
+    capabilities.recording.state === "available" &&
+    candidateCommonReady;
+  const candidatePlaybackReady =
+    candidateEnabled &&
+    finalCandidateGate.selectedWindowPlayback &&
+    capabilities.inputPosting.state === "available" &&
+    capabilities.targetControl.state === "available" &&
+    candidateCommonReady;
+  const candidateRecordingOwnsDraft = candidateRecording?.macroProfile?.id === draft?.id;
+  const candidateRecordingActive =
+    (candidateRecording?.active ?? false) && candidateRecordingOwnsDraft;
+  const candidateRecordingBlocksNative =
+    (candidateRecording?.active ?? false) || (candidateRecording?.draftRetained ?? false);
+
+  const toggleCandidateRecording = async () => {
+    if (!draft) return;
+    setCandidatePending(true);
+    try {
+      const status = candidateRecordingActive
+        ? await finishFinalCandidateMacosRecording(
+            emergencyGeneration,
+            candidateRecording?.sessionId ?? "",
+          )
+        : await startFinalCandidateMacosRecording(draft, emergencyGeneration);
+      candidateRecordingRef.current = status;
+      setCandidateRecording(status);
+      if (!status.active && status.macroProfile?.id === draft.id) {
+        setDraft(copyProfile(status.macroProfile));
+        setSelectedStepId(status.macroProfile.steps[0]?.id ?? null);
+        setDraftChanged(true);
+        onStatus("Native recording captured into the export-only draft; stored data is unchanged.");
+      } else {
+        onStatus("Final Phase candidate recording started.");
+      }
+    } catch (error) {
+      onError(error);
+    } finally {
+      setCandidatePending(false);
+    }
+  };
+
+  const runCandidate = async () => {
+    if (!draft) return;
+    setCandidatePending(true);
+    try {
+      await playFinalCandidateMacosProfile(draft, emergencyGeneration);
+      onStatus("Final Phase candidate playback started.");
+    } catch (error) {
+      onError(error);
+    } finally {
+      setCandidatePending(false);
+    }
+  };
+
+  const discardCandidateRecording = async () => {
+    setCandidatePending(true);
+    try {
+      const status = await discardFinalCandidateMacosRecording();
+      candidateRecordingRef.current = status;
+      setCandidateRecording(status);
+      onStatus("Final Phase candidate recording draft discarded.");
+    } catch (error) {
+      onError(error);
+    } finally {
+      setCandidatePending(false);
+    }
+  };
 
   const selectTarget = async (nextSelectionId: string) => {
     if (!original || !draft || !nextSelectionId) return;
@@ -279,12 +431,49 @@ export function InactiveSchemaV2Workspace({
             </button>
           </div>
           <div className="transport" aria-label="Inactive macro transport">
-            <button className="record-button" disabled aria-describedby="inactive-native-reason">
-              <Circle size={16} /> Record
+            <button
+              className="record-button"
+              disabled={
+                (!candidateRecordingActive && !candidateRecordingReady) ||
+                candidatePending ||
+                playback.state !== "idle" ||
+                ((candidateRecording?.active ?? false) && !candidateRecordingOwnsDraft) ||
+                Boolean(candidateRecording?.draftRetained)
+              }
+              aria-describedby={
+                !candidateRecordingActive && !candidateRecordingReady
+                  ? "inactive-native-reason"
+                  : undefined
+              }
+              onClick={() => void toggleCandidateRecording()}
+            >
+              {candidateRecordingActive ? <Square size={16} /> : <Circle size={16} />}
+              {candidateRecordingActive ? "Stop recording" : "Record"}
             </button>
-            <button className="primary-button" disabled aria-describedby="inactive-native-reason">
+            <button
+              className="primary-button"
+              disabled={
+                !candidatePlaybackReady ||
+                candidatePending ||
+                candidateRecordingBlocksNative ||
+                playback.state !== "idle" ||
+                !selectionId ||
+                draft.target.kind !== "window"
+              }
+              aria-describedby={!candidatePlaybackReady ? "inactive-native-reason" : undefined}
+              onClick={() => void runCandidate()}
+            >
               <Play size={16} /> Run
             </button>
+            {candidateRecording?.draftRetained && candidateRecordingOwnsDraft && (
+              <button
+                className="secondary-button"
+                disabled={candidatePending}
+                onClick={() => void discardCandidateRecording()}
+              >
+                <Ban size={16} /> Discard recording
+              </button>
+            )}
             <button
               className="icon-button danger"
               onClick={() => onStopPlayback().catch(onError)}
@@ -300,8 +489,16 @@ export function InactiveSchemaV2Workspace({
         <div className="inactive-safety-note" role="status" aria-live="polite" aria-atomic="true">
           <Ban size={20} />
           <div>
-            <strong>Native actions are disabled</strong>
-            <p id="inactive-native-reason">{nativeDisabledReason}</p>
+            <strong>
+              {candidateEnabled
+                ? "Undistributed Final Phase validation candidate"
+                : "Native actions are disabled"}
+            </strong>
+            <p id="inactive-native-reason">
+              {candidateEnabled
+                ? "Native recording and explicitly selected-window playback are enabled for validation only. Schema-v2 storage and Global playback remain unavailable."
+                : nativeDisabledReason}
+            </p>
             <p id="mac-target-help">
               Saved Mac targets are never trusted after launch. Refresh and explicitly reselect an
               opaque candidate; failures never switch this profile to Global mode.
@@ -324,6 +521,12 @@ export function InactiveSchemaV2Workspace({
         {selectionError && (
           <div className="status-alert" role="alert" aria-live="assertive">
             <strong>Target:</strong><span>{selectionError}</span>
+          </div>
+        )}
+        {candidateRecordingBlocksNative && !candidateRecordingOwnsDraft && (
+          <div className="status-alert" role="alert">
+            A Final Phase candidate recording for another macro is still active or retained.
+            Return to that macro to finish or discard it.
           </div>
         )}
 

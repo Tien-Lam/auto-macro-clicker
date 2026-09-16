@@ -9,9 +9,8 @@ publish a release.
 
 The first candidate is a direct-download, Apple Silicon-only DMG with bundle
 identifier `com.automacroclicker.desktop` and minimum system version macOS 14.0.
-The configured bundle targets are `.app` and `.dmg`. An Intel build is compile
-evidence only until the native and installer matrices pass on real Intel
-hardware. Universal binaries, App Store distribution, App Sandbox, background
+The configured bundle targets are `.app` and `.dmg`. Intel and universal
+binaries, App Store distribution, App Sandbox, background
 input injection, protected system surfaces, and automatic conversion of Windows
 native input are outside this delivery path.
 
@@ -79,10 +78,17 @@ exactly `TIE-265`. Before its Final Phase run, that environment must be
 configured with required reviewers and environment-only secrets; it is not a
 substitute for environment protection. The workflow never creates a GitHub release, uploads to a public
 download location, or enables updater artifacts. Its private workflow artifact
-expires after three days and contains only the byte-preserving DMG, checksum,
-and receipt. The raw app bundle is intentionally omitted because GitHub artifact
-archives do not preserve macOS bundle permissions and symlinks; the exact app is
-inside the verified DMG.
+expires after three days and contains the byte-preserving DMG, a `ditto` archive
+of the exact signed app, `SHA256SUMS`, and `promotion-manifest.json`. The raw app
+directory is intentionally omitted because GitHub artifact archives do not
+preserve macOS bundle permissions and symlinks.
+
+The workflow is the only build path that enables the compile-time
+`macos-final-candidate` capability gate. That gate composes the reviewed native
+recorder and playback cores into the installed app for Final Phase validation.
+It permits native recording and playback only after an exact macOS window is
+explicitly reselected. Global playback and schema-v2 storage activation remain
+disabled, and ordinary builds remain fail-closed.
 
 Configure these as protected environment secrets only during the Final Phase:
 
@@ -97,9 +103,10 @@ Configure these as protected environment secrets only during the Final Phase:
   protected-environment reviewer approves the Final Phase candidate run
 
 The workflow creates a temporary keychain, imports the certificate, stores a
-named `notarytool` profile, and deletes the credential files and keychain in an
-`always()` cleanup step. The candidate runner accepts only the profile reference;
-raw notary credentials are never command arguments or receipt fields. It also
+named `notarytool` profile, and deletes the credential files and keychain before
+any artifact action runs. A final `always()` step repeats cleanup on failure.
+The candidate runner accepts only the profile reference; raw notary credentials
+are never command arguments or promotion-manifest fields. It also
 requires the workflow's exact build commit to match a clean checkout, accepts
 only the standard Apple Silicon build output, and requires the candidate output
 directory to remain outside the source tree. Every signing command explicitly
@@ -120,10 +127,15 @@ It then submits the exact DMG with `notarytool --wait`, rejects cached or
 malformed responses, checks that the digest did not change during submission,
 staples and validates the ticket, runs Gatekeeper assessment, copies the final
 candidate, and verifies that the post-staple, copied, and checksum-manifest DMG
-digests are identical. Any missing credential, identity
+digests are identical. It also records workflow/run identity, exact commit,
+dependency-lock and release-configuration hashes, capability-gate state,
+bundle/version/architecture, entitlement source and observed keys, and each
+nested code identity in the promotion manifest. The app archive and DMG are both
+bound by `SHA256SUMS`; approval applies only to those exact bytes and never
+authorizes a rebuild. Any missing credential, identity
 mismatch, dirty tree, unexpected entitlement, nested-code failure, nonaccepted
 notary result, timeout, changed digest, missing ticket, or Gatekeeper failure
-stops the pipeline. The resulting receipt still states `releaseEligible: false`;
+stops the pipeline. The resulting manifest still states `releaseEligible: false`;
 human release approval is a separate Final Phase decision.
 
 ## Installation, upgrade, rollback, and removal

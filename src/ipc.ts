@@ -6,12 +6,15 @@ import {
 } from "@tauri-apps/api/event";
 import type {
   CapabilityRequestKind,
+  FinalCandidateGateState,
+  FinalCandidateRecordingStatus,
   InactiveSchemaV2MacroSummary,
   InspectedSchemaV2MacroProfile,
   MacroImportInspection,
+  PlaybackStatus,
   PlatformCapabilitySnapshot,
-  TargetSelectionOutcome,
   SchemaV2ImportSummary,
+  TargetSelectionOutcome,
 } from "./types";
 import { parsePlatformCapabilitySnapshot } from "./capability-policy";
 
@@ -107,4 +110,46 @@ export function selectMacosTarget(
 
 export function reportRendererReady(): Promise<void> {
   return invoke("report_renderer_ready");
+}
+
+export function getFinalCandidateGateState(): Promise<FinalCandidateGateState> {
+  return invoke("final_candidate_gate_state");
+}
+
+export function playFinalCandidateMacosProfile(
+  macroProfile: InspectedSchemaV2MacroProfile,
+  expectedEmergencyGeneration: number,
+): Promise<PlaybackStatus> {
+  return invoke("final_candidate_play_macos_profile", {
+    macroProfile,
+    expectedEmergencyGeneration,
+  });
+}
+
+export function startFinalCandidateMacosRecording(
+  macroProfile: InspectedSchemaV2MacroProfile,
+  expectedEmergencyGeneration: number,
+): Promise<FinalCandidateRecordingStatus> {
+  return invoke("final_candidate_start_macos_recording", {
+    macroProfile,
+    expectedEmergencyGeneration,
+  });
+}
+
+export function finishFinalCandidateMacosRecording(
+  expectedEmergencyGeneration: number,
+  expectedRecordingSessionId: string,
+): Promise<FinalCandidateRecordingStatus> {
+  return invoke("final_candidate_finish_macos_recording", {
+    expectedEmergencyGeneration,
+    expectedRecordingSessionId,
+  });
+}
+
+export function discardFinalCandidateMacosRecording(): Promise<FinalCandidateRecordingStatus> {
+  return invoke("final_candidate_discard_macos_recording");
+}
+
+export function getFinalCandidateMacosRecordingStatus(): Promise<FinalCandidateRecordingStatus> {
+  return invoke("final_candidate_macos_recording_status");
 }
