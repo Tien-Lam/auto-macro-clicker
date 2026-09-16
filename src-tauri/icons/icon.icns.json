@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "generator": "@tauri-apps/cli icon",
+  "generatorVersion": "2.11.4",
+  "command": "bunx tauri icon src-tauri/icons/app-icon.svg --output <temporary-directory>",
+  "source": "app-icon.svg",
+  "sourceSha256": "034718ab735982c303e9922bddf3ad53aefdd65f7fd67f3164c30f2a39354d79",
+  "output": "icon.icns",
+  "outputSha256": "71fbbd339ba9cd60a9af27131b17761bf0736f6857ec72c3b085f2d89a8ae10d",
+  "runtimeFallback": "icon.png",
+  "runtimeFallbackSha256": "c971af6e2dfa8575290e7ace05c32360dca53fbab8e9f17893eec93a790cf457"
+}

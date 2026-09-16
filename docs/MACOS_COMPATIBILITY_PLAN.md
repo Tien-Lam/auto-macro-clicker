@@ -1091,7 +1091,8 @@ Release verification should include `codesign --verify --deep --strict`, inspect
 of the designated requirement and entitlements, `spctl --assess`, `stapler validate`,
 architecture inspection, launch from a quarantined download, checksum generation,
 and installation evidence from a clean standard-user profile. Exact commands belong
-in the future canonical macOS distribution guide once the pipeline exists.
+in the canonical [macOS distribution guide](MACOS_DISTRIBUTION.md); that guide
+keeps every unexecuted live result explicitly unverified.
 
 Do not enable App Sandbox for direct distribution unless the native acceptance suite
 passes with it. Do not add broad hardened-runtime exceptions to make a failing build

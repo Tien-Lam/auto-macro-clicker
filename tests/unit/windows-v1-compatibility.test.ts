@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import tauriConfig from "../../src-tauri/tauri.conf.json";
+import tauriWindowsConfig from "../../src-tauri/tauri.windows.conf.json";
 import statusFixture from "../../src-tauri/tests/fixtures/ipc-v1-windows-status-contract.json";
 import profileFixture from "../../src-tauri/tests/fixtures/schema-v1-windows-boundaries.json";
 import { parseImportedMacroJson } from "../../src/macro-utils";
@@ -424,15 +424,15 @@ describe("Windows v1 compatibility contracts", () => {
   });
 
   it("keeps the NSIS bundle and checked-in Windows icon assets intact", () => {
-    expect(tauriConfig.bundle.targets).toEqual(["nsis"]);
-    expect(tauriConfig.bundle.windows.nsis).toMatchObject({
+    expect(tauriWindowsConfig.bundle.targets).toEqual(["nsis"]);
+    expect(tauriWindowsConfig.bundle.windows.nsis).toMatchObject({
       installerIcon: "icons/icon.ico",
       uninstallerIcon: "icons/icon.ico",
       installMode: "currentUser",
       languages: ["English"],
       displayLanguageSelector: false,
     });
-    expect(tauriConfig.bundle.icon).toEqual([
+    expect(tauriWindowsConfig.bundle.icon).toEqual([
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",

@@ -1,7 +1,7 @@
 [package]
 name = "auto-macro-clicker"
 version = "1.1.0"
-description = "Windows-first desktop macro recorder and clicker"
+description = "Desktop macro recorder with Windows support and staged macOS validation"
 authors = ["Auto Macro Clicker"]
 edition = "2021"
 rust-version = "1.88"
