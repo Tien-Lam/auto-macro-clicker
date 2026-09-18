@@ -15,6 +15,8 @@ import type {
   CapabilityRequestKind,
   EmergencyStopHotkeyStatus,
   EmergencyStopStatus,
+  FinalCandidateGateState,
+  FinalCandidateRecordingStatus,
   GamepadInfo,
   GamepadStatus,
   HotkeyRegistrationStatus,
@@ -227,6 +229,13 @@ let mockRecordingProfile: MacroProfile | null = null;
 let mockRecordingSessionId: string | null = null;
 let mockRecordingPreview: InputStep[] = [];
 let mockRecordingEdit: RecordingEdit | null = null;
+let mockFinalCandidateRecording: FinalCandidateRecordingStatus = {
+  active: false,
+  draftRetained: false,
+  sessionId: null,
+  macroProfile: null,
+  steps: [],
+};
 let mockGamepadRevision = 1;
 if (mockPersistRecordingAcrossReloadEnabled()) {
   const persisted = window.sessionStorage.getItem("mockRecordingProfile");
@@ -387,6 +396,65 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
   await new Promise((resolve) => window.setTimeout(resolve, 120));
 
   switch (command) {
+    case "final_candidate_gate_state":
+      return {
+        enabled: mockQuery.has("mockFinalCandidate"),
+        gate: mockQuery.has("mockFinalCandidate") ? "macos-final-candidate" : "disabled",
+        nativeRecording: mockQuery.has("mockFinalCandidate"),
+        selectedWindowPlayback: mockQuery.has("mockFinalCandidate"),
+        globalPlayback: false,
+        storageActivation: false,
+      } satisfies FinalCandidateGateState as T;
+    case "final_candidate_play_macos_profile": {
+      if (!mockQuery.has("mockFinalCandidate")) {
+        throw new Error("Final Phase candidate native actions are disabled in this build");
+      }
+      const profile = args?.macroProfile as InspectedSchemaV2MacroProfile;
+      if (profile.target.kind !== "window") throw new Error("Global playback is unavailable");
+      mockPlayback = { state: "running", macroId: profile.id };
+      emitMock("playback:state", mockPlayback);
+      return mockPlayback as T;
+    }
+    case "final_candidate_start_macos_recording": {
+      if (!mockQuery.has("mockFinalCandidate")) {
+        throw new Error("Final Phase candidate native actions are disabled in this build");
+      }
+      const profile = structuredClone(
+        args?.macroProfile as InspectedSchemaV2MacroProfile,
+      );
+      mockFinalCandidateRecording = {
+        active: true,
+        draftRetained: false,
+        sessionId: crypto.randomUUID(),
+        macroProfile: profile,
+        steps: profile.steps,
+      };
+      emitMock("final-candidate:recording-state", mockFinalCandidateRecording);
+      return mockFinalCandidateRecording as T;
+    }
+    case "final_candidate_finish_macos_recording":
+      mockFinalCandidateRecording = {
+        ...mockFinalCandidateRecording,
+        active: false,
+        sessionId: null,
+      };
+      emitMock("final-candidate:recording-state", mockFinalCandidateRecording);
+      return mockFinalCandidateRecording as T;
+    case "final_candidate_discard_macos_recording":
+      mockFinalCandidateRecording = {
+        active: false,
+        draftRetained: false,
+        sessionId: null,
+        macroProfile: null,
+        steps: [],
+      };
+      emitMock("final-candidate:recording-state", mockFinalCandidateRecording);
+      return mockFinalCandidateRecording as T;
+    case "final_candidate_macos_recording_status":
+      if (!mockQuery.has("mockFinalCandidate")) {
+        throw new Error("Final Phase candidate native actions are disabled in this build");
+      }
+      return mockFinalCandidateRecording as T;
     case "list_macros":
       scheduleDelayedPreStopTrigger();
       schedulePostSignalTriggerDuringEmergencyStop();

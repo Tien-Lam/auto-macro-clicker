@@ -1677,10 +1677,27 @@ mod native_scaffolding {
             .unwrap_or_else(|| "active display topology could not be captured coherently".into()))
     }
 
-    #[cfg(feature = "native-test-harness")]
+    #[cfg(any(feature = "native-test-harness", feature = "macos-final-candidate"))]
     pub(crate) fn current_display_topology_for_native_test(
     ) -> Result<SchemaV2DisplayTopology, String> {
         current_display_topology()
+    }
+
+    #[cfg(feature = "macos-final-candidate")]
+    pub(crate) fn current_own_window_ids_for_final_candidate(
+    ) -> Result<std::collections::HashSet<u32>, String> {
+        Ok(query_window_observations()?
+            .into_iter()
+            .filter(|observation| {
+                observation.owner_pid == std::process::id() && observation.layer == 0
+            })
+            .map(|observation| observation.window_id)
+            .collect())
+    }
+
+    #[cfg(feature = "macos-final-candidate")]
+    pub(crate) fn current_app_active_for_final_candidate() -> bool {
+        NSRunningApplication::currentApplication().isActive()
     }
 
     fn read_display_topology_snapshot() -> Result<SchemaV2DisplayTopology, String> {
@@ -4550,9 +4567,16 @@ mod native_scaffolding {
     }
 }
 
-#[cfg(all(target_os = "macos", feature = "native-test-harness"))]
+#[cfg(all(
+    target_os = "macos",
+    any(feature = "native-test-harness", feature = "macos-final-candidate")
+))]
 pub(crate) use native_scaffolding::current_display_topology_for_native_test;
 #[cfg(target_os = "macos")]
 pub(crate) use native_scaffolding::open_permission_settings;
 #[cfg(target_os = "macos")]
 pub(crate) use native_scaffolding::Environment;
+#[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
+pub(crate) use native_scaffolding::{
+    current_app_active_for_final_candidate, current_own_window_ids_for_final_candidate,
+};

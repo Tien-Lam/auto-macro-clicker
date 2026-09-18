@@ -8,6 +8,7 @@ export const MACOS_RELEASE_POLICY = {
   entitlementsPath: "macos/Entitlements.plist",
   iconPath: "icons/icon.icns",
   finalPhaseIssue: "TIE-265",
+  capabilityGate: "macos-final-candidate",
 } as const;
 
 export type IdentityClass = "unsigned" | "adHoc" | "development" | "developerId";
@@ -447,4 +448,12 @@ export function validateDesignatedRequirement(
   ) {
     throw new Error("Developer ID designated requirement does not bind the expected app and team");
   }
+}
+
+export function parseDesignatedRequirement(output: string): string {
+  const requirement = output.match(/(?:^|\n)(designated => [^\r\n]+)/)?.[1]?.trim();
+  if (!requirement) {
+    throw new Error("codesign output does not contain a designated requirement");
+  }
+  return requirement;
 }

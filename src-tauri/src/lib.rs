@@ -1,3 +1,5 @@
+#[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
+mod final_candidate;
 mod lifecycle;
 mod macos_playback;
 mod macos_recording;
@@ -280,6 +282,9 @@ use triggers::{
     DEFAULT_EMERGENCY_STOP_HOTKEY,
 };
 
+#[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
+use final_candidate::{FinalCandidateRecordingStatus, FinalCandidateRuntime};
+
 pub struct AppState {
     store: MacroStore,
     recorder: Recorder,
@@ -287,7 +292,9 @@ pub struct AppState {
     recording_interruptions: RecordingInterruptionRuntime,
     playback: PlaybackRuntime,
     triggers: TriggerRuntime,
-    environment: platform::Environment,
+    environment: Arc<platform::Environment>,
+    #[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
+    final_candidate: FinalCandidateRuntime,
     capability_events: CapabilityEventRuntime,
     recording_profile: Arc<Mutex<Option<MacroProfile>>>,
     recording_edit: Arc<Mutex<Option<RecordingEdit>>>,
@@ -315,6 +322,8 @@ struct RecordingRuntime {
     edit: Arc<Mutex<Option<RecordingEdit>>>,
     trigger_baseline: Arc<Mutex<Option<TriggerRecoveryBaseline>>>,
     transaction_gate: Arc<Mutex<()>>,
+    #[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
+    final_candidate: FinalCandidateRuntime,
 }
 
 struct SafetyStopRuntime {
@@ -323,6 +332,8 @@ struct SafetyStopRuntime {
     generation: Arc<AtomicU64>,
     pending: Arc<AtomicBool>,
     commit_gate: Arc<Mutex<()>>,
+    #[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
+    final_candidate: FinalCandidateRuntime,
 }
 
 enum CapabilityEventCommand {
@@ -443,7 +454,7 @@ impl AppState {
         );
         let lifecycle_safety_stop = safety_stop.clone();
         let permission_loss_safety_stop = safety_stop.clone();
-        let environment = platform::Environment::new(
+        let environment = Arc::new(platform::Environment::new(
             app.clone(),
             capability_revision.clone(),
             Arc::new(move |reason| {
@@ -463,6 +474,13 @@ impl AppState {
                 }
             }),
             capability_events.changed_handler(),
+        ));
+        #[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
+        let final_candidate = FinalCandidateRuntime::new(
+            app.clone(),
+            environment.clone(),
+            emergency_signal_epoch.clone(),
+            safety_stop.clone(),
         );
         let recording_runtime = RecordingRuntime {
             recorder: recorder.clone(),
@@ -474,6 +492,8 @@ impl AppState {
             edit: recording_edit.clone(),
             trigger_baseline: recording_trigger_baseline.clone(),
             transaction_gate: macro_transaction_gate.clone(),
+            #[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
+            final_candidate: final_candidate.clone(),
         };
         spawn_safety_stop_thread(
             app.clone(),
@@ -484,6 +504,8 @@ impl AppState {
                 generation: emergency_generation.clone(),
                 pending: emergency_stop_pending.clone(),
                 commit_gate: emergency_commit_gate.clone(),
+                #[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
+                final_candidate: final_candidate.clone(),
             },
             safety_stop_rx,
         );
@@ -496,6 +518,8 @@ impl AppState {
             playback: playback.clone(),
             triggers,
             environment,
+            #[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
+            final_candidate,
             capability_events,
             recording_profile,
             recording_edit,
@@ -519,7 +543,13 @@ impl AppState {
             &self.environment,
             self.capability_revision.load(Ordering::SeqCst),
         );
-        let input_cleanup = if self.playback.cleanup_is_verified() {
+        let shared_cleanup_verified = self.playback.cleanup_is_verified();
+        #[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
+        let cleanup_verified =
+            shared_cleanup_verified && self.final_candidate.cleanup_is_verified();
+        #[cfg(not(all(target_os = "macos", feature = "macos-final-candidate")))]
+        let cleanup_verified = shared_cleanup_verified;
+        let input_cleanup = if cleanup_verified {
             CapabilityStatus::new(InputCleanupState::Verified, None)
         } else {
             CapabilityStatus::new(
@@ -566,6 +596,8 @@ impl AppState {
 
         let _gate = self.record_play_gate.lock();
         let playback_result = self.playback.cancel_and_wait();
+        #[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
+        let final_candidate_result = self.final_candidate.shutdown();
         let recorder_result = platform::shutdown_recorder(&self.recorder);
         let preview_result = self.recording_previews.stop_and_wait();
         let interruption_result = self.recording_interruptions.stop_and_wait();
@@ -575,7 +607,7 @@ impl AppState {
         *self.recording_profile.lock() = None;
         *self.recording_edit.lock() = None;
         *self.recording_trigger_baseline.lock() = None;
-        combine_cleanup_results([
+        let shared_result = combine_cleanup_results([
             environment_result,
             playback_result,
             recorder_result,
@@ -583,7 +615,15 @@ impl AppState {
             interruption_result,
             hotkey_result,
             capability_event_result,
-        ])
+        ]);
+        #[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
+        {
+            combine_cleanup_results([shared_result, final_candidate_result])
+        }
+        #[cfg(not(all(target_os = "macos", feature = "macos-final-candidate")))]
+        {
+            shared_result
+        }
     }
 }
 
@@ -691,6 +731,177 @@ fn select_macos_target(
         reason: TargetSelectionFailureKind::Unsupported,
         detail: "macOS target selection is unavailable on this operating system".into(),
     })
+}
+
+#[tauri::command]
+fn final_candidate_gate_state() -> serde_json::Value {
+    #[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
+    {
+        serde_json::to_value(final_candidate::FinalCandidateGateState::enabled())
+            .expect("Final Phase candidate gate state is serializable")
+    }
+    #[cfg(not(all(target_os = "macos", feature = "macos-final-candidate")))]
+    {
+        serde_json::json!({
+            "enabled": false,
+            "gate": "disabled",
+            "nativeRecording": false,
+            "selectedWindowPlayback": false,
+            "globalPlayback": false,
+            "storageActivation": false
+        })
+    }
+}
+
+#[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
+#[tauri::command]
+fn final_candidate_play_macos_profile(
+    state: State<'_, AppState>,
+    macro_profile: SchemaV2MacroProfile,
+    expected_emergency_generation: u64,
+) -> Result<PlaybackStatus, String> {
+    let _gate = state.record_play_gate.lock();
+    let _transaction = state.macro_transaction_gate.lock();
+    ensure_app_running(&state)?;
+    ensure_emergency_command_current(expected_emergency_generation, &state)?;
+    state.triggers.ensure_emergency_stop_available()?;
+    ensure_playback_capabilities(&state.platform_capability_snapshot())?;
+    ensure_recording_allows_action(platform::recorder_is_active(&state.recorder), "playback")?;
+    if state.playback.status().state != PlaybackState::Idle {
+        return Err("stop shared playback before Final Phase candidate playback".into());
+    }
+    state.final_candidate.play(
+        macro_profile,
+        state.emergency_signal_epoch.clone(),
+        expected_emergency_generation,
+    )
+}
+
+#[cfg(not(all(target_os = "macos", feature = "macos-final-candidate")))]
+#[tauri::command]
+fn final_candidate_play_macos_profile(
+    _state: State<'_, AppState>,
+    _macro_profile: SchemaV2MacroProfile,
+    _expected_emergency_generation: u64,
+) -> Result<PlaybackStatus, String> {
+    Err("Final Phase candidate native paths are disabled in this build".into())
+}
+
+#[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
+#[tauri::command]
+fn final_candidate_start_macos_recording(
+    state: State<'_, AppState>,
+    macro_profile: SchemaV2MacroProfile,
+    expected_emergency_generation: u64,
+) -> Result<FinalCandidateRecordingStatus, String> {
+    let _gate = state.record_play_gate.lock();
+    let _transaction = state.macro_transaction_gate.lock();
+    ensure_app_running(&state)?;
+    ensure_emergency_command_current(expected_emergency_generation, &state)?;
+    state.triggers.ensure_emergency_stop_available()?;
+    ensure_recording_capabilities(&state.platform_capability_snapshot())?;
+    ensure_recording_inactive(
+        platform::recorder_is_active(&state.recorder),
+        state.recording_profile.lock().is_some(),
+    )?;
+    if state.playback.status().state != PlaybackState::Idle {
+        return Err("stop shared playback before Final Phase candidate recording".into());
+    }
+    let capabilities = state.platform_capability_snapshot();
+    let emergency_registered = state.triggers.emergency_stop_hotkey_status().registered;
+    let started = state.final_candidate.start_recording(
+        macro_profile,
+        &capabilities,
+        emergency_registered,
+    )?;
+    if let Err(error) = ensure_emergency_command_current(expected_emergency_generation, &state) {
+        return match state.final_candidate.discard_recording() {
+            Ok(_) => Err(error),
+            Err(cleanup) => Err(format!(
+                "{error}; stale Final Phase candidate recording cleanup failed: {cleanup}"
+            )),
+        };
+    }
+    Ok(started)
+}
+
+#[cfg(not(all(target_os = "macos", feature = "macos-final-candidate")))]
+#[tauri::command]
+fn final_candidate_start_macos_recording(
+    _state: State<'_, AppState>,
+    _macro_profile: SchemaV2MacroProfile,
+    _expected_emergency_generation: u64,
+) -> Result<serde_json::Value, String> {
+    Err("Final Phase candidate native paths are disabled in this build".into())
+}
+
+#[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
+#[tauri::command]
+fn final_candidate_finish_macos_recording(
+    state: State<'_, AppState>,
+    expected_emergency_generation: u64,
+    expected_recording_session_id: String,
+) -> Result<FinalCandidateRecordingStatus, String> {
+    let _gate = state.record_play_gate.lock();
+    let _transaction = state.macro_transaction_gate.lock();
+    ensure_app_running(&state)?;
+    ensure_emergency_command_current(expected_emergency_generation, &state)?;
+    let finished = state
+        .final_candidate
+        .finish_recording(&expected_recording_session_id)?;
+    if let Err(error) = ensure_emergency_command_current(expected_emergency_generation, &state) {
+        return match state.final_candidate.discard_recording() {
+            Ok(_) => Err(error),
+            Err(cleanup) => Err(format!(
+                "{error}; stale Final Phase candidate finalization cleanup failed: {cleanup}"
+            )),
+        };
+    }
+    Ok(finished)
+}
+
+#[cfg(not(all(target_os = "macos", feature = "macos-final-candidate")))]
+#[tauri::command]
+fn final_candidate_finish_macos_recording(
+    _state: State<'_, AppState>,
+    _expected_emergency_generation: u64,
+    _expected_recording_session_id: String,
+) -> Result<serde_json::Value, String> {
+    Err("Final Phase candidate native paths are disabled in this build".into())
+}
+
+#[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
+#[tauri::command]
+fn final_candidate_discard_macos_recording(
+    state: State<'_, AppState>,
+) -> Result<FinalCandidateRecordingStatus, String> {
+    let _gate = state.record_play_gate.lock();
+    let _transaction = state.macro_transaction_gate.lock();
+    state.final_candidate.discard_recording()
+}
+
+#[cfg(not(all(target_os = "macos", feature = "macos-final-candidate")))]
+#[tauri::command]
+fn final_candidate_discard_macos_recording(
+    _state: State<'_, AppState>,
+) -> Result<serde_json::Value, String> {
+    Err("Final Phase candidate native paths are disabled in this build".into())
+}
+
+#[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
+#[tauri::command]
+fn final_candidate_macos_recording_status(
+    state: State<'_, AppState>,
+) -> Result<FinalCandidateRecordingStatus, String> {
+    state.final_candidate.recording_status()
+}
+
+#[cfg(not(all(target_os = "macos", feature = "macos-final-candidate")))]
+#[tauri::command]
+fn final_candidate_macos_recording_status(
+    _state: State<'_, AppState>,
+) -> Result<serde_json::Value, String> {
+    Err("Final Phase candidate native paths are disabled in this build".into())
 }
 
 #[tauri::command]
@@ -818,8 +1029,16 @@ fn start_recording(
     ensure_emergency_command_current(expected_emergency_generation, &state)?;
     state.triggers.ensure_emergency_stop_available()?;
     ensure_recording_capabilities(&state.platform_capability_snapshot())?;
+    #[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
+    if state.final_candidate.recording_is_owned() {
+        return Err("discard or finish Final Phase candidate recording before recording".into());
+    }
     if state.playback.status().state != PlaybackState::Idle {
         return Err("stop playback before recording".into());
+    }
+    #[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
+    if !state.final_candidate.playback_is_idle() {
+        return Err("stop Final Phase candidate playback before recording".into());
     }
     ensure_recording_inactive(
         platform::recorder_is_active(&state.recorder),
@@ -1099,6 +1318,15 @@ fn play_macro(
     state.triggers.ensure_emergency_stop_available()?;
     ensure_playback_capabilities(&state.platform_capability_snapshot())?;
     ensure_recording_allows_action(platform::recorder_is_active(&state.recorder), "playback")?;
+    #[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
+    {
+        if state.final_candidate.recording_is_owned() {
+            return Err("stop or discard Final Phase candidate recording before playback".into());
+        }
+        if !state.final_candidate.playback_is_idle() {
+            return Err("Final Phase candidate playback is already active".into());
+        }
+    }
 
     let profile = state
         .store
@@ -1114,11 +1342,21 @@ fn play_macro(
 
 #[tauri::command]
 fn pause_macro(app: AppHandle, state: State<'_, AppState>) -> Result<PlaybackStatus, String> {
+    #[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
+    if !state.final_candidate.playback_is_idle() {
+        return state.final_candidate.toggle_pause();
+    }
     Ok(state.playback.toggle_pause(&app))
 }
 
 #[tauri::command]
 fn stop_macro(app: AppHandle, state: State<'_, AppState>) -> Result<PlaybackStatus, String> {
+    #[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
+    if !state.final_candidate.playback_is_idle() {
+        let candidate = state.final_candidate.stop_playback()?;
+        let _ = state.playback.stop(&app);
+        return Ok(candidate);
+    }
     Ok(state.playback.stop(&app))
 }
 
@@ -1128,6 +1366,11 @@ fn retry_input_cleanup(
     state: State<'_, AppState>,
 ) -> Result<PlatformCapabilitySnapshot, String> {
     state.playback.cancel_and_wait()?;
+    #[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
+    {
+        state.final_candidate.stop_playback()?;
+        state.final_candidate.retry_cleanup()?;
+    }
     let status = state.playback.status();
     let _ = app.emit("playback:state", status);
     Ok(state.platform_capability_snapshot())
@@ -1224,6 +1467,10 @@ fn list_hotkey_statuses(
 
 #[tauri::command]
 fn playback_status(state: State<'_, AppState>) -> Result<PlaybackStatus, String> {
+    #[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
+    if !state.final_candidate.playback_is_idle() {
+        return Ok(state.final_candidate.playback_status());
+    }
     Ok(state.playback.status())
 }
 
@@ -1427,7 +1674,25 @@ fn spawn_safety_stop_thread(
             }
             let _gate = safety.record_play_gate.lock();
             let _transaction = recording.transaction_gate.lock();
-            let playback_status = safety.playback.stop(&app);
+            #[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
+            let final_candidate_playback_active = !safety.final_candidate.playback_is_idle();
+            #[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
+            let final_candidate_playback = safety.final_candidate.stop_playback();
+            let shared_playback_status = safety.playback.stop(&app);
+            #[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
+            let playback_status = match final_candidate_playback {
+                Ok(status) if final_candidate_playback_active => status,
+                Ok(_) => shared_playback_status,
+                Err(error) => {
+                    let _ = app.emit(
+                        "error",
+                        format!("Final Phase candidate playback cleanup failed: {error}"),
+                    );
+                    shared_playback_status
+                }
+            };
+            #[cfg(not(all(target_os = "macos", feature = "macos-final-candidate")))]
+            let playback_status = shared_playback_status;
             let recording_profile = recording.profile.lock().clone();
             let shared_recording_owned = recording_profile.is_some();
             let retain_draft = matches!(
@@ -1435,8 +1700,8 @@ fn spawn_safety_stop_thread(
                 SafetyStopCause::PermissionLoss(_) | SafetyStopCause::RecordingDiscontinuity(_)
             ) && shared_recording_owned;
             let (
-                recording_stopped,
-                recording_draft_retained,
+                shared_recording_stopped,
+                shared_recording_draft_retained,
                 preview_cleanup_error,
                 interruption_cleanup_error,
                 recording_capture_cleanup_error,
@@ -1538,13 +1803,41 @@ fn spawn_safety_stop_thread(
                     }
                 }
             };
+            #[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
+            let (recording_stopped, recording_draft_retained) = {
+                let mut recording_stopped = shared_recording_stopped;
+                let mut recording_draft_retained = shared_recording_draft_retained;
+                let retain_candidate_draft = matches!(
+                    &request.cause,
+                    SafetyStopCause::PermissionLoss(_) | SafetyStopCause::RecordingDiscontinuity(_)
+                );
+                match recording
+                    .final_candidate
+                    .stop_recording_for_safety(retain_candidate_draft)
+                {
+                    Ok((stopped, retained)) => {
+                        recording_stopped |= stopped;
+                        recording_draft_retained |= retained;
+                    }
+                    Err(error) => {
+                        let _ = app.emit(
+                            "error",
+                            format!("Final Phase candidate recording cleanup failed: {error}"),
+                        );
+                    }
+                }
+                (recording_stopped, recording_draft_retained)
+            };
+            #[cfg(not(all(target_os = "macos", feature = "macos-final-candidate")))]
+            let (recording_stopped, recording_draft_retained) =
+                (shared_recording_stopped, shared_recording_draft_retained);
             if let Some(error) = preview_cleanup_error {
                 let _ = app.emit("error", error);
             }
             if let Some(error) = interruption_cleanup_error {
                 let _ = app.emit("error", error);
             }
-            let trigger_restoration_error = if recording_stopped {
+            let trigger_restoration_error = if shared_recording_stopped {
                 *recording.profile.lock() = None;
                 *recording.edit.lock() = None;
                 let baseline = recording.trigger_baseline.lock().take();
@@ -1819,6 +2112,12 @@ pub fn run() {
             report_renderer_ready,
             list_targets,
             select_macos_target,
+            final_candidate_gate_state,
+            final_candidate_play_macos_profile,
+            final_candidate_start_macos_recording,
+            final_candidate_finish_macos_recording,
+            final_candidate_discard_macos_recording,
+            final_candidate_macos_recording_status,
             bind_trigger,
             unbind_trigger,
             gamepad_status,
@@ -1835,6 +2134,19 @@ pub fn run() {
         .expect("error while building Auto Macro Clicker");
 
     app.run(|app_handle, event| {
+        #[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
+        if let tauri::RunEvent::WindowEvent {
+            label,
+            event: tauri::WindowEvent::Focused(focused),
+            ..
+        } = &event
+        {
+            if label == "main" {
+                if let Some(state) = app_handle.try_state::<AppState>() {
+                    state.final_candidate.set_app_frontmost(*focused);
+                }
+            }
+        }
         if matches!(event, tauri::RunEvent::ExitRequested { .. }) {
             if let Some(state) = app_handle.try_state::<AppState>() {
                 if state.shutdown().is_err() {

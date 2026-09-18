@@ -25,7 +25,7 @@ jobs:
 
     steps:
       - name: Checkout exact source
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Require the exact main commit to have passed Required CI
         env:
@@ -45,7 +45,7 @@ jobs:
           test "${required_conclusion}" = success
 
       - name: Set up declared toolchains with mise
-        uses: jdx/mise-action@v3
+        uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db # v3
 
       - name: Install frontend dependencies
         run: mise exec bun@1.3.14 -- bun install --frozen-lockfile
@@ -55,7 +55,7 @@ jobs:
           MACOSX_DEPLOYMENT_TARGET: "14.0"
         run: |
           test "$(uname -m)" = arm64
-          mise exec bun@1.3.14 rust@1.88.0 -- bunx tauri build --target aarch64-apple-darwin --bundles app --no-sign --ci
+          mise exec bun@1.3.14 rust@1.88.0 -- bunx tauri build --target aarch64-apple-darwin --features macos-final-candidate --bundles app --no-sign --ci
 
       - name: Load ephemeral Developer ID and notary credentials
         shell: zsh {0}
@@ -100,6 +100,11 @@ jobs:
         env:
           AMC_MACOS_RELEASE_AUTHORIZED: TIE-265
           AMC_MACOS_BUILD_COMMIT: ${{ github.sha }}
+          AMC_MACOS_BUILD_WORKFLOW_REF: ${{ github.workflow_ref }}
+          AMC_MACOS_BUILD_RUN_ID: ${{ github.run_id }}
+          AMC_MACOS_BUILD_RUN_ATTEMPT: ${{ github.run_attempt }}
+          AMC_MACOS_BUILD_REPOSITORY: ${{ github.repository }}
+          AMC_MACOS_CAPABILITY_GATE: macos-final-candidate
           AMC_MACOS_SIGNING_IDENTITY: ${{ secrets.AMC_MACOS_SIGNING_IDENTITY }}
           AMC_MACOS_TEAM_ID: ${{ secrets.AMC_MACOS_TEAM_ID }}
           AMC_MACOS_NOTARY_PROFILE: auto-macro-clicker-final
@@ -108,18 +113,30 @@ jobs:
             --app 'src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Auto Macro Clicker.app' \
             --output-dir "${RUNNER_TEMP}/auto-macro-clicker-candidate"
 
+      - name: Remove credentials before artifact handling
+        shell: zsh {0}
+        run: |
+          set -euo pipefail
+          keychain_path="${RUNNER_TEMP}/auto-macro-clicker-final.keychain-db"
+          if [[ -f "${keychain_path}" ]]; then
+            security delete-keychain "${keychain_path}"
+          fi
+          rm -f "${RUNNER_TEMP}/auto-macro-clicker-final.p12"
+          rm -f "${RUNNER_TEMP}/auto-macro-clicker-final-notary-key.p8"
+
       - name: Preserve private review candidate without publishing
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: macos-final-candidate-${{ github.sha }}
           path: |
             ${{ runner.temp }}/auto-macro-clicker-candidate/*.dmg
+            ${{ runner.temp }}/auto-macro-clicker-candidate/*.app.zip
             ${{ runner.temp }}/auto-macro-clicker-candidate/SHA256SUMS
-            ${{ runner.temp }}/auto-macro-clicker-candidate/candidate-receipt.json
+            ${{ runner.temp }}/auto-macro-clicker-candidate/promotion-manifest.json
           if-no-files-found: error
           retention-days: 3
 
-      - name: Remove ephemeral credentials
+      - name: Fallback credential cleanup
         if: always()
         shell: zsh {0}
         run: |

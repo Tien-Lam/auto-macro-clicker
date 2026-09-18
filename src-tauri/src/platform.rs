@@ -510,10 +510,17 @@ pub(crate) fn validate_platform_payload(payload: &SchemaV2PlatformPayload) -> Re
     validate_platform_payload_with(&backend(), payload)
 }
 
-#[cfg(all(target_os = "macos", feature = "native-test-harness"))]
+#[cfg(all(
+    target_os = "macos",
+    any(feature = "native-test-harness", feature = "macos-final-candidate")
+))]
 pub(crate) use selected::current_display_topology_for_native_test;
 #[cfg(all(windows, feature = "native-test-harness"))]
 pub(crate) use selected::process_identity_for_native_test;
+#[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
+pub(crate) use selected::{
+    current_app_active_for_final_candidate, current_own_window_ids_for_final_candidate,
+};
 
 #[cfg(test)]
 mod tests {

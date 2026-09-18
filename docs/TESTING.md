@@ -179,7 +179,7 @@ Keep these contracts in tests rather than expanding this document with case-by-c
 - Use [Native Input Acceptance](native-input-acceptance.md) when recording, playback, targeting, triggers, cancellation, or shutdown behavior changes. Record the commit, environment, and per-item results with the review or release evidence.
 - Use the read-only [Adversarial Review](reviews/adversarial-review.md) for broad architectural, native-input, persistence, security-sensitive, or release-candidate changes.
 - Packaging changes and release candidates use the hosted `Windows Installer Smoke` workflow plus [Windows Installer Acceptance](windows-installer-acceptance.md). Signing is verified separately with `signtool`.
-- macOS packaging uses the autonomous unsigned/ad-hoc gate and the procedures in [macOS Distribution](MACOS_DISTRIBUTION.md). The credentialed workflow, clean-user install, TCC/Gatekeeper observations, minimum-OS and Intel hardware, and human approval remain Final Phase work.
+- macOS packaging uses the autonomous unsigned/ad-hoc gate and the procedures in [macOS Distribution](MACOS_DISTRIBUTION.md). The credentialed Apple Silicon candidate workflow, clean-user install, TCC/Gatekeeper observations, current-host native-input validation, and human approval remain Final Phase work.
 - Accessibility automation and its manual-review boundary are documented in [Accessibility](ACCESSIBILITY.md).
 
 Do not run `scripts/windows-installer-smoke.ps1` unattended on a normal workstation profile; it installs and uninstalls application state. Full packaging requirements are in [Windows Distribution](WINDOWS_DISTRIBUTION.md#release-checklist).
