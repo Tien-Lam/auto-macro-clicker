@@ -6,7 +6,7 @@ Use the smallest tier that exercises a change while iterating, then run every af
 
 | Command | Purpose |
 | --- | --- |
-| `bun run lint` | TypeScript, PowerShell, and pinned Rust Clippy checks |
+| `bun run lint` | GitHub Actions pin policy, TypeScript, PowerShell, and pinned Rust Clippy checks |
 | `bun run check:msrv` | Locked Rust graph on the declared Rust 1.88 minimum |
 | `bun run web:build` | Type-check and create the renderer production bundle |
 | `bun run test:unit` | Pure TypeScript/Rust logic, serialization, scheduling, and policy |
@@ -14,11 +14,18 @@ Use the smallest tier that exercises a change while iterating, then run every af
 | `bun run test:e2e` | User workflows against mocked Tauri IPC, including accessibility |
 | `bun run test:a11y` | Focused Playwright/axe accessibility coverage |
 
+The repository Actions policy allows only the external action repositories used
+by the checked-in workflows and requires those actions to use full-length
+commit SHAs before GitHub executes them. No external reusable workflows are on
+that allowlist. `bun run lint:actions` additionally rejects mutable reusable
+workflow references, mirrors the action-pin policy for earlier local feedback,
+and follows every referenced repository-local workflow or action definition.
+
 Browser E2E does not exercise Tauri, Windows hooks, `SendInput`, real hotkey registration, or physical gamepads. Keep renderer policy in browser tests, backend contracts and scheduling in Rust tests, and live operating-system behavior in the native tiers below.
 
-Required CI keeps PowerShell parsing in the Windows frontend job. Its blocking
+Required CI keeps PowerShell parsing in the Linux frontend job. Its blocking
 macOS job uses the declared mise-managed Bun and Rust versions to type-check,
-unit-test, audit, and build the renderer; compile both Apple architecture targets;
+unit-test, audit, and build the renderer; compile the Apple Silicon target;
 run native-host Clippy and Rust tests; and build unsigned release `.app` and DMG
 fixtures for Apple Silicon. The bounded app-bundle smoke validates metadata and executable layout, rejects a
 provisioning profile or certificate-backed signature, launches the bundled

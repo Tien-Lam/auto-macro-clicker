@@ -22,8 +22,9 @@
     "test:release-contract:macos": "vitest run tests/unit/macos-release-contract.test.ts",
     "audit:js": "bun audit",
     "check:msrv": "cargo +1.88.0 check --locked --manifest-path src-tauri/Cargo.toml --all-targets --all-features",
-    "lint": "bun run lint:ts && bun run lint:powershell && bun run lint:rust",
-    "lint:powershell": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-powershell.ps1",
+    "lint": "bun run lint:actions && bun run lint:ts && bun run lint:powershell && bun run lint:rust",
+    "lint:actions": "bun scripts/check-github-actions-pins.ts",
+    "lint:powershell": "pwsh -NoProfile -File scripts/check-powershell.ps1",
     "lint:ts": "tsc --noEmit",
     "lint:rust": "cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --all-features -- -D warnings"
   },
@@ -43,6 +44,7 @@
     "@vitejs/plugin-react": "^4.3.4",
     "typescript": "^5.6.3",
     "vite": "^6.4.3",
-    "vitest": "^4.1.11"
+    "vitest": "^4.1.11",
+    "yaml": "^2.9.1"
   }
 }
