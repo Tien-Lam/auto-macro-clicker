@@ -1,5 +1,11 @@
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { findMutableActionReferences } from "../../scripts/check-github-actions-pins";
+import {
+  findActionDefinitionFiles,
+  findMutableActionReferences,
+} from "../../scripts/check-github-actions-pins";
 
 describe("GitHub Actions pin policy", () => {
   it("accepts full commit pins, local actions, and immutable containers", () => {
@@ -62,5 +68,46 @@ jobs:
         reference: "owner/repository/.github/workflows/reusable.yml@main",
       },
     ]);
+  });
+
+  it("fails closed when an action definition is malformed YAML", () => {
+    expect(() =>
+      findMutableActionReferences("steps: [", "workflow.yml"),
+    ).toThrow();
+  });
+
+  it("follows referenced local actions outside the conventional actions directory", async () => {
+    const repositoryRoot = await mkdtemp(join(tmpdir(), "action-pins-"));
+    try {
+      const workflowDirectory = join(repositoryRoot, ".github", "workflows");
+      const localActionDirectory = join(repositoryRoot, "tools", "example");
+      await mkdir(workflowDirectory, { recursive: true });
+      await mkdir(localActionDirectory, { recursive: true });
+      await writeFile(
+        join(workflowDirectory, "ci.yml"),
+        "jobs:\n  test:\n    steps:\n      - uses: ./tools/example\n",
+      );
+      await writeFile(
+        join(localActionDirectory, "action.yml"),
+        "runs:\n  using: composite\n  steps:\n    - uses: owner/action@main\n",
+      );
+
+      const files = await findActionDefinitionFiles(repositoryRoot);
+      expect(files).toEqual([
+        join(repositoryRoot, ".github", "workflows", "ci.yml"),
+        join(repositoryRoot, "tools", "example", "action.yml"),
+      ]);
+      const localSource = await readFile(files[1], "utf8");
+      expect(findMutableActionReferences(localSource, "tools/example/action.yml"))
+        .toEqual([
+          {
+            file: "tools/example/action.yml",
+            line: 4,
+            reference: "owner/action@main",
+          },
+        ]);
+    } finally {
+      await rm(repositoryRoot, { recursive: true, force: true });
+    }
   });
 });

@@ -45,6 +45,10 @@ function collectActionReferences(value: unknown): string[] {
   return references;
 }
 
+function parseActionReferences(source: string): string[] {
+  return collectActionReferences(parse(source) as unknown);
+}
+
 function referenceLine(source: string, reference: string): number {
   const escapedReference = reference.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const scalar = new RegExp(
@@ -61,9 +65,8 @@ export function findMutableActionReferences(
   file: string,
 ): MutableActionReference[] {
   const findings: MutableActionReference[] = [];
-  const document = parse(source) as unknown;
 
-  for (const reference of collectActionReferences(document)) {
+  for (const reference of parseActionReferences(source)) {
     const line = referenceLine(source, reference);
     if (reference.startsWith("./")) {
       continue;
@@ -86,34 +89,69 @@ export function findMutableActionReferences(
   return findings;
 }
 
-async function findCompositeActionManifests(
-  directory: string,
-): Promise<string[]> {
-  let entries;
-  try {
-    entries = await readdir(directory, { withFileTypes: true });
-  } catch (error) {
-    if (
-      typeof error === "object" &&
-      error !== null &&
-      "code" in error &&
-      error.code === "ENOENT"
-    ) {
-      return [];
+async function firstExistingFile(
+  candidates: string[],
+): Promise<string | undefined> {
+  for (const candidate of candidates) {
+    try {
+      await readFile(candidate, "utf8");
+      return candidate;
+    } catch (error) {
+      if (
+        typeof error === "object" &&
+        error !== null &&
+        "code" in error &&
+        error.code === "ENOENT"
+      ) {
+        continue;
+      }
+      throw error;
     }
-    throw error;
+  }
+  return undefined;
+}
+
+export async function findActionDefinitionFiles(
+  repositoryRoot: string,
+): Promise<string[]> {
+  const workflowDirectory = resolve(repositoryRoot, ".github/workflows");
+  const workflowFiles = (await readdir(workflowDirectory))
+    .filter((file) => /\.ya?ml$/.test(file))
+    .map((file) => resolve(workflowDirectory, file));
+  const definitions = new Set<string>();
+  const pending = [...workflowFiles];
+
+  while (pending.length > 0) {
+    const file = pending.pop();
+    if (!file || definitions.has(file)) {
+      continue;
+    }
+    definitions.add(file);
+
+    const source = await readFile(file, "utf8");
+    for (const reference of parseActionReferences(source)) {
+      if (!reference.startsWith("./")) {
+        continue;
+      }
+
+      const localPath = resolve(repositoryRoot, reference.slice(2));
+      const relativePath = relative(repositoryRoot, localPath);
+      if (relativePath.startsWith(`..${sep}`) || relativePath === "..") {
+        throw new Error(`${file}: local action reference escapes the repository: ${reference}`);
+      }
+
+      const candidates = /\.ya?ml$/.test(localPath)
+        ? [localPath]
+        : [resolve(localPath, "action.yml"), resolve(localPath, "action.yaml")];
+      const definition = await firstExistingFile(candidates);
+      if (!definition) {
+        throw new Error(`${file}: local action definition not found: ${reference}`);
+      }
+      pending.push(definition);
+    }
   }
 
-  const files: string[] = [];
-  for (const entry of entries) {
-    const path = resolve(directory, entry.name);
-    if (entry.isDirectory()) {
-      files.push(...(await findCompositeActionManifests(path)));
-    } else if (/^action\.ya?ml$/.test(entry.name)) {
-      files.push(path);
-    }
-  }
-  return files;
+  return [...definitions].sort();
 }
 
 async function main(): Promise<void> {
@@ -121,16 +159,16 @@ async function main(): Promise<void> {
     dirname(fileURLToPath(import.meta.url)),
     "..",
   );
-  const workflowDirectory = resolve(repositoryRoot, ".github/workflows");
-  const workflowFiles = (await readdir(workflowDirectory))
-    .filter((file) => /\.ya?ml$/.test(file))
-    .map((file) => resolve(workflowDirectory, file));
-  const definitionFiles = [
-    ...workflowFiles,
-    ...(await findCompositeActionManifests(
-      resolve(repositoryRoot, ".github/actions"),
-    )),
-  ].sort();
+  let definitionFiles: string[];
+  try {
+    definitionFiles = await findActionDefinitionFiles(repositoryRoot);
+  } catch (error) {
+    console.error(
+      `GitHub Actions pin scan failed: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    process.exitCode = 1;
+    return;
+  }
 
   const findings = (
     await Promise.all(

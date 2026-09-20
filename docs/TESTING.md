@@ -14,10 +14,12 @@ Use the smallest tier that exercises a change while iterating, then run every af
 | `bun run test:e2e` | User workflows against mocked Tauri IPC, including accessibility |
 | `bun run test:a11y` | Focused Playwright/axe accessibility coverage |
 
-The repository Actions policy requires external actions and reusable workflows
-to use full-length commit SHAs before GitHub executes them. `bun run
-lint:actions` mirrors that policy for earlier local and pull-request feedback
-and also scans local composite-action manifests under `.github/actions/`.
+The repository Actions policy allows only the external action repositories used
+by the checked-in workflows and requires those actions to use full-length
+commit SHAs before GitHub executes them. No external reusable workflows are on
+that allowlist. `bun run lint:actions` additionally rejects mutable reusable
+workflow references, mirrors the action-pin policy for earlier local feedback,
+and follows every referenced repository-local workflow or action definition.
 
 Browser E2E does not exercise Tauri, Windows hooks, `SendInput`, real hotkey registration, or physical gamepads. Keep renderer policy in browser tests, backend contracts and scheduling in Rust tests, and live operating-system behavior in the native tiers below.
 
