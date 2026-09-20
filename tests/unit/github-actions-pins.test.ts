@@ -1,0 +1,34 @@
+import { describe, expect, it } from "vitest";
+import { findMutableActionReferences } from "../../scripts/check-github-actions-pins";
+
+describe("GitHub Actions pin policy", () => {
+  it("accepts full commit pins, local actions, and immutable containers", () => {
+    const source = `
+steps:
+  - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+  - uses: "./.github/actions/local"
+  - uses: docker://alpine@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+`;
+
+    expect(findMutableActionReferences(source, "workflow.yml")).toEqual([]);
+  });
+
+  it("rejects tags, branches, short SHAs, missing revisions, and mutable containers", () => {
+    const source = `
+steps:
+  - uses: actions/checkout@v6
+  - uses: owner/action@main
+  - uses: owner/action@0123456
+  - uses: owner/action
+  - uses: docker://alpine:latest
+`;
+
+    expect(findMutableActionReferences(source, "workflow.yml")).toEqual([
+      { file: "workflow.yml", line: 3, reference: "actions/checkout@v6" },
+      { file: "workflow.yml", line: 4, reference: "owner/action@main" },
+      { file: "workflow.yml", line: 5, reference: "owner/action@0123456" },
+      { file: "workflow.yml", line: 6, reference: "owner/action" },
+      { file: "workflow.yml", line: 7, reference: "docker://alpine:latest" },
+    ]);
+  });
+});
