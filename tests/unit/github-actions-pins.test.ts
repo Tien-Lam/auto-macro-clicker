@@ -31,4 +31,36 @@ steps:
       { file: "workflow.yml", line: 7, reference: "docker://alpine:latest" },
     ]);
   });
+
+  it("rejects mutable references in alternate valid YAML forms", () => {
+    const source = `
+jobs:
+  spaced:
+    steps:
+      - uses : actions/checkout@v6
+  flow:
+    steps:
+      - { name: Flow step, uses: owner/flow-action@main }
+  quoted:
+    steps:
+      - "uses": owner/quoted-action@stable
+  reusable:
+    uses: owner/repository/.github/workflows/reusable.yml@main
+`;
+
+    expect(findMutableActionReferences(source, "workflow.yml")).toEqual([
+      { file: "workflow.yml", line: 5, reference: "actions/checkout@v6" },
+      { file: "workflow.yml", line: 8, reference: "owner/flow-action@main" },
+      {
+        file: "workflow.yml",
+        line: 11,
+        reference: "owner/quoted-action@stable",
+      },
+      {
+        file: "workflow.yml",
+        line: 13,
+        reference: "owner/repository/.github/workflows/reusable.yml@main",
+      },
+    ]);
+  });
 });
