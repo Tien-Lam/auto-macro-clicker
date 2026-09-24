@@ -229,6 +229,10 @@ export function InactiveSchemaV2Workspace({
           : null;
   const nativeDisabledReason = summary.reason;
   const candidateEnabled = finalCandidateGate.enabled && localMacProfile;
+  const localDevelopmentBuild = finalCandidateGate.gate === "macos-local-development";
+  const validationBuildLabel = localDevelopmentBuild
+    ? "Local macOS development build"
+    : "Final Phase candidate";
   const candidateCommonReady =
     capabilities.inputCleanup.state === "verified" &&
     capabilities.hotkeys.state === "available" &&
@@ -269,7 +273,7 @@ export function InactiveSchemaV2Workspace({
         setDraftChanged(true);
         onStatus("Native recording captured into the export-only draft; stored data is unchanged.");
       } else {
-        onStatus("Final Phase candidate recording started.");
+        onStatus(`${validationBuildLabel} recording started.`);
       }
     } catch (error) {
       onError(error);
@@ -283,7 +287,7 @@ export function InactiveSchemaV2Workspace({
     setCandidatePending(true);
     try {
       await playFinalCandidateMacosProfile(draft, emergencyGeneration);
-      onStatus("Final Phase candidate playback started.");
+      onStatus(`${validationBuildLabel} playback started.`);
     } catch (error) {
       onError(error);
     } finally {
@@ -297,7 +301,7 @@ export function InactiveSchemaV2Workspace({
       const status = await discardFinalCandidateMacosRecording();
       candidateRecordingRef.current = status;
       setCandidateRecording(status);
-      onStatus("Final Phase candidate recording draft discarded.");
+      onStatus(`${validationBuildLabel} recording draft discarded.`);
     } catch (error) {
       onError(error);
     } finally {
@@ -491,12 +495,14 @@ export function InactiveSchemaV2Workspace({
           <div>
             <strong>
               {candidateEnabled
-                ? "Undistributed Final Phase validation candidate"
+                ? localDevelopmentBuild
+                  ? "Local macOS development build · not distributable"
+                  : "Undistributed Final Phase validation candidate"
                 : "Native actions are disabled"}
             </strong>
             <p id="inactive-native-reason">
               {candidateEnabled
-                ? "Native recording and explicitly selected-window playback are enabled for validation only. Schema-v2 storage and Global playback remain unavailable."
+                ? "Native recording and explicitly selected-window playback are enabled for validation only. Schema-v2 storage and Global playback remain unavailable. This build is not release evidence."
                 : nativeDisabledReason}
             </p>
             <p id="mac-target-help">
@@ -525,7 +531,7 @@ export function InactiveSchemaV2Workspace({
         )}
         {candidateRecordingBlocksNative && !candidateRecordingOwnsDraft && (
           <div className="status-alert" role="alert">
-            A Final Phase candidate recording for another macro is still active or retained.
+            A {validationBuildLabel} recording for another macro is still active or retained.
             Return to that macro to finish or discard it.
           </div>
         )}

@@ -53,6 +53,7 @@ jobs:
       - name: Build Apple Silicon app fixture without credentials
         env:
           MACOSX_DEPLOYMENT_TARGET: "14.0"
+          AMC_MACOS_BUILD_CLASS: final-candidate
         run: |
           test "$(uname -m)" = arm64
           mise exec bun@1.3.14 rust@1.88.0 -- bunx tauri build --target aarch64-apple-darwin --features macos-final-candidate --bundles app --no-sign --ci

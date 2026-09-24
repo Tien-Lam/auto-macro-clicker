@@ -1,5 +1,6 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import baseConfig from "../../src-tauri/tauri.conf.json";
 import macosConfig from "../../src-tauri/tauri.macos.conf.json";
@@ -8,8 +9,10 @@ import iconManifest from "../../src-tauri/icons/icon.icns.json";
 import fixtureDefinition from "../fixtures/macos-release-notary-cases.json";
 import securityPolicy from "../fixtures/macos-security-policy.json";
 import { generateMacosSecurityEvidence } from "../../scripts/generate-macos-security-evidence";
-import { runCredentialedMacosCandidate } from "../../scripts/macos-release-candidate";
+import { refuseLocalDevelopmentApp, runCredentialedMacosCandidate } from "../../scripts/macos-release-candidate";
 import { verifyMacosDistributionFixture } from "../../scripts/verify-macos-distribution-fixture";
+import { validateMacosBuildIdentity } from "../../scripts/lib/macos-build-identity";
+import { archivePreviousBuildReceipt } from "../../scripts/macos-local-development";
 import {
   buildReleaseCommandPlan,
   createSha256Manifest,
@@ -56,6 +59,7 @@ describe("macOS Phase 7 release contract", () => {
     );
     expect(workflow).toContain("--features macos-final-candidate");
     expect(workflow).toContain("AMC_MACOS_CAPABILITY_GATE: macos-final-candidate");
+    expect(workflow).toContain("AMC_MACOS_BUILD_CLASS: final-candidate");
     expect(workflow).toContain("promotion-manifest.json");
     expect(workflow).toContain("*.app.zip");
     expect(workflow.indexOf("Remove credentials before artifact handling")).toBeLessThan(
@@ -63,6 +67,55 @@ describe("macOS Phase 7 release contract", () => {
     );
     expect(workflow.match(/uses: [^\s]+@[0-9a-f]{40}/g)).toHaveLength(3);
     expect(workflow).not.toMatch(/uses: [^\s]+@v\d/);
+  });
+
+  it("refuses to promote a local-development app even before signing checks", () => {
+    const app = mkdtempSync(join(tmpdir(), "amc-local-release-refusal-"));
+    try {
+      const resources = join(app, "Contents", "Resources");
+      mkdirSync(resources, { recursive: true });
+      writeFileSync(join(resources, "amc-local-development.json"), "{}\n");
+      expect(() => refuseLocalDevelopmentApp(app)).toThrow(/local-development app cannot be promoted/);
+    } finally {
+      rmSync(app, { recursive: true, force: true });
+    }
+  });
+
+  it("requires the executable's own native gate and source commit before candidate promotion", () => {
+    const local = JSON.stringify({
+      kind: "autoMacroClickerBuildIdentity",
+      sourceCommit: "a".repeat(40),
+      capabilityGate: {
+        enabled: true,
+        gate: "macos-local-development",
+        nativeRecording: true,
+        selectedWindowPlayback: true,
+        globalPlayback: false,
+        storageActivation: false,
+      },
+    });
+    expect(() => validateMacosBuildIdentity(local, "macos-local-development", "a".repeat(40)))
+      .not.toThrow();
+    expect(() => validateMacosBuildIdentity(local, "macos-final-candidate", "a".repeat(40)))
+      .toThrow(/expected macos-final-candidate safety gate/);
+    expect(() => validateMacosBuildIdentity(local, "macos-local-development", "b".repeat(40)))
+      .toThrow(/expected source/);
+    expect(() => validateMacosBuildIdentity("not json", "macos-local-development", "a".repeat(40)))
+      .toThrow(/malformed/);
+  });
+
+  it("removes stale current build receipts before a rebuild attempt", () => {
+    const directory = mkdtempSync(join(tmpdir(), "amc-build-receipt-"));
+    try {
+      const current = join(directory, "build.json");
+      writeFileSync(current, "old receipt\n");
+      const previous = archivePreviousBuildReceipt(current, 42);
+      expect(previous).not.toBeNull();
+      expect(() => readFileSync(current)).toThrow();
+      expect(readFileSync(previous!, "utf8")).toBe("old receipt\n");
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it("binds the generated ICNS to canonical artwork and required desktop sizes", () => {
