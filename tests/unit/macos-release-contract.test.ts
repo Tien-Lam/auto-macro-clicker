@@ -8,7 +8,7 @@ import windowsConfig from "../../src-tauri/tauri.windows.conf.json";
 import iconManifest from "../../src-tauri/icons/icon.icns.json";
 import fixtureDefinition from "../fixtures/macos-release-notary-cases.json";
 import securityPolicy from "../fixtures/macos-security-policy.json";
-import { generateMacosSecurityEvidence } from "../../scripts/generate-macos-security-evidence";
+import { generateMacosSecurityEvidence, isAllowedProductionDiagnostic } from "../../scripts/generate-macos-security-evidence";
 import { refuseLocalDevelopmentApp, runCredentialedMacosCandidate } from "../../scripts/macos-release-candidate";
 import { verifyMacosDistributionFixture } from "../../scripts/verify-macos-distribution-fixture";
 import { validateMacosBuildIdentity } from "../../scripts/lib/macos-build-identity";
@@ -39,6 +39,14 @@ describe("macOS Phase 7 release contract", () => {
     expect(runCredentialedMacosCandidate).toBeTypeOf("function");
     expect(verifyMacosDistributionFixture).toBeTypeOf("function");
     expect(generateMacosSecurityEvidence).toBeTypeOf("function");
+  });
+  it("allows only the compiled-constant build identity probe to print structured diagnostics", () => {
+    const main = resolve(repositoryRoot, "src-tauri/src/main.rs");
+    const other = resolve(repositoryRoot, "src-tauri/src/lib.rs");
+    const probe = 'println!("{}", auto_macro_clicker_lib::build_identity_json());';
+    expect(isAllowedProductionDiagnostic(main, probe)).toBe(true);
+    expect(isAllowedProductionDiagnostic(other, probe)).toBe(false);
+    expect(isAllowedProductionDiagnostic(main, 'println!("{}", runtime_macro_data);')).toBe(false);
   });
   it("keeps platform bundle configuration separate and support claims disabled", () => {
     const entitlements = readFileSync(

@@ -144,6 +144,12 @@ function validatePolicy(policy: Policy): void {
   }
 }
 
+export function isAllowedProductionDiagnostic(path: string, diagnostic: string): boolean {
+  if (/^eprintln!\("[^"{}]*"\);$/.test(diagnostic)) return true;
+  return path === resolve(repositoryRoot, "src-tauri/src/main.rs") &&
+    diagnostic === 'println!("{}", auto_macro_clicker_lib::build_identity_json());';
+}
+
 function validateProductionDiagnostics(): string[] {
   const sourceFiles = (root: string, extensions: Set<string>): string[] => {
     const files: string[] = [];
@@ -163,7 +169,7 @@ function validateProductionDiagnostics(): string[] {
     for (const line of readFileSync(path, "utf8").split("\n")) {
       if (!/\b(?:e?println|dbg)!/.test(line)) continue;
       const diagnostic = line.trim();
-      if (!/^eprintln!\("[^"{}]*"\);$/.test(diagnostic)) {
+      if (!isAllowedProductionDiagnostic(path, diagnostic)) {
         fail(`production diagnostic may expose runtime data: ${diagnostic}`);
       }
       diagnostics.push(diagnostic);

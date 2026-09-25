@@ -2174,6 +2174,7 @@ mod tests {
     #[test]
     fn read_only_build_identity_matches_the_compiled_gate() {
         let identity: serde_json::Value = serde_json::from_str(&build_identity_json()).unwrap();
+        assert_eq!(identity.as_object().unwrap().len(), 3);
         assert_eq!(identity["kind"], "autoMacroClickerBuildIdentity");
         assert_eq!(identity["sourceCommit"], env!("AMC_BUILD_GIT_COMMIT"));
         assert_eq!(identity["capabilityGate"], final_candidate_gate_state());
