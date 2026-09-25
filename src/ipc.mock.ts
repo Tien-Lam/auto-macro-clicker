@@ -398,15 +398,17 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
   switch (command) {
     case "final_candidate_gate_state":
       return {
-        enabled: mockQuery.has("mockFinalCandidate"),
-        gate: mockQuery.has("mockFinalCandidate") ? "macos-final-candidate" : "disabled",
-        nativeRecording: mockQuery.has("mockFinalCandidate"),
-        selectedWindowPlayback: mockQuery.has("mockFinalCandidate"),
+        enabled: mockQuery.has("mockFinalCandidate") || mockQuery.has("mockLocalDevelopment"),
+        gate: mockQuery.has("mockLocalDevelopment")
+          ? "macos-local-development"
+          : mockQuery.has("mockFinalCandidate") ? "macos-final-candidate" : "disabled",
+        nativeRecording: mockQuery.has("mockFinalCandidate") || mockQuery.has("mockLocalDevelopment"),
+        selectedWindowPlayback: mockQuery.has("mockFinalCandidate") || mockQuery.has("mockLocalDevelopment"),
         globalPlayback: false,
         storageActivation: false,
       } satisfies FinalCandidateGateState as T;
     case "final_candidate_play_macos_profile": {
-      if (!mockQuery.has("mockFinalCandidate")) {
+      if (!mockQuery.has("mockFinalCandidate") && !mockQuery.has("mockLocalDevelopment")) {
         throw new Error("Final Phase candidate native actions are disabled in this build");
       }
       const profile = args?.macroProfile as InspectedSchemaV2MacroProfile;
@@ -416,7 +418,7 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       return mockPlayback as T;
     }
     case "final_candidate_start_macos_recording": {
-      if (!mockQuery.has("mockFinalCandidate")) {
+      if (!mockQuery.has("mockFinalCandidate") && !mockQuery.has("mockLocalDevelopment")) {
         throw new Error("Final Phase candidate native actions are disabled in this build");
       }
       const profile = structuredClone(
@@ -451,7 +453,7 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       emitMock("final-candidate:recording-state", mockFinalCandidateRecording);
       return mockFinalCandidateRecording as T;
     case "final_candidate_macos_recording_status":
-      if (!mockQuery.has("mockFinalCandidate")) {
+      if (!mockQuery.has("mockFinalCandidate") && !mockQuery.has("mockLocalDevelopment")) {
         throw new Error("Final Phase candidate native actions are disabled in this build");
       }
       return mockFinalCandidateRecording as T;

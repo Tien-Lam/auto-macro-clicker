@@ -6,7 +6,22 @@ use std::{
 
 fn main() {
     embed_git_commit();
+    embed_macos_build_class();
     tauri_build::build();
+}
+
+fn embed_macos_build_class() {
+    println!("cargo:rerun-if-env-changed=AMC_MACOS_BUILD_CLASS");
+    if env::var_os("CARGO_FEATURE_MACOS_FINAL_CANDIDATE").is_none() {
+        return;
+    }
+    let build_class = env::var("AMC_MACOS_BUILD_CLASS")
+        .unwrap_or_else(|_| "local-development".to_string());
+    assert!(
+        matches!(build_class.as_str(), "final-candidate" | "local-development"),
+        "unsupported macOS native build class"
+    );
+    println!("cargo:rustc-env=AMC_MACOS_BUILD_CLASS={build_class}");
 }
 
 fn embed_git_commit() {

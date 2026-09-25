@@ -1,8 +1,8 @@
-//! Candidate-only composition of the reviewed macOS native cores.
+//! Explicit opt-in composition of the reviewed macOS native cores.
 //!
 //! This module is compiled only for the explicit `macos-final-candidate`
 //! feature on macOS. It does not activate schema-v2 storage or normal shipping
-//! builds. The installed validation candidate can execute an inspected draft
+//! builds. An opt-in validation build can execute an inspected draft
 //! through the real lifecycle, target, recorder, playback, and cleanup paths;
 //! Global playback remains refused by the playback core.
 
@@ -46,10 +46,13 @@ pub(crate) struct FinalCandidateGateState {
 }
 
 impl FinalCandidateGateState {
-    pub(crate) const fn enabled() -> Self {
+    pub(crate) fn enabled() -> Self {
         Self {
             enabled: true,
-            gate: "macos-final-candidate",
+            gate: match option_env!("AMC_MACOS_BUILD_CLASS") {
+                Some("final-candidate") => "macos-final-candidate",
+                _ => "macos-local-development",
+            },
             native_recording: true,
             selected_window_playback: true,
             global_playback: false,
@@ -551,7 +554,13 @@ mod tests {
     #[test]
     fn gate_keeps_global_and_storage_activation_disabled() {
         let gate = FinalCandidateGateState::enabled();
+        let expected_gate = if option_env!("AMC_MACOS_BUILD_CLASS") == Some("final-candidate") {
+            "macos-final-candidate"
+        } else {
+            "macos-local-development"
+        };
         assert!(gate.enabled);
+        assert_eq!(gate.gate, expected_gate);
         assert!(gate.native_recording);
         assert!(gate.selected_window_playback);
         assert!(!gate.global_playback);

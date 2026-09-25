@@ -19,6 +19,7 @@ import {
   verifySha256Manifest,
   type CredentialedCandidateEvidence,
 } from "./lib/macos-release-contract";
+import { validateMacosBuildIdentity } from "./lib/macos-build-identity";
 
 type CommandResult = { stdout: string; stderr: string };
 
@@ -92,7 +93,14 @@ function collectForbiddenMaterial(root: string): string[] {
   return forbidden.sort();
 }
 
+export function refuseLocalDevelopmentApp(path: string): void {
+  if (existsSync(join(path, "Contents", "Resources", "amc-local-development.json"))) {
+    fail("local-development app cannot be promoted as a credentialed candidate");
+  }
+}
+
 function validateUnsignedSource(path: string, secrets: string[]): void {
+  refuseLocalDevelopmentApp(path);
   const result = spawnSync("codesign", ["--display", "--verbose=4", path], {
     encoding: "utf8",
     env: { ...process.env, LC_ALL: "C", LANG: "C" },
@@ -264,6 +272,16 @@ export function runCredentialedMacosCandidate(): void {
   const initialStatus = run("git", ["status", "--porcelain", "--untracked-files=all"], "verify clean source", secrets, { cwd: repositoryRoot }).stdout.trim();
   if (initialStatus) fail("credentialed candidate production requires a clean source tree");
   validateUnsignedSource(sourceApp, secrets);
+
+  const sourceInfo = join(sourceApp, "Contents", "Info.plist");
+  const sourceExecutable = plistValue(sourceInfo, "CFBundleExecutable", secrets);
+  if (artifactBasename(sourceExecutable) !== sourceExecutable) fail("source bundle executable name is unsafe");
+  validateMacosBuildIdentity(run(
+    join(sourceApp, "Contents", "MacOS", sourceExecutable),
+    ["--amc-build-identity"],
+    "inspect embedded build identity",
+    secrets,
+  ).stdout, capabilityGate, sourceCommit);
 
   mkdirSync(outputDirectory, { recursive: true });
   const workDirectory = mkdtempSync(join(tmpdir(), "auto-macro-clicker-candidate-"));

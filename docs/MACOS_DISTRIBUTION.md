@@ -55,6 +55,37 @@ and runtime PNG with the manifest's pinned Tauri CLI version, then update and te
 `src-tauri/icons/icon.icns.json`. Do not hand-edit the generated bitmap/container
 files.
 
+## Local native development build
+
+On an Apple Silicon Mac, a clean checkout can build an ad-hoc-signed app with the
+reviewed native recorder and selected-window playback paths without Apple
+credentials:
+
+```sh
+mise exec bun@1.3.14 -- bun scripts/macos-local-development.ts
+```
+
+The command builds only an `.app`; it does not launch it, request permissions,
+record, post input, create a DMG, or publish anything. It uses the explicit
+`macos-final-candidate` compilation feature for the same native composition,
+but embeds the distinct `macos-local-development` gate value. A sealed
+`Contents/Resources/amc-local-development.json` marker and
+`test-results/macos-local-development/build.json` receipt record the source
+commit, build class, architecture, executable digest, and ad-hoc CDHash.
+The command checks the executable's read-only build-identity probe before
+signing; it never starts the GUI or native input runtime. The UI labels this app
+as not distributable. The credentialed candidate runner checks the embedded
+gate and refuses an app with the local marker. On a rebuild, the prior receipt
+is archived before work begins so a failed attempt leaves no current receipt.
+
+For iteration on uncommitted code, pass `--allow-dirty`. Its receipt is marked
+`non-evidence-iteration`; do not use it to close a live matrix row. Each live
+receipt must identify the exact clean local build, host, TCC state, observer,
+and matrix row. Ad-hoc identity can change between builds, so TCC continuity
+and signed-update behavior remain release-only checks. Do not run native input
+against non-disposable targets or treat this app as Gatekeeper, clean-install,
+or public-support evidence. Ordinary builds remain fail-closed.
+
 ## Evidence classes
 
 | Evidence | What it can prove | What it cannot prove |
@@ -83,8 +114,9 @@ of the exact signed app, `SHA256SUMS`, and `promotion-manifest.json`. The raw ap
 directory is intentionally omitted because GitHub artifact archives do not
 preserve macOS bundle permissions and symlinks.
 
-The workflow is the only build path that enables the compile-time
-`macos-final-candidate` capability gate. That gate composes the reviewed native
+The workflow is the only credentialed build path that enables the compile-time
+`macos-final-candidate` capability gate. The local development command above
+uses the same native composition with a separate embedded build class. That gate composes the reviewed native
 recorder and playback cores into the installed app for Final Phase validation.
 It permits native recording and playback only after an exact macOS window is
 explicitly reselected. Global playback and schema-v2 storage activation remain

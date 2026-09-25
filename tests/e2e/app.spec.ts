@@ -1428,6 +1428,19 @@ test("keeps Final Phase native actions behind the explicit candidate gate and ex
   await expect(page.getByRole("button", { name: "Export draft" })).toBeEnabled();
 });
 
+test("labels local native validation as development-only", async ({ page }) => {
+  await page.goto(
+    "/?mockPlatform=macos&mockForeignSchemaV2=1&mockMacTargets=1&mockLocalDevelopment=1",
+  );
+  await page.getByRole("button", {
+    name: "MacBook editing macro, inactive schema v2 macos macro",
+  }).click();
+  await expect(page.getByText("Local macOS development build · not distributable")).toBeVisible();
+  await expect(page.getByText(/This build is not release evidence/)).toBeVisible();
+  const run = page.getByRole("button", { name: "Run" });
+  await expect(run).toBeDisabled();
+});
+
 test("offers explicit first-run Accessibility remediation in the inactive Mac workspace", async ({
   page,
 }) => {

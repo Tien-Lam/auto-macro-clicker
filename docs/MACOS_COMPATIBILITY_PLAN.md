@@ -965,7 +965,14 @@ until the final phase.
 
 ### Final phase: manual, credentialed, hardware, and live validation
 
-First promote the Phase 7 staged inputs into one immutable Developer ID signed,
+Live Apple Silicon development validation can proceed on an exact, reviewed
+local ad-hoc build without Apple credentials. Each receipt names its build and
+host; unexecuted rows remain unpassed. This evidence is useful for native
+safety and accessibility development, but cannot approve public distribution,
+signed-update TCC continuity, or clean-user Gatekeeper behavior. The local
+build route is described in [macOS distribution](MACOS_DISTRIBUTION.md).
+
+If public macOS distribution is later pursued, first promote the Phase 7 staged inputs into one immutable Developer ID signed,
 notarized, and stapled candidate. Record its source commit, configuration,
 native-capability gate state, bundle/designated requirement, entitlements,
 nested-code identities, and app/DMG checksums. The candidate may expose native

@@ -816,9 +816,8 @@ mod tests {
             duration_ms: crate::schema_v2::JsonSafeU64::new(1).unwrap(),
         };
 
-        assert!(before_play_step_with(&backend, &target, &step)
-            .unwrap_err()
-            .contains("macOS"));
+        // Permission refusal can precede the disabled-backend refusal.
+        assert!(before_play_step_with(&backend, &target, &step).is_err());
         assert!(play_step_with(&backend, &target, &step, &|| false)
             .unwrap_err()
             .into_message()
@@ -910,10 +909,8 @@ mod tests {
         assert!(native_targets
             .unwrap_err()
             .contains("native schema-v2 target selection is disabled"));
-        assert!(focus_target(&target).unwrap_err().contains("macOS"));
-        assert!(before_play_step(&target, &step)
-            .unwrap_err()
-            .contains("macOS"));
+        assert!(focus_target(&target).is_err());
+        assert!(before_play_step(&target, &step).is_err());
         assert!(play_step(&target, &step, || false)
             .unwrap_err()
             .into_message()

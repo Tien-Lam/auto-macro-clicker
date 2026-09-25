@@ -753,6 +753,16 @@ fn final_candidate_gate_state() -> serde_json::Value {
     }
 }
 
+/// Read-only build identity probe used before any GUI or native input runtime starts.
+pub fn build_identity_json() -> String {
+    serde_json::json!({
+        "kind": "autoMacroClickerBuildIdentity",
+        "sourceCommit": env!("AMC_BUILD_GIT_COMMIT"),
+        "capabilityGate": final_candidate_gate_state(),
+    })
+    .to_string()
+}
+
 #[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
 #[tauri::command]
 fn final_candidate_play_macos_profile(
@@ -2160,6 +2170,15 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_only_build_identity_matches_the_compiled_gate() {
+        let identity: serde_json::Value = serde_json::from_str(&build_identity_json()).unwrap();
+        assert_eq!(identity.as_object().unwrap().len(), 3);
+        assert_eq!(identity["kind"], "autoMacroClickerBuildIdentity");
+        assert_eq!(identity["sourceCommit"], env!("AMC_BUILD_GIT_COMMIT"));
+        assert_eq!(identity["capabilityGate"], final_candidate_gate_state());
+    }
 
     #[test]
     fn target_selection_failures_are_classified_without_unsafe_fallbacks() {
