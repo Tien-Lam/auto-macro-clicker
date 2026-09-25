@@ -12,7 +12,12 @@ import { generateMacosSecurityEvidence, isAllowedProductionDiagnostic } from "..
 import { refuseLocalDevelopmentApp, runCredentialedMacosCandidate } from "../../scripts/macos-release-candidate";
 import { verifyMacosDistributionFixture } from "../../scripts/verify-macos-distribution-fixture";
 import { validateMacosBuildIdentity } from "../../scripts/lib/macos-build-identity";
-import { archivePreviousBuildReceipt } from "../../scripts/macos-local-development";
+import {
+  archivePreviousBuildReceipt,
+  probeReceiptBoundLocalBuild,
+  requireExactLocalBuildMatch,
+  verifyLocalMacosDevelopmentApp,
+} from "../../scripts/macos-local-development";
 import {
   buildReleaseCommandPlan,
   createSha256Manifest,
@@ -124,6 +129,54 @@ describe("macOS Phase 7 release contract", () => {
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
+  });
+
+  it("rejects altered local-build evidence instead of accepting partial field matches", () => {
+    expect(verifyLocalMacosDevelopmentApp).toBeTypeOf("function");
+    const expected = {
+      sourceCommit: "a".repeat(40),
+      configurationSha256: { "mise.toml": "b".repeat(64) },
+      cdHash: "c".repeat(40),
+      releaseEligible: false,
+    };
+    expect(() => requireExactLocalBuildMatch(structuredClone(expected), expected, "receipt"))
+      .not.toThrow();
+    expect(() => requireExactLocalBuildMatch({ ...expected, cdHash: "d".repeat(40) }, expected, "receipt"))
+      .toThrow(/receipt does not match/);
+    expect(() => requireExactLocalBuildMatch({ ...expected, releaseEligible: true }, expected, "receipt"))
+      .toThrow(/receipt does not match/);
+    expect(() => requireExactLocalBuildMatch({ ...expected, extra: "unreviewed" }, expected, "receipt"))
+      .toThrow(/receipt does not match/);
+  });
+
+  it("does not execute the app identity probe before receipt-bound hashes match", () => {
+    const expected = {
+      sourceCommit: "a".repeat(40),
+      executableSha256: "b".repeat(64),
+      markerSha256: "c".repeat(64),
+      cdHash: "d".repeat(40),
+    };
+    let called = false;
+    const probe = () => {
+      called = true;
+      return JSON.stringify({
+        kind: "autoMacroClickerBuildIdentity",
+        sourceCommit: expected.sourceCommit,
+        capabilityGate: {
+          enabled: true,
+          gate: "macos-local-development",
+          nativeRecording: true,
+          selectedWindowPlayback: true,
+          globalPlayback: false,
+          storageActivation: false,
+        },
+      });
+    };
+    expect(() => probeReceiptBoundLocalBuild({ ...expected, executableSha256: "e".repeat(64) }, expected, probe))
+      .toThrow(/executableSha256 does not match/);
+    expect(called).toBe(false);
+    expect(probeReceiptBoundLocalBuild(expected, expected, probe).sourceCommit).toBe(expected.sourceCommit);
+    expect(called).toBe(true);
   });
 
   it("binds the generated ICNS to canonical artwork and required desktop sizes", () => {

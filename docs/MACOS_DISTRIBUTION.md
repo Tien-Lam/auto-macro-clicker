@@ -59,7 +59,7 @@ files.
 
 On an Apple Silicon Mac, a clean checkout can build an ad-hoc-signed app with the
 reviewed native recorder and selected-window playback paths without Apple
-credentials:
+credentials. The command installs the locked Bun dependencies before building:
 
 ```sh
 mise exec bun@1.3.14 -- bun scripts/macos-local-development.ts
@@ -71,12 +71,27 @@ record, post input, create a DMG, or publish anything. It uses the explicit
 but embeds the distinct `macos-local-development` gate value. A sealed
 `Contents/Resources/amc-local-development.json` marker and
 `test-results/macos-local-development/build.json` receipt record the source
-commit, build class, architecture, executable digest, and ad-hoc CDHash.
+commit, build class, architecture, executable digest, ad-hoc CDHash, host OS
+build and hardware model, locked configuration digests, and builder-script digest.
 The command checks the executable's read-only build-identity probe before
 signing; it never starts the GUI or native input runtime. The UI labels this app
 as not distributable. The credentialed candidate runner checks the embedded
 gate and refuses an app with the local marker. On a rebuild, the prior receipt
 is archived before work begins so a failed attempt leaves no current receipt.
+
+Before attaching a local-build receipt to a QA result, verify the current app
+and clean source checkout without launching it:
+
+```sh
+mise exec bun@1.3.14 -- bun scripts/macos-local-development.ts --verify
+```
+
+Verification compares the receipt with the sealed marker, executable's embedded
+gate and source commit, app metadata, current host/configuration and builder-script version,
+and the current ad-hoc signature. The builder-script digest identifies that
+observer version; it does not attest to every installed dependency file. The
+check detects a stale or modified local build;
+it is not an independent attestation or a live native-input test.
 
 For iteration on uncommitted code, pass `--allow-dirty`. Its receipt is marked
 `non-evidence-iteration`; do not use it to close a live matrix row. Each live
