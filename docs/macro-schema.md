@@ -6,6 +6,42 @@ Schema version 2 platform contracts and strict inactive storage are defined
 below, but the editable/runtime schema remains version 1. Before the first valid
 v2 entry can change the store, the backend protects the exact pre-upgrade file.
 
+## Visual-condition companion data
+
+Visual conditions do not add fields to version-1 or version-2 macro profiles.
+They live in `visual-conditions.json`, a strict version-1 companion store keyed
+by platform and macro ID. Each condition attaches to a stable timeline step ID.
+Macro export remains unchanged; transfer visual behavior with the separate
+condition-bundle export and explicitly import/save it against the destination
+macro. If macro import regenerates step IDs, the condition bundle opens as an
+unsaved repair draft: retarget each attachment and branch destination before
+saving. Missing or disabled attachments block playback until repaired. Only
+forward branches to enabled steps are accepted. Conditions are reevaluated on
+every run, before the attached action, after its configured delay.
+Pausing during evaluation invalidates the match and aborts that run; it cannot
+be reused after resume. Start a new run to evaluate the current screen again.
+
+A condition contains one opaque RGBA reference (base64, at most 262,144 pixels),
+a similarity threshold from 1–100, a search scope, and match/mismatch outcomes.
+Scopes are a fixed location, bounded region, selected visible window, or visible
+desktop. Outcomes are continue, stop, skip the attached action, or jump forward.
+Similarity is `100 × (1 − mean absolute RGB difference / 255)`, without scaling,
+OCR, or color-invariant recognition. Desktop searches return the first qualifying
+translation, not the highest score. A negative result does not claim a best score.
+Search work and capture memory are bounded; exhausting a bound is an error.
+
+Native capture uses visible desktop pixels, including occlusion. Mac capture
+requires macOS 14+ and explicit Screen Recording access, with one output pixel
+per Quartz screen point; Windows uses virtual-desktop pixels. Cursor pixels are
+excluded on Mac. Capture failures, stale window identities, permission loss,
+timeouts, and cancellation abort evaluation; they never select mismatch behavior.
+Conditions cannot run while a synthetic key or button is held. Existing target
+revalidation and focus-before-input remain authoritative after recognition.
+
+Unsupported companion versions/entries are preserved, not coerced or overwritten.
+An affected macro is blocked rather than silently running without its conditions.
+Deleting or editing macro steps does not rewrite companion entries automatically.
+
 ## Version 1
 
 Version 1 stores:

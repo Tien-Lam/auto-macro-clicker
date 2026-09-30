@@ -75,6 +75,7 @@ struct PlaybackOwner {
     status: PlaybackStatus,
     cancelled: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
+    pause_epoch: Arc<AtomicU64>,
     join: Option<JoinHandle<()>>,
 }
 
@@ -87,6 +88,7 @@ impl Default for PlaybackOwner {
             },
             cancelled: Arc::new(AtomicBool::new(false)),
             paused: Arc::new(AtomicBool::new(false)),
+            pause_epoch: Arc::new(AtomicU64::new(0)),
             join: None,
         }
     }
@@ -159,6 +161,7 @@ impl FinalCandidateRuntime {
         profile: SchemaV2MacroProfile,
         generation: Arc<AtomicU64>,
         expected_generation: u64,
+        visual: crate::visual::VisualExecution,
     ) -> Result<PlaybackStatus, String> {
         profile.validate()?;
         if profile.platform != MacroPlatform::Macos {
@@ -182,6 +185,8 @@ impl FinalCandidateRuntime {
 
         let cancelled = Arc::new(AtomicBool::new(false));
         let paused = Arc::new(AtomicBool::new(false));
+        let pause_epoch = Arc::new(AtomicU64::new(0));
+        owner.pause_epoch = pause_epoch.clone();
         owner.cancelled = cancelled.clone();
         owner.paused = paused.clone();
         owner.status = PlaybackStatus {
@@ -197,14 +202,17 @@ impl FinalCandidateRuntime {
         let join = std::thread::Builder::new()
             .name("amc-final-candidate-playback".into())
             .spawn(move || {
-                let result = core.execute(
+                let result = core.execute_with_visual(
                     &profile,
                     PlaybackControl {
                         expected_generation,
                         generation,
                         cancelled,
                         paused,
+                        pause_epoch,
+                        visual_pause: None,
                     },
+                    Some(&visual),
                 );
                 let status = {
                     let mut owner = runtime.inner.playback_owner.lock();
@@ -232,6 +240,7 @@ impl FinalCandidateRuntime {
             _ => return Err("Final Phase candidate playback is not running".into()),
         };
         owner.paused.store(paused, Ordering::SeqCst);
+        owner.pause_epoch.fetch_add(1, Ordering::SeqCst);
         owner.status.state = if paused {
             PlaybackState::Paused
         } else {

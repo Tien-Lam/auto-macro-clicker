@@ -10,6 +10,9 @@ pub mod schema_v2;
 mod shortcut;
 mod storage;
 mod triggers;
+mod visual;
+mod visual_capture;
+use crate::schema_v2::MacroPlatform;
 
 use std::{
     sync::{
@@ -129,6 +132,8 @@ pub mod native_test {
             self.core.execute(
                 profile,
                 crate::macos_playback::PlaybackControl {
+                    pause_epoch: Arc::new(AtomicU64::new(0)),
+                    visual_pause: None,
                     expected_generation,
                     generation,
                     cancelled,
@@ -287,6 +292,8 @@ use final_candidate::{FinalCandidateRecordingStatus, FinalCandidateRuntime};
 
 pub struct AppState {
     store: MacroStore,
+    visual_store: visual::VisualStore,
+    visual_operation: Arc<AtomicBool>,
     recorder: Recorder,
     recording_previews: RecordingPreviewRuntime,
     recording_interruptions: RecordingInterruptionRuntime,
@@ -425,7 +432,11 @@ fn capability_event_worker(app: AppHandle, rx: mpsc::Receiver<CapabilityEventCom
 }
 
 impl AppState {
-    fn new(store: MacroStore, app: AppHandle) -> Result<Self, String> {
+    fn new(
+        store: MacroStore,
+        visual_store: visual::VisualStore,
+        app: AppHandle,
+    ) -> Result<Self, String> {
         let recorder = Recorder::new();
         let recording_previews = RecordingPreviewRuntime::default();
         let recording_interruptions = RecordingInterruptionRuntime::default();
@@ -512,6 +523,8 @@ impl AppState {
 
         Ok(Self {
             store,
+            visual_store,
+            visual_operation: Arc::new(AtomicBool::new(false)),
             recorder,
             recording_previews,
             recording_interruptions,
@@ -773,6 +786,7 @@ fn final_candidate_play_macos_profile(
     let _gate = state.record_play_gate.lock();
     let _transaction = state.macro_transaction_gate.lock();
     ensure_app_running(&state)?;
+    ensure_no_visual_operation(&state)?;
     ensure_emergency_command_current(expected_emergency_generation, &state)?;
     state.triggers.ensure_emergency_stop_available()?;
     ensure_playback_capabilities(&state.platform_capability_snapshot())?;
@@ -780,10 +794,24 @@ fn final_candidate_play_macos_profile(
     if state.playback.status().state != PlaybackState::Idle {
         return Err("stop shared playback before Final Phase candidate playback".into());
     }
+    let plan = state.visual_store.get(visual::MacroKey {
+        platform: macro_profile.platform,
+        macro_id: macro_profile.id.clone(),
+    })?;
+    let visual = visual::VisualExecution {
+        plan,
+        capture: visual_capture::Capture {
+            environment: state.environment.clone(),
+            target: visual::CaptureTarget::Macos {
+                target: macro_profile.target.clone(),
+            },
+        },
+    };
     state.final_candidate.play(
         macro_profile,
         state.emergency_signal_epoch.clone(),
         expected_emergency_generation,
+        visual,
     )
 }
 
@@ -807,6 +835,7 @@ fn final_candidate_start_macos_recording(
     let _gate = state.record_play_gate.lock();
     let _transaction = state.macro_transaction_gate.lock();
     ensure_app_running(&state)?;
+    ensure_no_visual_operation(&state)?;
     ensure_emergency_command_current(expected_emergency_generation, &state)?;
     state.triggers.ensure_emergency_stop_available()?;
     ensure_recording_capabilities(&state.platform_capability_snapshot())?;
@@ -1036,6 +1065,7 @@ fn start_recording(
     let _gate = state.record_play_gate.lock();
     let _transaction = state.macro_transaction_gate.lock();
     ensure_app_running(&state)?;
+    ensure_no_visual_operation(&state)?;
     ensure_emergency_command_current(expected_emergency_generation, &state)?;
     state.triggers.ensure_emergency_stop_available()?;
     ensure_recording_capabilities(&state.platform_capability_snapshot())?;
@@ -1320,6 +1350,7 @@ fn play_macro(
 ) -> Result<PlaybackStatus, String> {
     let _gate = state.record_play_gate.lock();
     ensure_app_running(&state)?;
+    ensure_no_visual_operation(&state)?;
     let _transaction = state.macro_transaction_gate.lock();
     ensure_emergency_command_current(expected_emergency_generation, &state)?;
     if let Some(revision) = expected_trigger_revision {
@@ -1342,11 +1373,33 @@ fn play_macro(
         .store
         .get(&id)
         .ok_or_else(|| format!("macro '{id}' was not found"))?;
+    let plan = state.visual_store.get(visual::MacroKey {
+        platform: MacroPlatform::Windows,
+        macro_id: profile.id.clone(),
+    })?;
+    plan.validate_steps(
+        &profile
+            .steps
+            .iter()
+            .filter(|s| s.is_enabled())
+            .map(|s| s.id())
+            .collect::<Vec<_>>(),
+    )?;
+    let visual = visual::VisualExecution {
+        plan,
+        capture: visual_capture::Capture {
+            environment: state.environment.clone(),
+            target: visual::CaptureTarget::Windows {
+                target: profile.target.clone(),
+            },
+        },
+    };
     state.playback.play(
         app,
         profile,
         state.emergency_signal_epoch.clone(),
         expected_emergency_generation,
+        visual,
     )
 }
 
@@ -2078,6 +2131,121 @@ fn emergency_command_is_current(
         && committed_generation == expected_generation
 }
 
+fn ensure_no_visual_operation(state: &AppState) -> Result<(), String> {
+    if state.visual_operation.load(Ordering::SeqCst) {
+        return Err(
+            "wait for the visual capture or test to finish before starting native work".into(),
+        );
+    }
+    Ok(())
+}
+struct VisualOperation(Arc<AtomicBool>);
+impl Drop for VisualOperation {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+fn reserve_visual_operation(flag: Arc<AtomicBool>) -> Result<VisualOperation, String> {
+    flag.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .map_err(|_| "a visual capture or test is already running")?;
+    Ok(VisualOperation(flag))
+}
+fn begin_visual_operation(state: &AppState) -> Result<VisualOperation, String> {
+    let _gate = state.record_play_gate.lock();
+    ensure_visual_idle(state)?;
+    reserve_visual_operation(state.visual_operation.clone())
+}
+fn ensure_visual_idle(state: &AppState) -> Result<(), String> {
+    ensure_app_running(state)?;
+    ensure_no_visual_operation(state)?;
+    if platform::recorder_is_active(&state.recorder)
+        || state.playback.status().state != PlaybackState::Idle
+    {
+        return Err(
+            "stop recording and playback before editing or testing visual conditions".into(),
+        );
+    }
+    #[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
+    if state.final_candidate.recording_is_owned() || !state.final_candidate.playback_is_idle() {
+        return Err(
+            "stop candidate recording and playback before editing or testing visual conditions"
+                .into(),
+        );
+    }
+    Ok(())
+}
+#[tauri::command]
+fn get_visual_conditions(
+    state: State<'_, AppState>,
+    key: visual::MacroKey,
+) -> Result<visual::Plan, String> {
+    state.visual_store.get(key)
+}
+#[tauri::command]
+fn save_visual_conditions(state: State<'_, AppState>, plan: visual::Plan) -> Result<(), String> {
+    let _gate = state.record_play_gate.lock();
+    ensure_visual_idle(&state)?;
+    state.visual_store.save(plan)
+}
+#[tauri::command]
+fn visual_capture_permission(state: State<'_, AppState>, request: bool) -> Result<bool, String> {
+    let _gate = state.record_play_gate.lock();
+    ensure_visual_idle(&state)?;
+    Ok(visual_capture::permission(request))
+}
+#[tauri::command]
+async fn capture_visual_reference(
+    state: State<'_, AppState>,
+    rect: visual::Rect,
+    target: visual::CaptureTarget,
+) -> Result<visual::Reference, String> {
+    let operation = begin_visual_operation(&state)?;
+    rect.validate()?;
+    if rect.width as u64 * rect.height as u64 > 262144 {
+        return Err("reference is limited to 262144 pixels".into());
+    }
+    let capture = visual_capture::Capture {
+        environment: state.environment.clone(),
+        target,
+    };
+    let epoch = state.emergency_signal_epoch.clone();
+    let expected = epoch.load(Ordering::SeqCst);
+    tauri::async_runtime::spawn_blocking(move || {
+        let _operation = operation;
+        visual::Reference::from_raster(capture.capture(&visual::Scope::Region { rect }, &|| {
+            epoch.load(Ordering::SeqCst) != expected
+        })?)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn test_visual_condition(
+    state: State<'_, AppState>,
+    rule: visual::Rule,
+    target: visual::CaptureTarget,
+) -> Result<visual::MatchResult, String> {
+    let operation = begin_visual_operation(&state)?;
+    let mut plan = visual::Plan::empty(visual::MacroKey {
+        platform: MacroPlatform::Windows,
+        macro_id: "preview".into(),
+    });
+    plan.rules.push(rule.clone());
+    plan.validate()?;
+    let capture = visual_capture::Capture {
+        environment: state.environment.clone(),
+        target,
+    };
+    let epoch = state.emergency_signal_epoch.clone();
+    let expected = epoch.load(Ordering::SeqCst);
+    tauri::async_runtime::spawn_blocking(move || {
+        let _operation = operation;
+        capture.evaluate(&rule, &|| epoch.load(Ordering::SeqCst) != expected)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -2092,8 +2260,9 @@ pub fn run() {
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             let store = MacroStore::open(data_dir.join("macros.json"))?;
-            let state =
-                AppState::new(store, app.handle().clone()).map_err(std::io::Error::other)?;
+            let visual_store = visual::VisualStore::new(data_dir.join("visual-conditions.json"));
+            let state = AppState::new(store, visual_store, app.handle().clone())
+                .map_err(std::io::Error::other)?;
             if let Err(error) = state.triggers.restore(&state.store.list()) {
                 let _ = app.emit("error", error);
             }
@@ -2101,6 +2270,11 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            get_visual_conditions,
+            save_visual_conditions,
+            visual_capture_permission,
+            capture_visual_reference,
+            test_visual_condition,
             list_macros,
             export_stored_macros,
             list_inactive_schema_v2,
@@ -2170,6 +2344,19 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn visual_capture_ownership_is_exclusive_and_released_on_terminal_error() {
+        let flag = Arc::new(AtomicBool::new(false));
+        let result = (|| -> Result<(), String> {
+            let _owner = reserve_visual_operation(flag.clone())?;
+            assert!(flag.load(Ordering::SeqCst));
+            assert!(reserve_visual_operation(flag.clone()).is_err());
+            Err("capture failed".into())
+        })();
+        assert!(result.is_err());
+        assert!(!flag.load(Ordering::SeqCst));
+        assert!(reserve_visual_operation(flag).is_ok());
+    }
 
     #[test]
     fn read_only_build_identity_matches_the_compiled_gate() {

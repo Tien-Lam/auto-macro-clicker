@@ -42,6 +42,7 @@ import {
   retryInputCleanup,
 } from "./ipc";
 import { InactiveSchemaV2Workspace } from "./inactive-schema-v2-workspace";
+import { VisualConditionsPanel } from "./visual-conditions-panel";
 import { openCapabilitySettingsRemediation } from "./capability-remediation";
 import { NativeStateStrip } from "./native-state-strip";
 import {
@@ -2485,6 +2486,7 @@ function Inspector({
         </label>
       )}
 
+      <VisualConditionsPanel macroKey={{platform:"windows",macroId:macro.id}} steps={macro.steps} target={{platform:"windows",target:macro.target}} disabled={readonly} />
       <label className="field fill">
         <span>Notes</span>
         <textarea

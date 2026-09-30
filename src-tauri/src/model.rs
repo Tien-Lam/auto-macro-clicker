@@ -215,6 +215,17 @@ pub enum RecordingEdit {
 }
 
 impl InputStep {
+    pub(crate) fn id(&self) -> &str {
+        match self {
+            Self::KeyDown { id, .. }
+            | Self::KeyUp { id, .. }
+            | Self::MouseMove { id, .. }
+            | Self::MouseDown { id, .. }
+            | Self::MouseUp { id, .. }
+            | Self::Wheel { id, .. }
+            | Self::Wait { id, .. } => id,
+        }
+    }
     fn normalize_timing(&mut self) {
         if let Self::Wait { delay_ms, .. } = self {
             *delay_ms = 0;

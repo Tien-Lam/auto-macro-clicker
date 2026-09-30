@@ -666,7 +666,7 @@ fn validate_profile_for_host(
     Ok(())
 }
 
-fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     atomic_write_with_before_replace(path, bytes, |_| Ok(()))
 }
 

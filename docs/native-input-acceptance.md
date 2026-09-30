@@ -15,6 +15,23 @@ Run the applicable platform appendix whenever recording, playback, targeting, tr
 
 For each run, record the exact clean commit, build identity, OS version/build, CPU architecture, target application, matrix case and variant, pass/fail result, evidence paths and digests, and any timing, focus, permission, or cleanup issue.
 
+## Visual recognition checks
+
+On a disposable desktop, capture a small opaque reference and check fixed
+location, bounded-region, visible-window, and desktop scopes against a known
+match and a changed/below-threshold image. Confirm overlays are included, moved
+or closed windows cannot redirect target identity, and disconnected displays or
+out-of-bounds regions produce errors. Verify Retina/standard-density and negative
+display coordinates without implicit scaling. On Mac, deny Screen Recording and
+confirm capture fails without a prompt; only the explicit permission action may
+request it. Test continue, skip, stop, and forward branches, including repeat,
+pause, and emergency stop during capture. Capture errors must never take mismatch
+behavior; a condition reached while input is held must fail and release it.
+
+These live checks are separate from deterministic matching, storage, scheduler,
+and mocked browser tests. An automated pass does not establish native-capture
+acceptance or change the existing Mac native-input build gate.
+
 ## Hosted CI boundary
 
 Required CI may compile native code, run pure and injected contract fixtures, audit the browser renderer, load the production renderer in an unsigned WKWebView bundle, and validate packaging structure. It must not request TCC access, open System Settings, post native events, move the pointer, focus third-party applications, wait for an operator, use physical hardware, or claim a live OS/CPU result.

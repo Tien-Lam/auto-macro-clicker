@@ -57,6 +57,8 @@ struct PlaybackCancel {
     flag: Arc<AtomicBool>,
     dispatch_gate: Arc<Mutex<()>>,
     emergency_epoch: Option<(Arc<AtomicU64>, u64)>,
+    pause_epoch: Arc<AtomicU64>,
+    visual_pause: Option<(u64, Arc<AtomicBool>)>,
 }
 
 impl PlaybackCancel {
@@ -69,6 +71,8 @@ impl PlaybackCancel {
             flag,
             dispatch_gate: Arc::new(Mutex::new(())),
             emergency_epoch: None,
+            pause_epoch: Arc::new(AtomicU64::new(0)),
+            visual_pause: None,
         }
     }
 
@@ -88,6 +92,13 @@ impl PlaybackCancel {
     fn is_cancelled(&self) -> bool {
         self.flag.load(Ordering::SeqCst)
             || self
+                .visual_pause
+                .as_ref()
+                .is_some_and(|(expected, paused)| {
+                    self.pause_epoch.load(Ordering::SeqCst) != *expected
+                        || paused.load(Ordering::SeqCst)
+                })
+            || self
                 .emergency_epoch
                 .as_ref()
                 .is_some_and(|(epoch, expected)| epoch.load(Ordering::SeqCst) != *expected)
@@ -95,6 +106,12 @@ impl PlaybackCancel {
 
     fn flag(&self) -> &AtomicBool {
         self.flag.as_ref()
+    }
+    fn with_visual_pause(&self, paused: Arc<AtomicBool>) -> Self {
+        Self {
+            visual_pause: Some((self.pause_epoch.load(Ordering::SeqCst), paused)),
+            ..self.clone()
+        }
     }
 
     fn run_if_not_cancelled(
@@ -149,6 +166,7 @@ impl PlaybackRuntime {
         profile: MacroProfile,
         emergency_epoch: Arc<AtomicU64>,
         expected_epoch: u64,
+        visual: crate::visual::VisualExecution,
     ) -> Result<PlaybackStatus, String> {
         let cancel = PlaybackCancel::with_emergency_epoch(emergency_epoch, expected_epoch);
         let paused = Arc::new(AtomicBool::new(false));
@@ -182,7 +200,14 @@ impl PlaybackRuntime {
 
         let runtime = self.clone();
         thread::spawn(move || {
-            let execution = run_profile(profile, cancel, paused);
+            let target = profile.target.clone();
+            let execution = run_profile_with_mechanics_detailed(
+                profile,
+                cancel,
+                paused,
+                &VisualPlaybackMechanics(visual),
+                move |step| platform::before_play_step(&target, step),
+            );
             if let Err(error) = &execution.result {
                 let _ = app.emit("error", error);
             }
@@ -204,12 +229,18 @@ impl PlaybackRuntime {
             |inner| {
                 match inner.status.state {
                     PlaybackState::Running => {
+                        if let Some(cancel) = &inner.cancel {
+                            cancel.pause_epoch.fetch_add(1, Ordering::SeqCst);
+                        }
                         if let Some(paused) = &inner.paused {
                             paused.store(true, Ordering::SeqCst);
                         }
                         inner.status.state = PlaybackState::Paused;
                     }
                     PlaybackState::Paused => {
+                        if let Some(cancel) = &inner.cancel {
+                            cancel.pause_epoch.fetch_add(1, Ordering::SeqCst);
+                        }
                         if let Some(paused) = &inner.paused {
                             paused.store(false, Ordering::SeqCst);
                         }
@@ -373,6 +404,7 @@ impl PlaybackRuntime {
     }
 }
 
+#[cfg(feature = "native-test-harness")]
 fn run_profile(
     profile: MacroProfile,
     cancel: PlaybackCancel,
@@ -425,6 +457,17 @@ struct PlaybackExecution {
 }
 
 trait PlaybackMechanics {
+    fn has_visual_condition(&self, _: &InputStep) -> bool {
+        false
+    }
+    fn visual_outcome(
+        &self,
+        _step: &InputStep,
+        _held: bool,
+        _cancelled: &dyn Fn() -> bool,
+    ) -> Result<crate::visual::Outcome, String> {
+        Ok(crate::visual::Outcome::Continue {})
+    }
     fn focus(&self, target: &crate::model::TargetSpec) -> Result<(), String>;
     fn dispatch(
         &self,
@@ -436,6 +479,39 @@ trait PlaybackMechanics {
 }
 
 struct PlatformPlaybackMechanics;
+
+struct VisualPlaybackMechanics(crate::visual::VisualExecution);
+impl PlaybackMechanics for VisualPlaybackMechanics {
+    fn has_visual_condition(&self, step: &InputStep) -> bool {
+        self.0
+            .plan
+            .rules
+            .iter()
+            .any(|r| r.enabled && r.before_step_id == step.id())
+    }
+    fn visual_outcome(
+        &self,
+        step: &InputStep,
+        held: bool,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<crate::visual::Outcome, String> {
+        self.0.outcome(step.id(), held, cancelled)
+    }
+    fn focus(&self, target: &crate::model::TargetSpec) -> Result<(), String> {
+        PlatformPlaybackMechanics.focus(target)
+    }
+    fn dispatch(
+        &self,
+        target: &crate::model::TargetSpec,
+        step: &InputStep,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<bool, DispatchError> {
+        PlatformPlaybackMechanics.dispatch(target, step, cancelled)
+    }
+    fn release(&self, step: &InputStep) -> Result<(), String> {
+        PlatformPlaybackMechanics.release(step)
+    }
+}
 
 impl PlaybackMechanics for PlatformPlaybackMechanics {
     fn focus(&self, target: &crate::model::TargetSpec) -> Result<(), String> {
@@ -538,13 +614,55 @@ fn run_profile_inner<M: PlaybackMechanics>(
             break;
         }
 
-        for step in &enabled_steps {
+        let mut cursor = 0;
+        while cursor < enabled_steps.len() {
+            let step = enabled_steps[cursor];
             if cancel.is_cancelled() || duration_expired(&mut clock, &paused, duration_limit) {
                 break;
             }
 
             let delay_ms = planned_step_delay(&profile.playback, step);
             if !wait_with_controls(delay_ms, cancel.flag(), &paused, &mut clock, duration_limit) {
+                return Ok(());
+            }
+
+            let step_cancel = if mechanics.has_visual_condition(step) {
+                cancel.with_visual_pause(paused.clone())
+            } else {
+                cancel.clone()
+            };
+            let outcome = mechanics.visual_outcome(step, !held_inputs.is_empty(), &|| {
+                step_cancel.is_cancelled()
+            })?;
+            if step_cancel.is_cancelled() {
+                return Ok(());
+            }
+            match outcome {
+                crate::visual::Outcome::Continue {} => {}
+                crate::visual::Outcome::Stop {} => return Ok(()),
+                crate::visual::Outcome::Skip {} => {
+                    cursor += 1;
+                    continue;
+                }
+                crate::visual::Outcome::Jump { step_id } => {
+                    cursor = enabled_steps
+                        .iter()
+                        .enumerate()
+                        .skip(cursor + 1)
+                        .find(|(_, s)| s.id() == step_id)
+                        .map(|(i, _)| i)
+                        .ok_or("invalid visual branch destination")?;
+                    continue;
+                }
+            }
+            if !wait_with_control_probe(
+                0,
+                &|| step_cancel.is_cancelled(),
+                &paused,
+                &mut clock,
+                duration_limit,
+            ) || cancel.is_cancelled()
+            {
                 return Ok(());
             }
 
@@ -560,7 +678,7 @@ fn run_profile_inner<M: PlaybackMechanics>(
                 }
             } else {
                 let dispatched = dispatch_input_step_if_not_cancelled(
-                    &cancel,
+                    &step_cancel,
                     &profile.target,
                     step,
                     mechanics,
@@ -571,6 +689,7 @@ fn run_profile_inner<M: PlaybackMechanics>(
                     return Ok(());
                 }
             }
+            cursor += 1;
         }
 
         if iteration + 1 < max_repeats
@@ -1159,6 +1278,174 @@ mod tests {
         }
     }
 
+    struct ScriptedVisualMechanics {
+        backend: InjectedPlaybackMechanics,
+        attach: String,
+        outcome: crate::visual::Outcome,
+        fail: bool,
+        cancel: Option<Arc<AtomicBool>>,
+        pause_epoch: Option<Arc<AtomicU64>>,
+    }
+    impl PlaybackMechanics for ScriptedVisualMechanics {
+        fn has_visual_condition(&self, step: &InputStep) -> bool {
+            step.id() == self.attach
+        }
+        fn visual_outcome(
+            &self,
+            step: &InputStep,
+            held: bool,
+            _: &dyn Fn() -> bool,
+        ) -> Result<crate::visual::Outcome, String> {
+            if step.id() != self.attach {
+                return Ok(crate::visual::Outcome::Continue {});
+            }
+            if held {
+                return Err("visual condition reached while input held".into());
+            }
+            if self.fail {
+                return Err("capture failure".into());
+            }
+            if let Some(cancel) = &self.cancel {
+                cancel.store(true, Ordering::SeqCst);
+            }
+            if let Some(epoch) = &self.pause_epoch {
+                epoch.fetch_add(2, Ordering::SeqCst);
+            }
+            Ok(self.outcome.clone())
+        }
+        fn focus(&self, target: &crate::model::TargetSpec) -> Result<(), String> {
+            self.backend.focus(target)
+        }
+        fn dispatch(
+            &self,
+            target: &crate::model::TargetSpec,
+            step: &InputStep,
+            cancelled: &dyn Fn() -> bool,
+        ) -> Result<bool, DispatchError> {
+            self.backend.dispatch(target, step, cancelled)
+        }
+        fn release(&self, step: &InputStep) -> Result<(), String> {
+            self.backend.release(step)
+        }
+    }
+    #[test]
+    fn visual_skip_forward_branch_stop_failure_and_stale_match_never_dispatch_the_attached_action()
+    {
+        for (outcome, expected) in [
+            (crate::visual::Outcome::Skip {}, 2),
+            (
+                crate::visual::Outcome::Jump {
+                    step_id: "c".into(),
+                },
+                1,
+            ),
+            (crate::visual::Outcome::Stop {}, 0),
+        ] {
+            let mut profile = MacroProfile::empty("visual");
+            profile.steps = ["a", "b", "c"]
+                .into_iter()
+                .map(|id| InputStep::MouseMove {
+                    id: id.into(),
+                    enabled: true,
+                    delay_ms: 0,
+                    x: 0,
+                    y: 0,
+                })
+                .collect();
+            let mechanics = ScriptedVisualMechanics {
+                backend: InjectedPlaybackMechanics::failing_on(usize::MAX),
+                attach: "a".into(),
+                outcome,
+                fail: false,
+                cancel: None,
+                pause_epoch: None,
+            };
+            run_profile_with_mechanics(
+                profile,
+                PlaybackCancel::new(),
+                Arc::new(AtomicBool::new(false)),
+                &mechanics,
+                |_| Ok(()),
+            )
+            .unwrap();
+            assert_eq!(
+                mechanics.backend.dispatch_count.load(Ordering::SeqCst),
+                expected
+            );
+        }
+        for fail in [false, true] {
+            let cancel = Arc::new(AtomicBool::new(false));
+            let mut profile = MacroProfile::empty("stale");
+            let down = key_down("A", 65);
+            let mechanics = ScriptedVisualMechanics {
+                backend: InjectedPlaybackMechanics::failing_on(usize::MAX),
+                attach: down.id().into(),
+                outcome: crate::visual::Outcome::Continue {},
+                fail,
+                cancel: Some(cancel.clone()),
+                pause_epoch: None,
+            };
+            profile.steps = vec![down];
+            let result = run_profile_with_mechanics(
+                profile,
+                PlaybackCancel::from_flag(cancel),
+                Arc::new(AtomicBool::new(false)),
+                &mechanics,
+                |_| Ok(()),
+            );
+            assert_eq!(result.is_err(), fail);
+            assert_eq!(mechanics.backend.dispatch_count.load(Ordering::SeqCst), 0);
+        }
+    }
+    #[test]
+    fn visual_condition_encountered_while_held_fails_and_releases_input() {
+        let mut profile = MacroProfile::empty("held");
+        let first = key_down("A", 65);
+        let second = key_down("B", 66);
+        let mechanics = ScriptedVisualMechanics {
+            backend: InjectedPlaybackMechanics::failing_on(usize::MAX),
+            attach: second.id().into(),
+            outcome: crate::visual::Outcome::Skip {},
+            fail: false,
+            cancel: None,
+            pause_epoch: None,
+        };
+        profile.steps = vec![first, second];
+        let result = run_profile_with_mechanics(
+            profile,
+            PlaybackCancel::new(),
+            Arc::new(AtomicBool::new(false)),
+            &mechanics,
+            |_| Ok(()),
+        );
+        assert!(result.unwrap_err().contains("held"));
+        assert!(mechanics.backend.calls.lock().contains(&"release:A".into()));
+    }
+
+    #[test]
+    fn visual_match_is_invalidated_even_if_pause_and_resume_finish_during_capture() {
+        let mut profile = MacroProfile::empty("pause");
+        let step = key_down("A", 65);
+        let cancel = PlaybackCancel::new();
+        let mechanics = ScriptedVisualMechanics {
+            backend: InjectedPlaybackMechanics::failing_on(usize::MAX),
+            attach: step.id().into(),
+            outcome: crate::visual::Outcome::Continue {},
+            fail: false,
+            cancel: None,
+            pause_epoch: Some(cancel.pause_epoch.clone()),
+        };
+        profile.steps = vec![step];
+        run_profile_with_mechanics(
+            profile,
+            cancel,
+            Arc::new(AtomicBool::new(false)),
+            &mechanics,
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(mechanics.backend.dispatch_count.load(Ordering::SeqCst), 0);
+    }
     #[test]
     fn backend_dispatch_failure_still_releases_every_possible_hold_in_reverse_order() {
         let mechanics = InjectedPlaybackMechanics {

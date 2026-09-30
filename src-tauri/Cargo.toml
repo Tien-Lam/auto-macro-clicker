@@ -20,6 +20,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 anyhow = "1"
+base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 gilrs = "0.11"
 parking_lot = "0.12"
@@ -83,7 +84,21 @@ objc2-core-graphics = { version = "=0.3.2", default-features = false, features =
   "CGRemoteOperation",
   "CGGeometry",
   "CGSession",
-  "CGWindow"
+  "CGWindow",
+  "CGImage",
+  "CGColorSpace",
+  "CGBitmapContext",
+  "CGContext"
+] }
+objc2-screen-capture-kit = { version = "=0.3.2", default-features = false, features = [
+  "std",
+  "libc",
+  "block2",
+  "objc2-core-foundation",
+  "objc2-core-graphics",
+  "SCShareableContent",
+  "SCStream",
+  "SCScreenshotManager"
 ] }
 objc2-foundation = { version = "=0.3.2", default-features = false, features = [
   "std",
