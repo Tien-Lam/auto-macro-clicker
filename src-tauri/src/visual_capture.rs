@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 #[derive(Clone)]
 pub(crate) struct Capture {
-    #[cfg_attr(not(target_os="macos"),allow(dead_code))] // Retained exact-window registry is Mac-specific.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    // Retained exact-window registry is Mac-specific.
     pub environment: Arc<platform::Environment>,
     pub target: CaptureTarget,
 }
@@ -35,6 +36,43 @@ impl Capture {
 }
 pub(crate) fn permission(request: bool) -> bool {
     native::permission(request)
+}
+
+// DWM frame bounds and monitor bounds are desktop pixels, unlike the
+// DPI-virtualized GetWindowRect. Capture only their visible intersection;
+// holes between monitors remain transparent in the assembled raster.
+#[cfg(any(windows, test))]
+fn visible_window_capture_rect(
+    bounds: (i32, i32, i32, i32),
+    monitors: &[Rect],
+) -> Result<Rect, String> {
+    let (left, top, right, bottom) = bounds;
+    if right <= left || bottom <= top {
+        return Err("selected window has invalid visible bounds".into());
+    }
+    let mut visible: Option<(i64, i64, i64, i64)> = None;
+    for monitor in monitors {
+        monitor.validate()?;
+        let x = i64::from(left).max(i64::from(monitor.x));
+        let y = i64::from(top).max(i64::from(monitor.y));
+        let r = i64::from(right).min(i64::from(monitor.x) + i64::from(monitor.width));
+        let b = i64::from(bottom).min(i64::from(monitor.y) + i64::from(monitor.height));
+        if r > x && b > y {
+            visible = Some(match visible {
+                Some((vx, vy, vr, vb)) => (vx.min(x), vy.min(y), vr.max(r), vb.max(b)),
+                None => (x, y, r, b),
+            });
+        }
+    }
+    let (x, y, right, bottom) = visible.ok_or("selected window has no visible display pixels")?;
+    let rect = Rect {
+        x: x as i32,
+        y: y as i32,
+        width: (right - x) as u32,
+        height: (bottom - y) as u32,
+    };
+    rect.validate()?;
+    Ok(rect)
 }
 
 #[cfg(target_os = "macos")]
@@ -375,7 +413,14 @@ mod native {
     use super::*;
     use crate::model::TargetSpec;
     use std::{mem::size_of, ptr};
-    use windows_sys::Win32::{Foundation::RECT, Graphics::Gdi::*, UI::WindowsAndMessaging::*};
+    use windows_sys::Win32::{
+        Foundation::RECT,
+        Graphics::{
+            Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS},
+            Gdi::*,
+        },
+        UI::WindowsAndMessaging::*,
+    };
     pub fn permission(_: bool) -> bool {
         true
     }
@@ -435,17 +480,27 @@ mod native {
                     else {
                         return Err("choose an exact Windows target first".into());
                     };
+                    if cancelled() {
+                        return Err("screen capture cancelled".into());
+                    }
                     platform::focus_target(target)?;
                     let mut bounds: RECT = std::mem::zeroed();
-                    if GetWindowRect(*hwnd as _, &mut bounds) == 0 || IsIconic(*hwnd as _) != 0 {
+                    if IsIconic(*hwnd as _) != 0 || IsWindowVisible(*hwnd as _) == 0 {
                         return Err("selected window is no longer visible".into());
                     }
-                    Rect {
-                        x: bounds.left,
-                        y: bounds.top,
-                        width: (bounds.right - bounds.left) as u32,
-                        height: (bounds.bottom - bounds.top) as u32,
+                    if DwmGetWindowAttribute(
+                        *hwnd as _,
+                        DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+                        (&mut bounds as *mut RECT).cast(),
+                        size_of::<RECT>() as u32,
+                    ) < 0
+                    {
+                        return Err("cannot obtain selected window visible bounds".into());
                     }
+                    visible_window_capture_rect(
+                        (bounds.left, bounds.top, bounds.right, bounds.bottom),
+                        &monitors,
+                    )?
                 }
             };
             let pixels = requested.validate()?;
@@ -531,6 +586,66 @@ mod native {
                 rgba,
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod geometry_tests {
+    use super::*;
+
+    fn monitor(x: i32, y: i32, width: u32, height: u32) -> Rect {
+        Rect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn maximized_window_and_outer_borders_use_visible_desktop_pixels() {
+        let desktop = monitor(0, 0, 1920, 1080);
+        assert_eq!(
+            visible_window_capture_rect((0, 0, 1920, 1040), std::slice::from_ref(&desktop)).unwrap(),
+            monitor(0, 0, 1920, 1040)
+        );
+        assert_eq!(
+            visible_window_capture_rect((-8, -8, 1928, 1088), std::slice::from_ref(&desktop)).unwrap(),
+            desktop
+        );
+    }
+
+    #[test]
+    fn partially_offscreen_window_is_clipped_without_coordinate_scaling() {
+        assert_eq!(
+            visible_window_capture_rect((-200, 100, 800, 1200), &[monitor(0, 0, 1920, 1080)])
+                .unwrap(),
+            monitor(0, 100, 800, 980)
+        );
+        assert_eq!(
+            visible_window_capture_rect(
+                (-2100, -300, -1700, 300),
+                &[monitor(-1920, -200, 1920, 1080)]
+            )
+            .unwrap(),
+            monitor(-1920, -200, 220, 500)
+        );
+    }
+
+    #[test]
+    fn disconnected_or_gap_only_window_fails_closed() {
+        let monitors = [monitor(-1920, 0, 1920, 1080), monitor(200, 0, 1920, 1080)];
+        assert!(visible_window_capture_rect((0, 100, 200, 300), &monitors).is_err());
+        assert!(visible_window_capture_rect((3000, 0, 3100, 100), &monitors).is_err());
+        assert!(visible_window_capture_rect((0, 0, 100, 100), &[]).is_err());
+        assert!(visible_window_capture_rect((100, 0, 0, 100), &monitors).is_err());
+    }
+
+    #[test]
+    fn spanning_displays_retains_global_bounds() {
+        let monitors = [monitor(-1920, 0, 1920, 1080), monitor(200, 0, 1920, 1080)];
+        let rect = visible_window_capture_rect((-100, 100, 300, 200), &monitors).unwrap();
+        assert_eq!(rect, monitor(-100, 100, 400, 100));
     }
 }
 #[cfg(not(any(windows, target_os = "macos")))]

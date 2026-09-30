@@ -20,6 +20,11 @@ forward branches to enabled steps are accepted. Conditions are reevaluated on
 every run, before the attached action, after its configured delay.
 Pausing during evaluation invalidates the match and aborts that run; it cannot
 be reused after resume. Start a new run to evaluate the current screen again.
+Unsaved condition drafts and pending capture results stay attached to their
+original platform/macro throughout the app session, including workspace switches.
+They still require an explicit Save conditions action before playback and are
+not persisted across app restarts. Preview commands carry the caller's emergency
+generation; stale commands and operations interrupted by shutdown are cancelled.
 
 A condition contains one opaque RGBA reference (base64, at most 262,144 pixels),
 a similarity threshold from 1–100, a search scope, and match/mismatch outcomes.
@@ -33,7 +38,9 @@ Search work and capture memory are bounded; exhausting a bound is an error.
 Native capture uses visible desktop pixels, including occlusion. Mac capture
 requires macOS 14+ and explicit Screen Recording access, with one output pixel
 per Quartz screen point; Windows uses virtual-desktop pixels. Cursor pixels are
-excluded on Mac. Capture failures, stale window identities, permission loss,
+excluded on Mac. Windows window search uses visible DWM frame bounds clipped to
+the connected displays, excluding invisible resize borders and offscreen pixels.
+Capture failures, stale window identities, permission loss,
 timeouts, and cancellation abort evaluation; they never select mismatch behavior.
 Conditions cannot run while a synthetic key or button is held. Existing target
 revalidation and focus-before-input remain authoritative after recognition.

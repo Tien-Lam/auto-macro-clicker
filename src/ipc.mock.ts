@@ -413,6 +413,7 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
     case "visual_capture_permission":
       return !mockQuery.has("mockScreenCaptureDenied") as T;
     case "capture_visual_reference": {
+      assertCurrentEmergencyGeneration(args);
       if(mockQuery.has("mockScreenCaptureDenied")) throw new Error("Screen Recording permission is required");
       const rect=args?.rect as {width:number;height:number};
       if(!Number.isInteger(rect.width)||!Number.isInteger(rect.height)||rect.width<1||rect.height<1||rect.width*rect.height>262144)throw new Error("Reference area exceeds limits");
@@ -421,6 +422,7 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       return {width:rect.width,height:rect.height,rgbaBase64:btoa(binary)} as VisualReference as T;
     }
     case "test_visual_condition": {
+      assertCurrentEmergencyGeneration(args);
       if(mockQuery.has("mockScreenCaptureDenied")) throw new Error("Screen Recording permission is required; no condition outcome was taken");
       if(mockQuery.has("mockScreenCaptureFailure")) throw new Error("Screen capture failed; no condition outcome was taken");
       const rule=args?.rule as VisualRule;parseVisualPlan({schemaVersion:1,key:{platform:"windows",macroId:"preview"},rules:[rule]});

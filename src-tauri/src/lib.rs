@@ -315,7 +315,7 @@ pub struct AppState {
     capability_revision: Arc<AtomicU64>,
     capability_request_attempts: Mutex<CapabilityRequestAttempts>,
     safety_stop: SafetyStopSignal,
-    shutting_down: AtomicBool,
+    shutting_down: Arc<AtomicBool>,
 }
 
 #[derive(Clone)]
@@ -546,7 +546,7 @@ impl AppState {
             capability_revision,
             capability_request_attempts: Mutex::new(CapabilityRequestAttempts::default()),
             safety_stop,
-            shutting_down: AtomicBool::new(false),
+            shutting_down: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -2150,10 +2150,31 @@ fn reserve_visual_operation(flag: Arc<AtomicBool>) -> Result<VisualOperation, St
         .map_err(|_| "a visual capture or test is already running")?;
     Ok(VisualOperation(flag))
 }
-fn begin_visual_operation(state: &AppState) -> Result<VisualOperation, String> {
+struct VisualCancellation {
+    epoch: Arc<AtomicU64>,
+    shutting_down: Arc<AtomicBool>,
+    expected: u64,
+}
+impl VisualCancellation {
+    fn is_cancelled(&self) -> bool {
+        self.shutting_down.load(Ordering::SeqCst)
+            || self.epoch.load(Ordering::SeqCst) != self.expected
+    }
+}
+fn begin_visual_operation(
+    state: &AppState,
+    expected: u64,
+) -> Result<(VisualOperation, VisualCancellation), String> {
     let _gate = state.record_play_gate.lock();
     ensure_visual_idle(state)?;
-    reserve_visual_operation(state.visual_operation.clone())
+    ensure_emergency_command_current(expected, state)?;
+    let cancellation = VisualCancellation {
+        epoch: state.emergency_signal_epoch.clone(),
+        shutting_down: state.shutting_down.clone(),
+        expected,
+    };
+    let operation = reserve_visual_operation(state.visual_operation.clone())?;
+    Ok((operation, cancellation))
 }
 fn ensure_visual_idle(state: &AppState) -> Result<(), String> {
     ensure_app_running(state)?;
@@ -2198,8 +2219,9 @@ async fn capture_visual_reference(
     state: State<'_, AppState>,
     rect: visual::Rect,
     target: visual::CaptureTarget,
+    expected_emergency_generation: u64,
 ) -> Result<visual::Reference, String> {
-    let operation = begin_visual_operation(&state)?;
+    let (operation, cancellation) = begin_visual_operation(&state, expected_emergency_generation)?;
     rect.validate()?;
     if rect.width as u64 * rect.height as u64 > 262144 {
         return Err("reference is limited to 262144 pixels".into());
@@ -2208,12 +2230,10 @@ async fn capture_visual_reference(
         environment: state.environment.clone(),
         target,
     };
-    let epoch = state.emergency_signal_epoch.clone();
-    let expected = epoch.load(Ordering::SeqCst);
     tauri::async_runtime::spawn_blocking(move || {
         let _operation = operation;
         visual::Reference::from_raster(capture.capture(&visual::Scope::Region { rect }, &|| {
-            epoch.load(Ordering::SeqCst) != expected
+            cancellation.is_cancelled()
         })?)
     })
     .await
@@ -2224,8 +2244,9 @@ async fn test_visual_condition(
     state: State<'_, AppState>,
     rule: visual::Rule,
     target: visual::CaptureTarget,
+    expected_emergency_generation: u64,
 ) -> Result<visual::MatchResult, String> {
-    let operation = begin_visual_operation(&state)?;
+    let (operation, cancellation) = begin_visual_operation(&state, expected_emergency_generation)?;
     let mut plan = visual::Plan::empty(visual::MacroKey {
         platform: MacroPlatform::Windows,
         macro_id: "preview".into(),
@@ -2236,11 +2257,9 @@ async fn test_visual_condition(
         environment: state.environment.clone(),
         target,
     };
-    let epoch = state.emergency_signal_epoch.clone();
-    let expected = epoch.load(Ordering::SeqCst);
     tauri::async_runtime::spawn_blocking(move || {
         let _operation = operation;
-        capture.evaluate(&rule, &|| epoch.load(Ordering::SeqCst) != expected)
+        capture.evaluate(&rule, &|| cancellation.is_cancelled())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -2356,6 +2375,56 @@ mod tests {
         assert!(result.is_err());
         assert!(!flag.load(Ordering::SeqCst));
         assert!(reserve_visual_operation(flag).is_ok());
+    }
+
+    #[test]
+    fn visual_operation_keeps_admission_generation_through_validation() {
+        let flag = Arc::new(AtomicBool::new(false));
+        let epoch = Arc::new(AtomicU64::new(7));
+        let shutting_down = Arc::new(AtomicBool::new(false));
+        let validation = Arc::new(std::sync::Barrier::new(2));
+        let resume = Arc::new(std::sync::Barrier::new(2));
+        let worker = {
+            let flag = flag.clone();
+            let epoch = epoch.clone();
+            let shutting_down = shutting_down.clone();
+            let validation = validation.clone();
+            let resume = resume.clone();
+            thread::spawn(move || {
+                let _owner = reserve_visual_operation(flag).unwrap();
+                let cancellation = VisualCancellation {
+                    epoch,
+                    shutting_down,
+                    expected: 7,
+                };
+                assert!(!cancellation.is_cancelled());
+                validation.wait();
+                resume.wait();
+                // No capture/focus may begin after this cancelled admission.
+                assert!(cancellation.is_cancelled());
+            })
+        };
+        validation.wait();
+        assert!(flag.load(Ordering::SeqCst));
+        epoch.fetch_add(1, Ordering::SeqCst);
+        resume.wait();
+        worker.join().unwrap();
+        assert!(!flag.load(Ordering::SeqCst));
+        assert!(!emergency_command_is_current(7, 8, 8, false));
+        assert!(!emergency_command_is_current(8, 8, 8, true));
+    }
+
+    #[test]
+    fn visual_operation_cancels_as_soon_as_shutdown_starts() {
+        let shutting_down = Arc::new(AtomicBool::new(false));
+        let cancellation = VisualCancellation {
+            epoch: Arc::new(AtomicU64::new(0)),
+            shutting_down: shutting_down.clone(),
+            expected: 0,
+        };
+        assert!(!cancellation.is_cancelled());
+        shutting_down.store(true, Ordering::SeqCst);
+        assert!(cancellation.is_cancelled());
     }
 
     #[test]
