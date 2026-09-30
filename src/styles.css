@@ -1487,3 +1487,11 @@ textarea:focus-visible,
   }
 
 }
+/* Visual-condition controls reuse workbench tokens and stay inside inspector. */
+.visual-conditions { margin-block: 1rem; min-width: 0; }
+.visual-conditions summary { cursor: pointer; }
+.visual-fields { margin-block: .75rem; padding: .5rem; min-width: 0; border: 1px solid var(--line); border-radius: .5rem; }
+.visual-fields legend { font-size: .85rem; }
+.visual-reference { display: block; max-width: 100%; max-height: 160px; object-fit: contain; margin-block: .5rem; }
+.visual-conditions .button-row { flex-wrap: wrap; }
+.visual-conditions input[type="file"] { max-width: 100%; }

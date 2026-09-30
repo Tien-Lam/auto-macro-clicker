@@ -42,6 +42,8 @@ import {
   retryInputCleanup,
 } from "./ipc";
 import { InactiveSchemaV2Workspace } from "./inactive-schema-v2-workspace";
+import { VisualConditionsPanel } from "./visual-conditions-panel";
+import { VisualConditionsDraftProvider } from "./visual-condition-drafts";
 import { openCapabilitySettingsRemediation } from "./capability-remediation";
 import { NativeStateStrip } from "./native-state-strip";
 import {
@@ -200,6 +202,10 @@ const disabledFinalCandidateGate: FinalCandidateGateState = {
 };
 
 export default function App() {
+  return <VisualConditionsDraftProvider><Workbench /></VisualConditionsDraftProvider>;
+}
+
+function Workbench() {
   const [macros, setMacros] = useState<MacroProfile[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [inactiveSchemaV2, setInactiveSchemaV2] = useState<InactiveSchemaV2MacroSummary[]>([]);
@@ -1893,6 +1899,7 @@ export default function App() {
 
         <Inspector
           macro={selected}
+          emergencyGeneration={emergencyHotkey.generation}
           triggerKind={triggerKind}
           readonly={macroEditingLocked}
           onPatch={patchSelected}
@@ -2273,6 +2280,7 @@ function StepEditor({
 
 function Inspector({
   macro,
+  emergencyGeneration,
   triggerKind,
   readonly,
   onPatch,
@@ -2282,6 +2290,7 @@ function Inspector({
   onUnbindTrigger,
 }: {
   macro: MacroProfile | null;
+  emergencyGeneration: number;
   triggerKind: TriggerSpec["kind"];
   readonly: boolean;
   onPatch: (updater: (macro: MacroProfile) => MacroProfile) => void;
@@ -2485,6 +2494,7 @@ function Inspector({
         </label>
       )}
 
+      <VisualConditionsPanel macroKey={{platform:"windows",macroId:macro.id}} steps={macro.steps} target={{platform:"windows",target:macro.target}} disabled={readonly} emergencyGeneration={emergencyGeneration} />
       <label className="field fill">
         <span>Notes</span>
         <textarea

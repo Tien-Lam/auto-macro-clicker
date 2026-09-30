@@ -97,11 +97,17 @@ pub(crate) struct PlaybackControl {
     pub(crate) generation: Arc<AtomicU64>,
     pub(crate) cancelled: Arc<AtomicBool>,
     pub(crate) paused: Arc<AtomicBool>,
+    pub(crate) pause_epoch: Arc<AtomicU64>,
+    pub(crate) visual_pause: Option<u64>,
 }
 
 impl PlaybackControl {
     fn require_current(&self) -> Result<(), String> {
         if self.cancelled.load(Ordering::SeqCst)
+            || self.visual_pause.is_some_and(|expected| {
+                self.pause_epoch.load(Ordering::SeqCst) != expected
+                    || self.paused.load(Ordering::SeqCst)
+            })
             || self.generation.load(Ordering::SeqCst) != self.expected_generation
         {
             Err("macOS playback was cancelled, emergency-stopped, or superseded".into())
@@ -197,6 +203,15 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
         profile: &SchemaV2MacroProfile,
         control: PlaybackControl,
     ) -> Result<(), String> {
+        self.execute_with_visual(profile, control, None)
+    }
+
+    pub(crate) fn execute_with_visual(
+        &self,
+        profile: &SchemaV2MacroProfile,
+        control: PlaybackControl,
+        visual: Option<&dyn crate::visual::VisualDecider>,
+    ) -> Result<(), String> {
         // A cleanup retry owns this same gate through its ledger replacement,
         // so a new run cannot reserve input while retry is reconciling state.
         let start_gate = self.cleanup_gate.lock();
@@ -221,7 +236,7 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
         }
         drop(start_gate);
 
-        let result = self.execute_inner(profile, &control);
+        let result = self.execute_inner(profile, &control, visual);
         let cleanup = {
             let _cleanup = self.cleanup_gate.lock();
             self.release_all()
@@ -302,6 +317,7 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
         &self,
         profile: &SchemaV2MacroProfile,
         control: &PlaybackControl,
+        visual: Option<&dyn crate::visual::VisualDecider>,
     ) -> Result<(), String> {
         // Full profile validation precedes native interpretation. This also
         // rejects foreign keys without coercing their stored representation.
@@ -344,8 +360,18 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
             .duration_ms
             .map(|value| Duration::from_millis(value.get()));
         let mut clock = ActiveClock::new(control.paused.load(Ordering::SeqCst));
+        let enabled_steps: Vec<_> = profile
+            .steps
+            .iter()
+            .filter(|step| step_enabled(step))
+            .collect();
+        if let Some(visual) = visual {
+            visual.validate_steps(&enabled_steps.iter().map(|s| s.id()).collect::<Vec<_>>())?;
+        }
         'repeat: for iteration in 0..profile.playback.repeat_count {
-            for step in &profile.steps {
+            let mut cursor = 0;
+            while cursor < enabled_steps.len() {
+                let step = enabled_steps[cursor];
                 control.require_current()?;
                 if !step_enabled(step) {
                     continue;
@@ -363,6 +389,45 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
                 ) {
                     return Ok(());
                 }
+                let step_visual = visual.filter(|v| v.has_condition(step.id()));
+                let guarded = PlaybackControl {
+                    visual_pause: step_visual.map(|_| control.pause_epoch.load(Ordering::SeqCst)),
+                    ..control.clone()
+                };
+                if let Some(visual) = step_visual {
+                    let held = !self.state.lock().held.is_empty();
+                    let outcome =
+                        visual.outcome(step.id(), held, &|| guarded.require_current().is_err())?;
+                    guarded.require_current()?;
+                    match outcome {
+                        crate::visual::Outcome::Continue {} => {}
+                        crate::visual::Outcome::Stop {} => return Ok(()),
+                        crate::visual::Outcome::Skip {} => {
+                            cursor += 1;
+                            continue;
+                        }
+                        crate::visual::Outcome::Jump { step_id } => {
+                            cursor = enabled_steps
+                                .iter()
+                                .enumerate()
+                                .skip(cursor + 1)
+                                .find(|(_, s)| s.id() == step_id)
+                                .map(|(i, _)| i)
+                                .ok_or("invalid visual branch destination")?;
+                            continue;
+                        }
+                    }
+                    if !playback::wait_with_control_probe(
+                        0,
+                        &|| guarded.require_current().is_err(),
+                        &control.paused,
+                        &mut clock,
+                        duration_limit,
+                    ) {
+                        return Ok(());
+                    }
+                    guarded.require_current()?;
+                }
                 if let SchemaV2InputStep::Wait { duration_ms, .. } = step {
                     if !playback::wait_with_control_probe(
                         duration_ms.get(),
@@ -374,8 +439,9 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
                         return Ok(());
                     }
                 } else {
-                    self.dispatch_step(target, step, control)?;
+                    self.dispatch_step(target, step, &guarded)?;
                 }
+                cursor += 1;
             }
             if iteration + 1 < profile.playback.repeat_count {
                 let delay_ms = profile.playback.repeat_delay_ms.get();
@@ -800,9 +866,170 @@ mod tests {
             generation,
             cancelled,
             paused: Arc::new(AtomicBool::new(false)),
+            pause_epoch: Arc::new(AtomicU64::new(0)),
+            visual_pause: None,
         }
     }
+    struct ScriptedVisual {
+        attach: &'static str,
+        outcome: crate::visual::Outcome,
+        fail: bool,
+        cancel: Option<Arc<AtomicBool>>,
+        pause_epoch: Option<Arc<AtomicU64>>,
+    }
+    impl crate::visual::VisualDecider for ScriptedVisual {
+        fn has_condition(&self, id: &str) -> bool {
+            id == self.attach
+        }
+        fn validate_steps(&self, _: &[&str]) -> Result<(), String> {
+            Ok(())
+        }
+        fn outcome(
+            &self,
+            id: &str,
+            held: bool,
+            _: &dyn Fn() -> bool,
+        ) -> Result<crate::visual::Outcome, String> {
+            if id != self.attach {
+                return Ok(crate::visual::Outcome::Continue {});
+            }
+            if held {
+                return Err("visual condition reached while input held".into());
+            }
+            if self.fail {
+                return Err("capture failure".into());
+            }
+            if let Some(cancel) = &self.cancel {
+                cancel.store(true, Ordering::SeqCst);
+            }
+            if let Some(epoch) = &self.pause_epoch {
+                epoch.fetch_add(2, Ordering::SeqCst);
+            }
+            Ok(self.outcome.clone())
+        }
+    }
+    #[test]
+    fn visual_branch_failure_cancellation_and_held_input_cleanup() {
+        for (outcome, count) in [
+            (
+                crate::visual::Outcome::Jump {
+                    step_id: "b-down".into(),
+                },
+                2,
+            ),
+            (crate::visual::Outcome::Stop {}, 0),
+            (crate::visual::Outcome::Skip {}, 3),
+        ] {
+            let adapter = ObserverAdapter::new(topology(1));
+            let core = MacosPlaybackCore::new(adapter.clone());
+            let candidate = profile(
+                window_target(),
+                vec![
+                    key_step("keyDown", "a-down", 0, "A"),
+                    key_step("keyUp", "a-up", 0, "A"),
+                    key_step("keyDown", "b-down", 1, "S"),
+                    key_step("keyUp", "b-up", 1, "S"),
+                ],
+            );
+            let visual = ScriptedVisual {
+                attach: "a-down",
+                outcome,
+                fail: false,
+                cancel: None,
+                pause_epoch: None,
+            };
+            core.execute_with_visual(
+                &candidate,
+                control(
+                    Arc::new(AtomicU64::new(1)),
+                    Arc::new(AtomicBool::new(false)),
+                ),
+                Some(&visual),
+            )
+            .unwrap();
+            assert_eq!(
+                adapter
+                    .events()
+                    .iter()
+                    .filter(|e| e.starts_with("post:key:"))
+                    .count(),
+                count
+            );
+        }
+        for attach in ["down", "up"] {
+            let adapter = ObserverAdapter::new(topology(1));
+            let core = MacosPlaybackCore::new(adapter.clone());
+            let candidate = profile(
+                window_target(),
+                vec![
+                    key_step("keyDown", "down", 0, "A"),
+                    key_step("keyUp", "up", 0, "A"),
+                ],
+            );
+            let visual = ScriptedVisual {
+                attach,
+                outcome: crate::visual::Outcome::Skip {},
+                fail: true,
+                cancel: None,
+                pause_epoch: None,
+            };
+            assert!(core
+                .execute_with_visual(
+                    &candidate,
+                    control(
+                        Arc::new(AtomicU64::new(1)),
+                        Arc::new(AtomicBool::new(false))
+                    ),
+                    Some(&visual)
+                )
+                .is_err());
+            assert_eq!(core.cleanup_state(), CleanupState::Verified);
+            if attach == "up" {
+                assert!(adapter.events().iter().any(|e| e == "cleanup:key:0:up"));
+            } else {
+                assert!(!adapter.events().iter().any(|e| e.starts_with("post:key:")));
+            }
+        }
+        let adapter = ObserverAdapter::new(topology(1));
+        let core = MacosPlaybackCore::new(adapter.clone());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let candidate = profile(window_target(), vec![key_step("keyDown", "down", 0, "A")]);
+        let visual = ScriptedVisual {
+            attach: "down",
+            outcome: crate::visual::Outcome::Continue {},
+            fail: false,
+            cancel: Some(cancel.clone()),
+            pause_epoch: None,
+        };
+        let _ = core.execute_with_visual(
+            &candidate,
+            control(Arc::new(AtomicU64::new(1)), cancel),
+            Some(&visual),
+        );
+        assert!(!adapter.events().iter().any(|e| e.starts_with("post:key:")));
+    }
 
+    #[test]
+    fn visual_match_is_invalidated_by_completed_pause_resume_during_capture() {
+        let adapter = ObserverAdapter::new(topology(1));
+        let core = MacosPlaybackCore::new(adapter.clone());
+        let candidate = profile(window_target(), vec![key_step("keyDown", "down", 0, "A")]);
+        let control = control(
+            Arc::new(AtomicU64::new(1)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let visual = ScriptedVisual {
+            attach: "down",
+            outcome: crate::visual::Outcome::Continue {},
+            fail: false,
+            cancel: None,
+            pause_epoch: Some(control.pause_epoch.clone()),
+        };
+        assert!(core
+            .execute_with_visual(&candidate, control, Some(&visual))
+            .is_err());
+        assert!(!adapter.events().iter().any(|e| e.starts_with("post:key:")));
+    }
     #[test]
     fn global_scope_refuses_before_event_construction_or_sink() {
         let topology = topology(1);
@@ -917,6 +1144,8 @@ mod tests {
                 generation,
                 cancelled,
                 paused: Arc::new(AtomicBool::new(false)),
+                pause_epoch: Arc::new(AtomicU64::new(0)),
+                visual_pause: None,
             },
         );
         assert!(result.unwrap_err().contains("cancelled"));
@@ -1654,13 +1883,8 @@ mod native {
         }
 
         fn cancellation_probe(control: &PlaybackControl) -> CancellationProbe {
-            let generation = control.generation.clone();
-            let cancelled = control.cancelled.clone();
-            let expected_generation = control.expected_generation;
-            Arc::new(move || {
-                cancelled.load(Ordering::SeqCst)
-                    || generation.load(Ordering::SeqCst) != expected_generation
-            })
+            let control = control.clone();
+            Arc::new(move || control.require_current().is_err())
         }
 
         fn observe_destination(
@@ -1938,6 +2162,33 @@ mod native {
             (SchemaV2MouseButton::X1 | SchemaV2MouseButton::X2, _) => {
                 unreachable!("auxiliary buttons are rejected before native construction")
             }
+        }
+    }
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn native_cancellation_probe_retains_visual_pause_guard_without_native_input() {
+            let epoch = Arc::new(AtomicU64::new(0));
+            let control = PlaybackControl {
+                expected_generation: 1,
+                generation: Arc::new(AtomicU64::new(1)),
+                cancelled: Arc::new(AtomicBool::new(false)),
+                paused: Arc::new(AtomicBool::new(false)),
+                pause_epoch: epoch.clone(),
+                visual_pause: Some(0),
+            };
+            let probe = NativePlaybackAdapter::cancellation_probe(&control);
+            assert!(!probe());
+            epoch.fetch_add(2, Ordering::SeqCst);
+            assert!(probe());
+            let ordinary = PlaybackControl {
+                visual_pause: None,
+                ..control.clone()
+            };
+            assert!(!NativePlaybackAdapter::cancellation_probe(&ordinary)());
+            ordinary.cancelled.store(true, Ordering::SeqCst);
+            assert!(NativePlaybackAdapter::cancellation_probe(&ordinary)());
         }
     }
 }

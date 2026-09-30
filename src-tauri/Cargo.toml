@@ -20,6 +20,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 anyhow = "1"
+base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 gilrs = "0.11"
 parking_lot = "0.12"
@@ -36,6 +37,7 @@ uuid = { version = "1", features = ["serde", "v4"] }
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
   "Win32_Foundation",
+  "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
   "Win32_Storage_FileSystem",
   "Win32_System_LibraryLoader",
@@ -83,7 +85,21 @@ objc2-core-graphics = { version = "=0.3.2", default-features = false, features =
   "CGRemoteOperation",
   "CGGeometry",
   "CGSession",
-  "CGWindow"
+  "CGWindow",
+  "CGImage",
+  "CGColorSpace",
+  "CGBitmapContext",
+  "CGContext"
+] }
+objc2-screen-capture-kit = { version = "=0.3.2", default-features = false, features = [
+  "std",
+  "libc",
+  "block2",
+  "objc2-core-foundation",
+  "objc2-core-graphics",
+  "SCShareableContent",
+  "SCStream",
+  "SCScreenshotManager"
 ] }
 objc2-foundation = { version = "=0.3.2", default-features = false, features = [
   "std",

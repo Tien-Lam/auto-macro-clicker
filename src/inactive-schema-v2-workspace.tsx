@@ -22,6 +22,7 @@ import {
   startFinalCandidateMacosRecording,
 } from "./ipc";
 import { NativeStateStrip } from "./native-state-strip";
+import { VisualConditionsPanel } from "./visual-conditions-panel";
 import {
   nativeSafetyStates,
   schemaV2StepPresentation,
@@ -668,6 +669,7 @@ export function InactiveSchemaV2Workspace({
           );
         })()}
 
+        {draft.platform === "macos" && <VisualConditionsPanel macroKey={{platform:"macos",macroId:draft.id}} steps={draft.steps} target={{platform:"macos",target:draft.target}} disabled={candidatePending || Boolean(candidateRecording?.active) || playback.state!=="idle"} emergencyGeneration={emergencyGeneration} />}
         <label className="field fill">
           <span>Notes (read-only)</span>
           <textarea value={draft.notes} readOnly />

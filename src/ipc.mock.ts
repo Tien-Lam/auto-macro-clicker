@@ -1,4 +1,6 @@
 import type { EventCallback, UnlistenFn } from "@tauri-apps/api/event";
+import {parseVisualPlan,validateVisualAttachments} from "./visual-conditions";
+import type {VisualKey,VisualReference,VisualRule} from "./visual-conditions";
 import {
   createEmptyMacro,
   CURRENT_MACRO_SCHEMA_VERSION,
@@ -396,6 +398,38 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
   await new Promise((resolve) => window.setTimeout(resolve, 120));
 
   switch (command) {
+    case "get_visual_conditions": {
+      const key=args?.key as VisualKey;
+      const raw=localStorage.getItem(`amc-visual:${key.platform}:${key.macroId}`);
+      return (raw?parseVisualPlan(JSON.parse(raw)):{schemaVersion:1,key,rules:[]}) as T;
+    }
+    case "save_visual_conditions": {
+      if(mockPlayback.state!=="idle" || mockRecordingMacroId || mockFinalCandidateRecording.active) throw new Error("Stop recording and playback first");
+      const plan=parseVisualPlan(args?.plan);
+      const storageKey=`amc-visual:${plan.key.platform}:${plan.key.macroId}`;
+      const previous=localStorage.getItem(storageKey);if(previous)parseVisualPlan(JSON.parse(previous));
+      localStorage.setItem(storageKey,JSON.stringify(plan)); return undefined as T;
+    }
+    case "visual_capture_permission":
+      return !mockQuery.has("mockScreenCaptureDenied") as T;
+    case "capture_visual_reference": {
+      assertCurrentEmergencyGeneration(args);
+      if(mockQuery.has("mockScreenCaptureDenied")) throw new Error("Screen Recording permission is required");
+      const rect=args?.rect as {width:number;height:number};
+      if(!Number.isInteger(rect.width)||!Number.isInteger(rect.height)||rect.width<1||rect.height<1||rect.width*rect.height>262144)throw new Error("Reference area exceeds limits");
+      const bytes=new Uint8Array(rect.width*rect.height*4);for(let i=0;i<bytes.length;i+=4){bytes[i]=100;bytes[i+1]=100;bytes[i+2]=100;bytes[i+3]=255;}
+      let binary="";for(const byte of bytes)binary+=String.fromCharCode(byte);
+      return {width:rect.width,height:rect.height,rgbaBase64:btoa(binary)} as VisualReference as T;
+    }
+    case "test_visual_condition": {
+      assertCurrentEmergencyGeneration(args);
+      if(mockQuery.has("mockScreenCaptureDenied")) throw new Error("Screen Recording permission is required; no condition outcome was taken");
+      if(mockQuery.has("mockScreenCaptureFailure")) throw new Error("Screen capture failed; no condition outcome was taken");
+      const rule=args?.rule as VisualRule;parseVisualPlan({schemaVersion:1,key:{platform:"windows",macroId:"preview"},rules:[rule]});
+      const similarityPercent=mockQuery.has("mockVisualMismatch")?80:100;
+      const matched=similarityPercent>=rule.thresholdPercent;
+      return {matched,similarityPercent:matched?similarityPercent:null,x:matched?0:null,y:matched?0:null} as T;
+    }
     case "final_candidate_gate_state":
       return {
         enabled: mockQuery.has("mockFinalCandidate") || mockQuery.has("mockLocalDevelopment"),
@@ -737,6 +771,8 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       return status as T;
     }
     case "play_macro": {
+      const profile=mockMacros.find((item)=>item.id===args?.id);
+      if(profile){const raw=localStorage.getItem(`amc-visual:windows:${profile.id}`);if(raw)validateVisualAttachments(parseVisualPlan(JSON.parse(raw)),profile.steps);}
       const capability = playbackAvailability(mockPlatformCapabilities());
       if (!capability.available) throw new Error(capability.reason ?? "Playback is unavailable.");
       assertCurrentEmergencyGeneration(args);

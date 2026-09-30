@@ -782,7 +782,7 @@ pub enum SchemaV2InputStep {
 }
 
 impl SchemaV2InputStep {
-    fn id(&self) -> &str {
+    pub(crate) fn id(&self) -> &str {
         match self {
             Self::KeyDown { id, .. }
             | Self::KeyUp { id, .. }

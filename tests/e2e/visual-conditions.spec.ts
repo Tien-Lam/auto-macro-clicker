@@ -1,0 +1,178 @@
+import { expect, test } from "@playwright/test";
+import { AxeBuilder } from "@axe-core/playwright";
+import { readFile } from "node:fs/promises";
+
+test("captures and edits a condition, saves separately, and previews a positive match", async ({ page }) => {
+  await page.goto("/"); await page.getByText("Visual conditions (0)", { exact: true }).click();
+  await page.getByRole("button", { name: "Capture new condition" }).click();
+  await expect(page.getByAltText("Captured visual reference")).toBeVisible();
+  await page.getByLabel("Search scope").selectOption("screen");
+  await page.getByRole("combobox", { name: "On mismatch", exact: true }).selectOption("jump");
+  await page.getByRole("button", { name: "Save conditions" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Visual conditions saved" })).toBeVisible();
+  await page.getByRole("button", { name: "Test current screen" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Match found (100.0%). No input sent" })).toBeVisible();
+  const saved = await page.evaluate(() => Object.entries(localStorage).find(([key]) => key.startsWith("amc-visual:"))?.[1]);
+  expect(JSON.parse(saved!).rules[0].onMismatch.kind).toBe("jump");
+  const results = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze();
+  expect(results.violations).toEqual([]);
+});
+test("distinguishes a below-threshold mismatch from capture failure", async ({ page }) => {
+  await page.goto("/?mockVisualMismatch=1"); await page.getByText("Visual conditions (0)", { exact: true }).click();
+  await page.getByRole("button", { name: "Capture new condition" }).click();
+  await page.getByRole("button", { name: "Test current screen" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "No match at this threshold" })).toBeVisible();
+  await page.getByLabel("Minimum similarity (%)").fill("80");
+  await page.getByRole("button", { name: "Test current screen" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Match found (80.0%)" })).toBeVisible();
+});
+test("capture errors do not become mismatch results", async ({ page }) => {
+  await page.goto("/?mockScreenCaptureFailure=1"); await page.getByText("Visual conditions (0)", { exact: true }).click();
+  await page.getByRole("button", { name: "Capture new condition" }).click();
+  await page.getByRole("button", { name: "Test current screen" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "no condition outcome was taken" })).toBeVisible();
+  await expect(page.getByText("No match at this threshold. No input sent.")).toHaveCount(0);
+});
+test("imports changed step IDs as a repair draft and saves only after explicit retargeting", async ({ page }) => {
+  await page.goto("/");await page.getByText("Visual conditions (0)",{exact:true}).click();
+  await page.getByRole("button",{name:"Capture new condition"}).click();
+  const pending=page.waitForEvent("download");await page.getByRole("button",{name:"Export conditions"}).click();
+  const path=await(await pending).path();const bundle=JSON.parse(await readFile(path!,"utf8"));
+  bundle.key.macroId="source-macro";bundle.rules[0].beforeStepId="source-step";bundle.rules[0].onMismatch={kind:"jump",stepId:"source-destination"};
+  await page.getByLabel("Import condition bundle").setInputFiles({name:"conditions.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify(bundle))});
+  await expect(page.getByRole("button",{name:"Save conditions"})).toBeDisabled();
+  await expect(page.getByRole("alert").filter({hasText:"missing or disabled step"})).toBeVisible();
+  await page.getByRole("combobox",{name:"Before action",exact:true}).selectOption({label:"Step 1"});
+  await page.getByRole("combobox",{name:"On mismatch branch destination",exact:true}).selectOption({label:"Step 2"});
+  await page.getByRole("button",{name:"Save conditions"}).click();
+  await expect(page.getByRole("status").filter({hasText:"Visual conditions saved"})).toBeVisible();
+});
+test("shows explicit Mac screen permission remediation without requesting it on load",async({page})=>{
+  await page.goto("/?mockPlatform=macos&mockForeignSchemaV2=1&mockMacTargets=1&mockScreenCaptureDenied=1");
+  await page.getByRole("button",{name:"MacBook editing macro, inactive schema v2 macos macro"}).click();
+  await page.getByText("Visual conditions (0)",{exact:true}).click();
+  await expect(page.getByText("Screen Recording access is not granted.",{exact:false})).toHaveCount(0);
+  await page.getByRole("button",{name:"Request screen-capture permission"}).click();
+  await expect(page.getByRole("status").filter({hasText:"Screen Recording access is not granted"})).toBeVisible();
+  await page.getByRole("button",{name:"Capture new condition"}).click();
+  await expect(page.getByRole("alert").filter({hasText:"Screen Recording permission is required"})).toBeVisible();
+});
+
+test("retains unsaved condition edits across macro selection without implicitly saving", async ({ page }) => {
+  await page.goto("/");
+  await page.getByText("Visual conditions (0)", { exact: true }).click();
+  await page.getByRole("button", { name: "Capture new condition" }).click();
+  await expect(page.getByAltText("Captured visual reference")).toBeVisible();
+  await page.getByLabel("Minimum similarity (%)").fill("83");
+  await page.getByRole("combobox", { name: "On mismatch", exact: true }).selectOption("skip");
+  await page.getByRole("button", { name: "Create macro", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Macro 2", exact: true })).toBeVisible();
+  await expect(page.getByText("Visual conditions (0)", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: /Demo text click/ }).click();
+  await expect(page.getByRole("heading", { name: "Demo text click", exact: true })).toBeVisible();
+  await expect(page.getByText("Visual conditions (1)", { exact: true })).toBeVisible();
+  await expect(page.getByAltText("Captured visual reference")).toBeVisible();
+  await expect(page.getByLabel("Minimum similarity (%)")).toHaveValue("83");
+  await expect(page.getByRole("combobox", { name: "On mismatch", exact: true })).toHaveValue("skip");
+  await expect(page.getByRole("button", { name: "Save conditions" })).toBeEnabled();
+  expect(await page.evaluate(() => Object.keys(localStorage).filter((key) => key.startsWith("amc-visual:")))).toEqual([]);
+});
+
+test("retains a Mac condition draft when its platform workspace unmounts", async ({ page }) => {
+  await page.goto("/?mockPlatform=macos&mockForeignSchemaV2=1&mockMacTargets=1");
+  const macMacro = page.getByRole("button", { name: "MacBook editing macro, inactive schema v2 macos macro" });
+  await macMacro.click();
+  await page.getByText("Visual conditions (0)", { exact: true }).click();
+  await page.getByRole("button", { name: "Capture new condition" }).click();
+  await expect(page.getByAltText("Captured visual reference")).toBeVisible();
+  await page.getByLabel("Minimum similarity (%)").fill("84");
+  await page.getByRole("button", { name: /Demo text click/ }).click();
+  await expect(page.getByText("Visual conditions (0)", { exact: true })).toBeVisible();
+  await macMacro.click();
+  await page.getByText("Visual conditions (1)", { exact: true }).click();
+  await expect(page.getByAltText("Captured visual reference")).toBeVisible();
+  await expect(page.getByLabel("Minimum similarity (%)")).toHaveValue("84");
+  await expect(page.getByRole("button", { name: "Save conditions" })).toBeEnabled();
+});
+
+test("a pending capture finishes in its originating draft after switching macros", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Create macro", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Macro 2", exact: true })).toBeVisible();
+  await expect(page.getByText("Visual conditions (0)", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: /Demo text click/ }).click();
+  await expect(page.getByRole("heading", { name: "Demo text click", exact: true })).toBeVisible();
+  await page.getByText("Visual conditions (0)", { exact: true }).click();
+  // Route IPC back to the browser mock, holding only this capture command.
+  await page.evaluate(async () => {
+    const modulePath = "/src/ipc.mock.ts";
+    const mock = await import(modulePath);
+    const testWindow = window as Window & {
+      releaseVisualCommand?: () => void;
+      __TAURI_INTERNALS__?: { invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown> };
+    };
+    testWindow.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
+      if (command === "capture_visual_reference") {
+        await new Promise<void>((resolve) => { testWindow.releaseVisualCommand = resolve; });
+      }
+      return mock.invoke(command, args);
+    } };
+  });
+  await page.getByRole("button", { name: "Capture new condition" }).click();
+  await expect.poll(() => page.evaluate(() => typeof (window as Window & { releaseVisualCommand?: () => void }).releaseVisualCommand)).toBe("function");
+  await expect(page.locator(".visual-conditions").getByRole("status")).toHaveText("Working…");
+  await page.getByRole("button", { name: /Macro 2/ }).click();
+  await expect(page.getByRole("heading", { name: "Macro 2", exact: true })).toBeVisible();
+  await expect(page.getByText("Visual conditions (0)", { exact: true })).toBeVisible();
+  await page.evaluate(() => (window as Window & { releaseVisualCommand?: () => void }).releaseVisualCommand?.());
+  await page.getByRole("button", { name: /Demo text click/ }).click();
+  await expect(page.getByRole("heading", { name: "Demo text click", exact: true })).toBeVisible();
+  await expect(page.getByText("Visual conditions (1)", { exact: true })).toBeVisible();
+  await expect(page.getByAltText("Captured visual reference")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Save conditions" })).toBeEnabled();
+  await page.getByRole("button", { name: /Macro 2/ }).click();
+  await expect(page.getByText("Visual conditions (0)", { exact: true })).toBeVisible();
+});
+
+test("a pending bundle import remains an unsaved repair draft on its source macro", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Create macro", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Macro 2", exact: true })).toBeVisible();
+  await expect(page.getByText("Visual conditions (0)", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: /Demo text click/ }).click();
+  await expect(page.getByRole("heading", { name: "Demo text click", exact: true })).toBeVisible();
+  await page.getByText("Visual conditions (0)", { exact: true }).click();
+  await page.evaluate(() => {
+    const testWindow = window as Window & { releaseVisualImport?: () => Promise<void> };
+    const original = File.prototype.text;
+    File.prototype.text = function () {
+      const file = this;
+      File.prototype.text = original;
+      return new Promise<string>((resolve, reject) => {
+        testWindow.releaseVisualImport = async () => {
+          try { resolve(await original.call(file)); } catch (error) { reject(error); }
+        };
+      });
+    };
+  });
+  const bundle = { schemaVersion: 1, key: { platform: "windows", macroId: "source-macro" }, rules: [{
+    id: "imported-condition", beforeStepId: "source-step", enabled: true,
+    scope: { kind: "screen" }, reference: { width: 1, height: 1, rgbaBase64: "ZGRk/w==" },
+    thresholdPercent: 86, onMatch: { kind: "continue" }, onMismatch: { kind: "stop" },
+  }] };
+  await expect(page.getByLabel("Import condition bundle")).toBeEnabled();
+  await page.getByLabel("Import condition bundle").setInputFiles({ name: "conditions.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(bundle)) });
+  await expect.poll(() => page.evaluate(() => typeof (window as Window & { releaseVisualImport?: () => Promise<void> }).releaseVisualImport)).toBe("function");
+  await expect(page.locator(".visual-conditions").getByRole("status")).toHaveText("Working…");
+  await page.getByRole("button", { name: /Macro 2/ }).click();
+  await expect(page.getByRole("heading", { name: "Macro 2", exact: true })).toBeVisible();
+  await expect(page.getByText("Visual conditions (0)", { exact: true })).toBeVisible();
+  await page.evaluate(() => (window as Window & { releaseVisualImport?: () => Promise<void> }).releaseVisualImport?.());
+  await page.getByRole("button", { name: /Demo text click/ }).click();
+  await expect(page.getByRole("heading", { name: "Demo text click", exact: true })).toBeVisible();
+  await expect(page.getByText("Visual conditions (1)", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Minimum similarity (%)")).toHaveValue("86");
+  await expect(page.getByRole("alert").filter({ hasText: "missing or disabled step" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Save conditions" })).toBeDisabled();
+  expect(await page.evaluate(() => Object.keys(localStorage).filter((key) => key.startsWith("amc-visual:")))).toEqual([]);
+});
