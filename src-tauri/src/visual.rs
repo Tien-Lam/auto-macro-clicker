@@ -270,7 +270,7 @@ pub(crate) fn match_reference(
                     if error * 100 > limit {
                         break 'candidate;
                     }
-                    if budget % 4096 == 0 && cancelled() {
+                    if budget.is_multiple_of(4096) && cancelled() {
                         return Err("visual evaluation cancelled".into());
                     }
                 }
