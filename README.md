@@ -39,7 +39,9 @@ See [Testing](docs/TESTING.md) for focused checks and the interactive native-inp
 
 ## Windows boundaries
 
-- Target-window mode focuses the selected window, then replays input. The app does not inject input into unfocused/background windows.
+- Target-window mode brings the selected destination forward at playback start, even when the configurator is unfocused, and attempts to restore it if minimized. Windows may refuse activation; no macro action is dispatched if foreground focus cannot be verified. This is not background input.
+- Target identity and foreground ownership are checked before ordinary input. Losing focus stops further actions rather than automatically refocusing; cancellation and shutdown still release synthetic held keys and buttons. Uncover the intended destination, review pointer coordinates, and start a new run after a refusal.
+- Global target is a separate Windows policy: keyboard input follows the foreground window, while pointer actions use recorded screen coordinates without selected-window protection. It is never an automatic fallback when a selected target fails validation or activation.
 - Saved window targets are bound to the selected executable path and process instance. Reopened or otherwise recycled windows must be refreshed and reselected before replay.
 - Windows can block `SetForegroundWindow` when another app owns foreground focus, when the target is unavailable, or when the target runs at a different privilege level.
 - Windows can block `SendInput` to elevated/admin or secure-desktop targets through UIPI. Run Auto Macro Clicker at the same privilege level as the target or use a normal foreground target.

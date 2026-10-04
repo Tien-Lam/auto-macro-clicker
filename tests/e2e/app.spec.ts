@@ -164,10 +164,103 @@ test("shows only opaque macOS discovery choices and keeps them inactive", async 
   await expect(page.locator("body")).not.toContainText("/Applications/");
 });
 
+test("explains selected-window foreground policy in the mocked Windows workspace", async ({ page }) => {
+  await page.goto("/");
+  const target = page.getByRole("combobox", { name: "Target window" });
+  const run = page.getByRole("button", { name: "Run", exact: true });
+  await target.selectOption("1001");
+
+  const policy = page.locator("#target-playback-policy");
+  await expect(policy).toContainText("Configured policy — Selected window:");
+  await expect(policy).toContainText("Brings the target forward at run start");
+  await expect(policy).toContainText("restores minimized windows where Windows permits");
+  await expect(policy).toContainText("Identity and foreground are checked before input");
+  await expect(policy).toContainText("focus loss or identity change stops playback without refocusing");
+  await expect(policy).toContainText("No background input");
+  for (const control of [target, run]) {
+    await expect(control).toHaveAttribute("aria-describedby", "target-playback-policy");
+    await expect(control).toHaveAccessibleDescription(/Selected window:.*No background input/);
+  }
+});
+
+test("distinguishes Global current-foreground policy from selected-window protection", async ({ page }) => {
+  await page.goto("/");
+  const target = page.getByRole("combobox", { name: "Target window" });
+  const run = page.getByRole("button", { name: "Run", exact: true });
+  await expect(target).toHaveValue("global");
+  const policy = page.locator("#target-playback-policy");
+  await expect(policy).toContainText("Configured policy — Global:");
+  await expect(policy).toContainText("Keyboard follows the foreground window; pointer actions use recorded screen coordinates");
+  await expect(policy).toContainText("No selected-window protection");
+  await expect(policy).not.toContainText("Brings the target forward");
+  await expect(policy).not.toContainText("stops playback without refocusing");
+  await expect(policy).toContainText("No background input");
+  await expect(run).toBeEnabled();
+  for (const control of [target, run]) {
+    await expect(control).toHaveAccessibleDescription(/Global: Keyboard follows the foreground window; pointer actions use recorded screen coordinates/);
+  }
+});
+
+test("keeps configured guidance visible during mocked running and paused playback", async ({ page }) => {
+  await page.clock.install();
+  await page.goto("/");
+  const target = page.getByRole("combobox", { name: "Target window" });
+  const run = page.getByRole("button", { name: "Run", exact: true });
+  await target.selectOption("1001");
+  await page.clock.pauseAt(new Date(Date.now() + 1000));
+  const advanceUntilPlayback = async (state: string) => {
+    await expect.poll(async () => {
+      // Let each asynchronous IPC import settle before advancing its mock response timer.
+      await page.clock.runFor(150);
+      return page.locator(".status-bar").textContent();
+    }).toContain(`Playback: ${state}`);
+  };
+  await run.click();
+  await advanceUntilPlayback("running");
+
+  const policy = page.locator("#target-playback-policy");
+  await expect(page.locator(".status-bar")).toContainText("Playback: running");
+  await expect(policy).toBeVisible();
+  await expect(policy).toContainText("Selected window:");
+  await expect(run).toHaveAttribute("aria-describedby", "target-playback-policy run-control-disabled-reason");
+  await expect(run).toHaveAccessibleDescription(/Selected window:.*Run requires/);
+
+  await page.getByTitle("Pause or resume").click();
+  await advanceUntilPlayback("paused");
+  await expect(page.locator(".status-bar")).toContainText("Playback: paused");
+  await expect(policy).toBeVisible();
+  await expect(policy).toContainText("Selected window:");
+
+  // Editing configuration must not relabel it as the already-running macro's actual target.
+  await target.selectOption("global");
+  await expect(policy).toContainText("Configured policy — Global:");
+  await expect(policy).toContainText("Target edits do not retarget an active run");
+  await expect(page.locator(".status-bar")).toContainText("Playback: paused");
+  await page.getByTitle("Stop playback").click();
+  await advanceUntilPlayback("idle");
+  await expect(page.locator(".status-bar")).toContainText("Playback: idle");
+});
+
+test("preserves target and Run disabled descriptions alongside Windows policy guidance", async ({ page }) => {
+  await page.goto("/");
+  const target = page.getByRole("combobox", { name: "Target window" });
+  const run = page.getByRole("button", { name: "Run", exact: true });
+  await target.selectOption("1001");
+  await page.getByRole("button", { name: "Record", exact: true }).click();
+  await expect(target).toBeDisabled();
+  await expect(run).toBeDisabled();
+  await expect(target).toHaveAttribute("aria-describedby", "target-playback-policy target-control-disabled-reason");
+  await expect(target).toHaveAccessibleDescription(/Selected window:.*Target selection is unavailable/);
+  await expect(run).toHaveAccessibleDescription(/Selected window:.*Run requires/);
+  await expect(page.locator("#target-playback-policy")).toBeVisible();
+});
+
 test("keeps compact desktop controls inside their panels", async ({ page }) => {
   await page.setViewportSize({ width: 1040, height: 680 });
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "Demo text click" })).toBeVisible();
+  await page.getByRole("combobox", { name: "Target window" }).selectOption("1001");
+  await expect(page.locator("#target-playback-policy")).toBeVisible();
 
   const layout = await page.evaluate(() => {
     const targetSelect = document.querySelector<HTMLSelectElement>(".target-control select");
@@ -177,6 +270,10 @@ test("keeps compact desktop controls inside their panels", async ({ page }) => {
     return {
       documentFits: document.documentElement.scrollWidth <= window.innerWidth,
       targetSelectWidth: targetSelect?.getBoundingClientRect().width ?? 0,
+      toolbarControlsFit: Array.from(document.querySelectorAll<HTMLElement>(".toolbar button")).every((button) => {
+        const bounds = button.getBoundingClientRect();
+        return bounds.left >= 0 && bounds.top >= 0 && bounds.right <= window.innerWidth + 1 && bounds.bottom <= window.innerHeight + 1;
+      }),
       rowsFit: rows.every((row) => {
         const rowBox = row.getBoundingClientRect();
         return Array.from(row.children).every((child) => {
@@ -201,6 +298,7 @@ test("keeps compact desktop controls inside their panels", async ({ page }) => {
 
   expect(layout.documentFits).toBe(true);
   expect(layout.targetSelectWidth).toBeGreaterThanOrEqual(140);
+  expect(layout.toolbarControlsFit).toBe(true);
   expect(layout.rowsFit).toBe(true);
   expect(layout.toolOverflow).toEqual([]);
 });
@@ -665,8 +763,10 @@ test("reports target permission playback failures in the status bar", async ({ p
 
   const alert = page.getByRole("alert");
   await expect(alert).toContainText("Issue: Target focus failed");
-  await expect(alert).toContainText("same privilege level");
-  await expect(alert).toContainText("Global target");
+  await expect(alert).toContainText("foreground manually");
+  await expect(alert).toContainText("matching privileges with a normal target");
+  await expect(alert).toContainText("Background input is not supported");
+  await expect(alert).not.toContainText("Global target");
   await expect(alert.locator("span")).toHaveCSS("white-space", "normal");
   await expect(page.locator(".status-message")).toHaveText("Issue reported");
 });

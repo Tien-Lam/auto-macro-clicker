@@ -817,7 +817,7 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       if (mockShouldFailPlayback(args?.id as string)) {
         emitMock(
           "error",
-          "Target focus failed for Elevated Admin Tool (admin-tool.exe): Windows did not allow focus transfer. Windows may block focus changes for elevated, secure-desktop, or inactive apps. Bring the target to the foreground manually, run Auto Macro Clicker at the same privilege level as the target, or use Global target.",
+          "Target focus failed for Elevated Admin Tool (admin-tool.exe): Windows did not allow focus transfer. Windows may block focus changes for elevated, secure-desktop, or inactive apps. Bring the target to the foreground manually, use matching privileges with a normal target, and run again. Background input is not supported.",
         );
         mockPlaybackIdleTimer = window.setTimeout(() => {
           if (runId !== mockPlaybackRunId) return;

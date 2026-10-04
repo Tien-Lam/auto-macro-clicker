@@ -1186,6 +1186,7 @@ mod tests {
     struct InjectedPlaybackMechanics {
         calls: Arc<Mutex<Vec<String>>>,
         dispatch_count: AtomicUsize,
+        fail_focus: bool,
         fail_dispatch_at: Option<usize>,
         failed_dispatch_may_have_run: bool,
         fail_release_label: Option<String>,
@@ -1199,6 +1200,7 @@ mod tests {
             Self {
                 calls: Arc::new(Mutex::new(Vec::new())),
                 dispatch_count: AtomicUsize::new(0),
+                fail_focus: false,
                 fail_dispatch_at: Some(dispatch),
                 failed_dispatch_may_have_run: true,
                 fail_release_label: None,
@@ -1212,6 +1214,9 @@ mod tests {
     impl PlaybackMechanics for InjectedPlaybackMechanics {
         fn focus(&self, _target: &crate::model::TargetSpec) -> Result<(), String> {
             self.calls.lock().push("focus".into());
+            if self.fail_focus {
+                return Err("injected target activation refusal".into());
+            }
             Ok(())
         }
 
@@ -1447,6 +1452,43 @@ mod tests {
         assert_eq!(mechanics.backend.dispatch_count.load(Ordering::SeqCst), 0);
     }
     #[test]
+    fn target_activation_refusal_stops_before_guard_or_ordinary_dispatch() {
+        let mechanics = InjectedPlaybackMechanics {
+            fail_focus: true,
+            ..InjectedPlaybackMechanics::failing_on(usize::MAX)
+        };
+        let mut profile = MacroProfile::empty("Activation refused");
+        profile.target = crate::model::TargetSpec::Window {
+            hwnd: 42,
+            process_id: 7,
+            exe_name: "disposable.exe".into(),
+            exe_path: "C:\\Disposable\\disposable.exe".into(),
+            process_started_at: "123".into(),
+            title: "Disposable target".into(),
+        };
+        profile.steps = vec![key_down("A", 65)];
+        let mut guard_calls = 0;
+        let execution = run_profile_with_mechanics_detailed(
+            profile,
+            PlaybackCancel::new(),
+            Arc::new(AtomicBool::new(false)),
+            &mechanics,
+            |_| {
+                guard_calls += 1;
+                Ok(())
+            },
+        );
+        assert_eq!(
+            execution.result.unwrap_err(),
+            "injected target activation refusal"
+        );
+        assert_eq!(guard_calls, 0);
+        assert_eq!(mechanics.dispatch_count.load(Ordering::SeqCst), 0);
+        assert_eq!(*mechanics.calls.lock(), vec!["focus"]);
+        assert!(execution.pending_releases.is_empty());
+    }
+
+    #[test]
     fn backend_dispatch_failure_still_releases_every_possible_hold_in_reverse_order() {
         let mechanics = InjectedPlaybackMechanics {
             fail_release_label: Some("B".into()),
@@ -1607,6 +1649,7 @@ mod tests {
         let mechanics = InjectedPlaybackMechanics {
             calls: Arc::new(Mutex::new(Vec::new())),
             dispatch_count: AtomicUsize::new(0),
+            fail_focus: false,
             fail_dispatch_at: None,
             failed_dispatch_may_have_run: false,
             fail_release_label: None,

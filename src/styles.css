@@ -577,6 +577,18 @@ h2 {
   background: transparent;
 }
 
+.target-playback-policy {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.target-playback-policy strong {
+  color: var(--text);
+}
+
 .status-alert {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
