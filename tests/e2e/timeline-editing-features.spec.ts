@@ -1,0 +1,189 @@
+import { expect, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
+import type { MacroProfile } from "../../src/types";
+
+async function storedMacro(page: Page): Promise<MacroProfile> {
+  await expect.poll(() => page.evaluate(() => (JSON.parse(sessionStorage.getItem("mockMacros") ?? "[]") as MacroProfile[]).length)).toBeGreaterThan(0);
+  return page.evaluate(() => (JSON.parse(sessionStorage.getItem("mockMacros") ?? "[]") as MacroProfile[])[0]);
+}
+async function addWait(page: Page, duration = "700") {
+  await page.getByRole("button", { name: "Place insertion cursor at end", exact: true }).click();
+  await page.getByRole("button", { name: "Add step at end", exact: true }).click();
+  await page.getByLabel("Step type").selectOption("wait");
+  await page.getByLabel("Wait duration (ms)", { exact: true }).fill(duration);
+  await page.getByRole("button", { name: "Save step", exact: true }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+}
+async function mutationFailure(page: Page, enabled: boolean) {
+  await page.evaluate((on) => {
+    const url = new URL(location.href);
+    if (on) url.searchParams.set("mockStepMutationFailure", "1"); else url.searchParams.delete("mockStepMutationFailure");
+    history.replaceState({}, "", url);
+  }, enabled);
+}
+
+test("undo and redo committed inserts, deletes, moves, and inline edits", async ({ page }) => {
+  await page.goto("/?mockPersistMacros=1");
+  const undo = page.getByRole("button", { name: "Undo timeline edit", exact: true });
+  const redo = page.getByRole("button", { name: "Redo timeline edit", exact: true });
+  await expect(undo).toBeDisabled();
+  await addWait(page);
+  await expect(page.locator(".timeline-row")).toHaveCount(6);
+  await undo.click();
+  await expect(page.locator(".timeline-row")).toHaveCount(5);
+  await redo.click();
+  await expect(page.locator(".timeline-row")).toHaveCount(6);
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "Delete step 6", exact: true }).click();
+  await expect(page.locator(".timeline-row")).toHaveCount(5);
+  await undo.click();
+  await expect(page.locator(".timeline-row")).toHaveCount(6);
+  await expect(page.locator(".timeline-row").last()).toContainText("700 ms");
+
+  await page.getByLabel("Select step 1", { exact: true }).check();
+  await page.getByLabel("Move selection down", { exact: true }).click();
+  await expect(page.locator(".timeline-row").first()).toContainText("Left button down");
+  await undo.click();
+  await expect(page.locator(".timeline-row").first()).toContainText("Move pointer");
+  await page.getByLabel("Wait before step 1 (ms)", { exact: true }).fill("333");
+  await undo.click();
+  await expect(page.getByLabel("Wait before step 1 (ms)", { exact: true })).toHaveValue("120");
+  await redo.click();
+  await expect(page.getByLabel("Wait before step 1 (ms)", { exact: true })).toHaveValue("333");
+  await page.reload();
+  await expect(page.getByLabel("Wait before step 1 (ms)", { exact: true })).toHaveValue("333");
+  await expect(undo).toBeDisabled();
+});
+
+test("failed undo persistence preserves timeline and retryable history", async ({ page }) => {
+  await page.goto("/?mockPersistMacros=1");
+  await addWait(page);
+  await mutationFailure(page, true);
+  const undo = page.getByRole("button", { name: "Undo timeline edit", exact: true });
+  await undo.click();
+  await expect(page.locator(".operation-error")).toContainText("Your original timeline is unchanged");
+  await expect(page.locator(".timeline-row")).toHaveCount(6);
+  await expect(undo).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Redo timeline edit", exact: true })).toBeDisabled();
+  await mutationFailure(page, false);
+  await undo.click();
+  await expect(page.locator(".timeline-row")).toHaveCount(5);
+  await expect(undo).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Redo timeline edit", exact: true })).toBeEnabled();
+});
+
+test("no-op edits preserve redo and a different committed edit replaces the redo branch", async ({ page }) => {
+  await page.goto("/?mockPersistMacros=1");
+  await addWait(page);
+  await page.getByRole("button", { name: "Undo timeline edit", exact: true }).click();
+  await expect(page.locator(".timeline-row")).toHaveCount(5);
+  const redo = page.getByRole("button", { name: "Redo timeline edit", exact: true });
+  await page.getByLabel("Edit step 1", { exact: true }).click();
+  await page.getByRole("button", { name: "Save step", exact: true }).click();
+  await expect(redo).toBeEnabled();
+  await page.getByLabel("Wait before step 1 (ms)", { exact: true }).fill("333");
+  await expect(redo).toBeDisabled();
+  await page.getByRole("button", { name: "Undo timeline edit", exact: true }).click();
+  await expect(page.getByLabel("Wait before step 1 (ms)", { exact: true })).toHaveValue("120");
+});
+
+test("macro switching clears timeline history without changing the other macro", async ({ page }) => {
+  await page.goto("/?mockPersistMacros=1");
+  await addWait(page);
+  await page.getByRole("button", { name: "Duplicate macro", exact: true }).click();
+  await expect(page.locator(".macro-item")).toHaveCount(2);
+  await expect(page.getByRole("button", { name: "Undo timeline edit", exact: true })).toBeDisabled();
+  await page.locator(".macro-item").filter({ has: page.locator(".macro-name", { hasText: /^Demo text click$/ }) }).click();
+  await expect(page.getByRole("heading", { name: "Demo text click", exact: true })).toBeVisible();
+  await expect(page.locator(".timeline-row")).toHaveCount(6);
+  await expect(page.getByRole("button", { name: "Undo timeline edit", exact: true })).toBeDisabled();
+});
+
+test("duplicate and paste use fresh step identities and respect cursor insertion", async ({ page }) => {
+  await page.goto("/?mockPersistMacros=1");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  const original = await storedMacro(page);
+  await page.getByLabel("Select step 2", { exact: true }).check();
+  await page.getByLabel("Select step 3", { exact: true }).check();
+  await page.getByRole("button", { name: "Copy input", exact: true }).click();
+  await page.getByRole("button", { name: "Duplicate input", exact: true }).click();
+  await expect(page.locator(".timeline-row")).toHaveCount(7);
+  const duplicated = await storedMacro(page);
+  expect(duplicated.steps.map((step) => step.type)).toEqual(["mouseMove", "mouseDown", "mouseUp", "mouseDown", "mouseUp", "keyDown", "keyUp"]);
+  expect(new Set(duplicated.steps.map((step) => step.id)).size).toBe(7);
+  expect(duplicated.steps.slice(3, 5).every((step) => !original.steps.some((item) => item.id === step.id))).toBe(true);
+
+  await page.getByRole("button", { name: "Place insertion cursor before step 1", exact: true }).click();
+  await page.getByRole("button", { name: "Paste input", exact: true }).click();
+  await expect(page.locator(".timeline-row")).toHaveCount(9);
+  const pasted = await storedMacro(page);
+  expect(pasted.steps.slice(0, 3).map((step) => step.type)).toEqual(["mouseDown", "mouseUp", "mouseMove"]);
+  expect(new Set(pasted.steps.map((step) => step.id)).size).toBe(9);
+  expect(pasted.steps.slice(0, 2).every((step) => !duplicated.steps.some((item) => item.id === step.id))).toBe(true);
+  await page.getByRole("button", { name: "Undo timeline edit", exact: true }).click();
+  await expect(page.locator(".timeline-row")).toHaveCount(7);
+  await expect(page.getByRole("button", { name: "Paste input", exact: true })).toBeEnabled();
+});
+
+test("bulk timing previews only until apply, includes disabled steps, and can be undone", async ({ page }) => {
+  await page.goto("/?mockPersistMacros=1");
+  await page.getByLabel("Select step 1", { exact: true }).check();
+  await page.getByLabel("Select step 2", { exact: true }).check();
+  await page.locator(".timeline-row").nth(1).getByRole("checkbox").last().uncheck();
+  await page.getByRole("button", { name: "Bulk timing", exact: true }).click();
+  await page.getByLabel("Timing multiplier", { exact: true }).fill("2");
+  await expect(page.locator(".bulk-timing").getByRole("status")).toContainText("150 ms → 300 ms");
+  await expect(page.getByLabel("Wait before step 1 (ms)", { exact: true })).toHaveValue("120");
+  await page.getByRole("button", { name: "Apply timing", exact: true }).click();
+  await expect(page.getByLabel("Wait before step 1 (ms)", { exact: true })).toHaveValue("240");
+  await expect(page.getByLabel("Wait before step 2 (ms)", { exact: true })).toHaveValue("60");
+  await expect(page.locator(".timeline-row").nth(1)).toHaveClass(/disabled/);
+  await page.getByRole("button", { name: "Undo timeline edit", exact: true }).click();
+  await expect(page.getByLabel("Wait before step 1 (ms)", { exact: true })).toHaveValue("120");
+  await expect(page.getByLabel("Wait before step 2 (ms)", { exact: true })).toHaveValue("30");
+  await expect(page.locator(".timeline-row").nth(1)).toHaveClass(/disabled/);
+});
+
+test("paste defaults after the selected range or at the end when no steps are selected", async ({ page }) => {
+  await page.goto("/?mockPersistMacros=1");
+  await page.getByLabel("Select step 2", { exact: true }).check();
+  await page.getByRole("button", { name: "Copy input", exact: true }).click();
+  await page.getByRole("button", { name: "Paste input", exact: true }).click();
+  await expect(page.locator(".timeline-row")).toHaveCount(6);
+  expect((await storedMacro(page)).steps.map((step) => step.type)).toEqual(["mouseMove", "mouseDown", "mouseDown", "mouseUp", "keyDown", "keyUp"]);
+  await page.getByLabel("Select step 3", { exact: true }).uncheck();
+  await page.getByRole("button", { name: "Paste input", exact: true }).click();
+  await expect(page.locator(".timeline-row")).toHaveCount(7);
+  expect((await storedMacro(page)).steps[6].type).toBe("mouseDown");
+});
+
+test("history shortcuts operate outside editable fields and preserve native input undo", async ({ page }) => {
+  await page.goto("/?mockPersistMacros=1");
+  await addWait(page);
+  await page.getByRole("heading", { name: "Demo text click", exact: true }).click();
+  await page.keyboard.press("Control+z");
+  await expect(page.locator(".timeline-row")).toHaveCount(5);
+  await page.keyboard.press("Control+Shift+z");
+  await expect(page.locator(".timeline-row")).toHaveCount(6);
+  const search = page.getByLabel("Search steps", { exact: true });
+  await search.focus();
+  await page.keyboard.type("pointer");
+  await page.keyboard.press("Control+z");
+  await expect(page.getByRole("button", { name: "Redo timeline edit", exact: true })).toBeDisabled();
+  await search.fill("");
+  await expect(page.locator(".timeline-row")).toHaveCount(6);
+});
+
+test("diagnostics disclose advisory checks, navigate steps, and do not start native work", async ({ page }) => {
+  await page.goto("/?mockPersistMacros=1");
+  await page.locator(".timeline-row").nth(1).getByRole("checkbox").last().uncheck();
+  const diagnostics = page.locator(".macro-diagnostics");
+  await diagnostics.locator("summary").click();
+  await expect(diagnostics).toContainText("do not verify permissions");
+  await expect(diagnostics).toContainText("left mouse button goes up without a matching earlier enabled down action");
+  await diagnostics.getByRole("button", { name: "Show step 3", exact: true }).click();
+  await expect(page.getByLabel("Select step 3", { exact: true })).toBeChecked();
+  await expect(page.getByRole("button", { name: "Record", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Stop playback", exact: true })).toBeDisabled();
+  await expect(page.locator(".recording-context")).toHaveCount(0);
+});

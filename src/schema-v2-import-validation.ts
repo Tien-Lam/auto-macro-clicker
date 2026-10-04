@@ -39,6 +39,13 @@ export function parseJsonWithMetadata(raw: string): ParsedJsonMetadata {
 export async function validateSchemaV2ImportForMock(
   raw: string,
 ): Promise<SchemaV2ImportSummary> {
+  return validateSchemaV2DraftCandidate(raw);
+}
+
+/** Renderer draft check only: this never activates or stores a profile. */
+export async function validateSchemaV2DraftCandidate(
+  raw: string,
+): Promise<SchemaV2ImportSummary> {
   try {
     return await validateSchemaV2Import(raw);
   } catch (error) {

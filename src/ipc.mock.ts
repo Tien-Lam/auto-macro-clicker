@@ -395,7 +395,12 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
     }, mockEmergencyStopDuringStopRecordingErrorFirstEnabled() ? 160 : 40);
   }
 
-  await new Promise((resolve) => window.setTimeout(resolve, 120));
+  const profileDelay = ["save_macro", "bind_trigger", "unbind_trigger"].includes(command)
+    ? Number(new URLSearchParams(window.location.search).get("mockProfileMutationDelayMs") ?? 0)
+    : 0;
+  const commandDelay = Number.isFinite(profileDelay) && profileDelay > 0
+    ? Math.min(profileDelay, 2_000) : 120;
+  await new Promise((resolve) => window.setTimeout(resolve, commandDelay));
 
   switch (command) {
     case "get_visual_conditions": {

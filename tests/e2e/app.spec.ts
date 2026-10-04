@@ -779,7 +779,7 @@ test("keeps the emergency stop hotkey reserved", async ({ page }) => {
   await page.getByPlaceholder("Ctrl+Alt+P").fill("Ctrl+Alt+Esc");
   await page.getByRole("button", { name: "Bind" }).click();
 
-  await expect(page.getByText("Ctrl+Alt+Esc is reserved for emergency stop")).toBeVisible();
+  await expect(page.getByText("Ctrl+Alt+Esc is reserved for emergency stop", { exact: true })).toBeVisible();
 });
 
 test("rejects reserved emergency stop hotkey on save", async ({ page }) => {
@@ -790,7 +790,7 @@ test("rejects reserved emergency stop hotkey on save", async ({ page }) => {
   await page.getByPlaceholder("Ctrl+Alt+P").fill("Ctrl+Alt+Esc");
   await page.getByRole("button", { name: "Save" }).click();
 
-  await expect(page.getByText("Ctrl+Alt+Esc is reserved for emergency stop")).toBeVisible();
+  await expect(page.getByText("Ctrl+Alt+Esc is reserved for emergency stop", { exact: true })).toBeVisible();
 });
 
 test("rejects an invalid draft before recording starts and leaves editing available", async ({ page }) => {
@@ -801,7 +801,7 @@ test("rejects an invalid draft before recording starts and leaves editing availa
   await page.getByPlaceholder("Ctrl+Alt+P").fill("Ctrl+Alt+Esc");
   await page.getByRole("button", { name: "Record" }).click();
 
-  await expect(page.getByText("Ctrl+Alt+Esc is reserved for emergency stop")).toBeVisible();
+  await expect(page.getByText("Ctrl+Alt+Esc is reserved for emergency stop", { exact: true })).toBeVisible();
   await expect(page.locator(".status-bar")).toContainText("Recording: idle");
   await expect(page.getByPlaceholder("Ctrl+Alt+P")).toBeEnabled();
   await expect(page.getByRole("button", { name: "Clear" })).toBeEnabled();
@@ -1641,6 +1641,12 @@ test("keeps inactive Mac actions in a stable keyboard focus order", async ({ pag
   await expect(page.getByRole("button", { name: "Refresh Mac targets" })).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(page.getByRole("button", { name: "Export unchanged" })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: "Copy draft input", exact: true })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: "Duplicate draft input", exact: true })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: "Draft bulk timing", exact: true })).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(page.getByRole("button", { name: /Inspect step 1/ })).toBeFocused();
   await page.keyboard.press("Tab");

@@ -44,6 +44,13 @@ import {
 import { InactiveSchemaV2Workspace } from "./inactive-schema-v2-workspace";
 import { VisualConditionsPanel } from "./visual-conditions-panel";
 import { VisualConditionsDraftProvider } from "./visual-condition-drafts";
+import { TimelineEditingTools } from "./timeline-editing-tools";
+import { MacroDiagnosticsPanel } from "./macro-diagnostics-panel";
+import { LibraryControls, LibraryMetadataEditor } from "./library-controls";
+import { libraryEntryKey, organizeLibrary, useLibraryOrganization } from "./library-organization";
+import { createEditorHistory, pushEditorHistory, peekUndo, peekRedo, commitUndo, commitRedo } from "./editor-history";
+import { copySelectedInputSteps, pasteInputSteps, duplicateSelectedInputSteps } from "./timeline-editing";
+import { parseVisualPlan } from "./visual-conditions";
 import { openCapabilitySettingsRemediation } from "./capability-remediation";
 import { NativeStateStrip } from "./native-state-strip";
 import {
@@ -233,6 +240,12 @@ function Workbench() {
   const [stepDraft, setStepDraft] = useState<InputStep | null>(null);
   const [stepEditorError, setStepEditorError] = useState<string | null>(null);
   const [stepSavePending, setStepSavePending] = useState(false);
+  const stepMutationPending = useRef(false);
+  const [timelineHistory, setTimelineHistory] = useState(() => createEditorHistory<InputStep[]>());
+  const [inputClipboard, setInputClipboard] = useState<InputStep[]>([]);
+  const library = useLibraryOrganization();
+  const [librarySort, setLibrarySort] = useState<"name" | "recent" | "steps">("recent");
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [activeInsertionIndex, setActiveInsertionIndex] = useState<number | null>(null);
   const [recordingEdit, setRecordingEdit] = useState<RecordingEdit>({ kind: "replaceAll" });
   const [theme, setTheme] = useState<Theme>(() => {
@@ -354,6 +367,7 @@ function Workbench() {
     setStepEditorError(null);
     setStepQuery("");
     setActiveInsertionIndex(null);
+    setTimelineHistory(createEditorHistory<InputStep[]>());
   }, [selected?.id]);
 
   useEffect(() => {
@@ -366,24 +380,15 @@ function Workbench() {
     });
   }, [selected?.steps]);
 
-  const filteredMacros = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    if (!needle) return macros;
-    return macros.filter((macro) => {
-      const haystack = `${macro.name} ${triggerLabel(macro.trigger)} ${targetLabel(
-        macro.target,
-      )}`.toLowerCase();
-      return haystack.includes(needle);
-    });
-  }, [macros, query]);
-
-  const filteredInactiveSchemaV2 = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    if (!needle) return inactiveSchemaV2;
-    return inactiveSchemaV2.filter((macro) =>
-      `${macro.name} ${macro.platform} ${macro.reason}`.toLowerCase().includes(needle),
-    );
-  }, [inactiveSchemaV2, query]);
+  const libraryEntries = useMemo(() => organizeLibrary([
+    ...macros.map((macro) => ({ kind: "active" as const, profile: macro, key: libraryEntryKey({ kind: "active", id: macro.id }), name: macro.name,
+      searchText: `${triggerLabel(macro.trigger)} ${targetLabel(macro.target)}`, updatedAt: macro.updatedAt, stepCount: macro.steps.length })),
+    ...inactiveSchemaV2.map((macro) => ({ kind: "inactive" as const, profile: macro, key: libraryEntryKey({ kind: "inactive", storageKey: macro.storageKey }), name: macro.name,
+      searchText: `${macro.platform} ${macro.reason}` })),
+  ], library.metadata, { query, sort: librarySort, favoritesOnly }), [macros, inactiveSchemaV2, query, library.metadata, librarySort, favoritesOnly]);
+  const selectedLibraryKey = selectedInactive
+    ? libraryEntryKey({ kind: "inactive", storageKey: selectedInactive.storageKey })
+    : selected ? libraryEntryKey({ kind: "active", id: selected.id }) : null;
 
   const setSelectedMacro = useCallback((next: MacroProfile) => {
     setMacros((items) => {
@@ -540,6 +545,7 @@ function Workbench() {
         : [recordingMacro, ...loadedMacros]
       : loadedMacros;
     setMacros(hydratedMacros);
+    setTimelineHistory(createEditorHistory<InputStep[]>());
     setInactiveSchemaV2(loadedInactiveSchemaV2);
     setSelectedInactiveKey((current) =>
       current && loadedInactiveSchemaV2.some((macro) => macro.storageKey === current)
@@ -825,20 +831,27 @@ function Workbench() {
     };
   }, [applyPlatformCapabilities, load, showError, showStatus]);
 
-  const persistMacro = useCallback(
-    async (macro: MacroProfile) => {
+  const persistProfileCommand = useCallback(
+    async (command: "save_macro" | "bind_trigger" | "unbind_trigger", macro: MacroProfile, message: string) => {
+      if (stepMutationPending.current) throw new Error("Wait for the current macro change to finish.");
+      stepMutationPending.current = true;
+      setStepSavePending(true);
       try {
-        const saved = await invoke<MacroProfile>("save_macro", { macroProfile: macro });
+        const saved = await invoke<MacroProfile>(command, { macroProfile: macro });
         setSelectedMacro(saved);
-        showStatus("Saved");
+        showStatus(message);
         return saved;
       } catch (error) {
         showError(error);
         throw error;
+      } finally {
+        stepMutationPending.current = false;
+        setStepSavePending(false);
       }
     },
     [setSelectedMacro, showError, showStatus],
   );
+  const persistMacro = (macro: MacroProfile) => persistProfileCommand("save_macro", macro, "Saved");
 
   const createMacro = async () => {
     const saved = await persistMacro(createEmptyMacro(`Macro ${macros.length + 1}`));
@@ -847,11 +860,52 @@ function Workbench() {
   };
 
   const deleteSelected = async () => {
-    if (!selected) return;
-    await invoke<boolean>("delete_macro", { id: selected.id });
-    setMacros((items) => items.filter((item) => item.id !== selected.id));
-    setSelectedId(null);
-    showStatus("Deleted");
+    if (!selected || stepMutationPending.current) return;
+    stepMutationPending.current = true;
+    setStepSavePending(true);
+    try {
+      await invoke<boolean>("delete_macro", { id: selected.id });
+      setMacros((items) => items.filter((item) => item.id !== selected.id));
+      setSelectedId(null);
+      showStatus("Deleted");
+    } catch (error) { showError(error); }
+    finally {
+      stepMutationPending.current = false;
+      setStepSavePending(false);
+    }
+  };
+
+  const duplicateMacro = async () => {
+    if (!selected || stepMutationPending.current || macroEditingLocked || playback.state !== "idle") return;
+    stepMutationPending.current = true;
+    setStepSavePending(true);
+    let copiedConditionsKey: { platform: "windows"; macroId: string } | null = null;
+    try {
+      const duplicate = structuredClone(selected);
+      const now = new Date().toISOString();
+      duplicate.id = crypto.randomUUID();
+      duplicate.name = `${selected.name} copy`;
+      duplicate.trigger = { kind: "manual" };
+      duplicate.createdAt = now;
+      duplicate.updatedAt = now;
+      // Save references first: a visible duplicate must never lack its saved visual guards.
+      const plan = parseVisualPlan(await invoke("get_visual_conditions", { key: { platform: "windows", macroId: selected.id } }));
+      if (plan.key.platform !== "windows" || plan.key.macroId !== selected.id) throw new Error("Visual-condition key mismatch.");
+      await invoke("save_visual_conditions", { plan: { ...plan, key: { platform: "windows", macroId: duplicate.id } } });
+      copiedConditionsKey = { platform: "windows", macroId: duplicate.id };
+      const saved = await invoke<MacroProfile>("save_macro", { macroProfile: duplicate });
+      setSelectedMacro(saved);
+      showStatus("Macro duplicated with saved visual conditions; trigger is manual. Unsaved condition drafts are not copied.");
+    } catch (error) {
+      if (copiedConditionsKey) {
+        try { await invoke("save_visual_conditions", { plan: { schemaVersion: 1, key: copiedConditionsKey, rules: [] } }); }
+        catch (cleanupError) { showError(`${errorMessage(error)} Unused copied visual references could not be removed: ${errorMessage(cleanupError)}`); return; }
+      }
+      showError(error);
+    } finally {
+      stepMutationPending.current = false;
+      setStepSavePending(false);
+    }
   };
 
   const toggleRecording = async (requestedEdit: RecordingEdit = { kind: "replaceAll" }) => {
@@ -899,6 +953,7 @@ function Workbench() {
         expectedEmergencyGeneration: emergencyGeneration.current,
         expectedRecordingSessionId,
       });
+      setTimelineHistory((history) => pushEditorHistory(history, recordingMacro.steps, saved.steps, "Apply recorded input"));
       setSelectedMacro(saved);
       if (recordingMutationVersion.current !== mutation) return;
       setRecording(false);
@@ -1085,11 +1140,7 @@ function Workbench() {
   const bindTrigger = async () => {
     if (!selected) return;
     try {
-      const saved = await invoke<MacroProfile>("bind_trigger", {
-        macroProfile: selected,
-      });
-      setSelectedMacro(saved);
-      showStatus("Trigger bound");
+      await persistProfileCommand("bind_trigger", selected, "Trigger bound");
     } catch (error) {
       showError(error);
     }
@@ -1098,11 +1149,7 @@ function Workbench() {
   const unbindTrigger = async () => {
     if (!selected) return;
     try {
-      const saved = await invoke<MacroProfile>("unbind_trigger", {
-        macroProfile: selected,
-      });
-      setSelectedMacro(saved);
-      showStatus("Trigger cleared");
+      await persistProfileCommand("unbind_trigger", selected, "Trigger cleared");
     } catch (error) {
       showError(error);
     }
@@ -1120,22 +1167,26 @@ function Workbench() {
   };
 
   const updateStep = (stepId: string, patch: Partial<InputStep>) => {
-    patchSelected((macro) => ({
-      ...macro,
-      steps: macro.steps.map((step) =>
+    if (!selected || stepMutationPending.current || macroEditingLocked) return;
+    const steps = selected.steps.map((step) =>
         step.id === stepId ? ({ ...step, ...patch } as InputStep) : step,
-      ),
-    }));
+    );
+    setTimelineHistory((history) => pushEditorHistory(history, selected.steps, steps, "Edit step"));
+    patchSelected((macro) => ({ ...macro, steps }));
   };
 
-  const commitSteps = async (steps: InputStep[], successMessage: string): Promise<boolean> => {
-    if (!selected) return false;
+  const commitSteps = async (steps: InputStep[], successMessage: string, historyAction?: "undo" | "redo"): Promise<boolean> => {
+    if (!selected || stepMutationPending.current || macroEditingLocked || playbackPending || playback.state !== "idle") return false;
+    stepMutationPending.current = true;
     setStepSavePending(true);
     setStepEditorError(null);
     try {
       const saved = await invoke<MacroProfile>("save_macro", {
         macroProfile: { ...selected, steps, updatedAt: new Date().toISOString() },
       });
+      setTimelineHistory((history) => historyAction === "undo" ? commitUndo(history)
+        : historyAction === "redo" ? commitRedo(history)
+        : pushEditorHistory(history, selected.steps, saved.steps, successMessage));
       setSelectedMacro(saved);
       showStatus(successMessage);
       return true;
@@ -1145,8 +1196,41 @@ function Workbench() {
       showError(error);
       return false;
     } finally {
+      stepMutationPending.current = false;
       setStepSavePending(false);
     }
+  };
+
+  const undoTimeline = () => {
+    const entry = peekUndo(timelineHistory);
+    if (entry) void commitSteps(entry.snapshot, "Timeline edit undone", "undo");
+  };
+  const redoTimeline = () => {
+    const entry = peekRedo(timelineHistory);
+    if (entry) void commitSteps(entry.snapshot, "Timeline edit redone", "redo");
+  };
+  const copyInput = () => {
+    if (!selected) return;
+    try {
+      setInputClipboard(copySelectedInputSteps(selected.steps, selectedStepIds));
+      showStatus("Input steps copied within this app session. Visual conditions are not copied.");
+    } catch (error) { showError(error); }
+  };
+  const pasteInput = async () => {
+    if (!selected) return;
+    try {
+      const indexes = selectedStepIndexes(selected.steps, selectedStepIds);
+      const index = activeInsertionIndex ?? (indexes.length ? indexes[indexes.length - 1] + 1 : selected.steps.length);
+      const result = pasteInputSteps(selected.steps, index, inputClipboard);
+      if (await commitSteps(result.steps, "Input steps pasted")) setSelectedStepIds(new Set(result.selectedIds));
+    } catch (error) { showError(error); }
+  };
+  const duplicateInput = async () => {
+    if (!selected) return;
+    try {
+      const result = duplicateSelectedInputSteps(selected.steps, selectedStepIds);
+      if (await commitSteps(result.steps, "Input steps duplicated")) setSelectedStepIds(new Set(result.selectedIds));
+    } catch (error) { showError(error); }
   };
 
   const openStepEditor = (step: InputStep) => {
@@ -1219,7 +1303,7 @@ function Workbench() {
   const deleteSteps = async (ids: ReadonlySet<string>) => {
     if (!selected || ids.size === 0) return;
     const label = ids.size === 1 ? "this step" : `${ids.size} selected steps`;
-    if (!window.confirm(`Delete ${label}? This saves immediately and cannot be undone.`)) return;
+    if (!window.confirm(`Delete ${label}? This saves immediately; Undo can restore it in this editing session.`)) return;
     const next = selected.steps.filter((step) => !ids.has(step.id));
     if (await commitSteps(next, ids.size === 1 ? "Step deleted" : `${ids.size} steps deleted`)) {
       setSelectedStepIds(new Set());
@@ -1307,6 +1391,8 @@ function Workbench() {
       throw new Error("Import classification changed while processing schema v2 JSON.");
     }
     const saved = await persistMacro(imported.profile);
+    // Import replaces the whole profile, not just the reversible step editor.
+    setTimelineHistory(createEditorHistory<InputStep[]>());
     setSelectedInactiveKey(null);
     setSelectedId(saved.id);
   };
@@ -1344,7 +1430,22 @@ function Workbench() {
     selectedIndexes[selectedIndexes.length - 1] < (selected?.steps.length ?? 0) - 1 &&
     !stepQuery.trim();
   const macroEditingLocked =
-    !workspaceHydrated || recording || recordingPending || candidateRecordingBlocked;
+    !workspaceHydrated || recording || recordingPending || candidateRecordingBlocked || stepSavePending;
+  const timelineEditingLocked = macroEditingLocked || playbackPending || playback.state !== "idle";
+  useEffect(() => {
+    const onHistoryKey = (event: KeyboardEvent) => {
+      const element = event.target;
+      if (element instanceof HTMLElement && (element.closest("input, textarea, select, [contenteditable]"))) return;
+      if (timelineEditingLocked || stepEditor || !selected || event.altKey || !(event.ctrlKey || event.metaKey)) return;
+      if (event.key.toLowerCase() === "z") {
+        if (!(event.shiftKey ? peekRedo(timelineHistory) : peekUndo(timelineHistory))) return;
+        event.preventDefault();
+        if (event.shiftKey) redoTimeline(); else undoTimeline();
+      }
+    };
+    window.addEventListener("keydown", onHistoryKey);
+    return () => window.removeEventListener("keydown", onHistoryKey);
+  });
   const targetValue =
     selected?.target.kind === "window" ? String(selected.target.hwnd) : "global";
   const showWindowsTargetPolicy = platformCapabilities.platform === "windows";
@@ -1373,6 +1474,7 @@ function Workbench() {
     candidateRecordingBlocked ||
     recordingPending ||
     playbackPending ||
+    stepSavePending ||
     playback.state !== "idle" ||
     (!recording && !emergencyHotkey.registered && !canRequestRecording) ||
     (!recording && !recordCapability.available && !canRequestRecording) ||
@@ -1385,6 +1487,7 @@ function Workbench() {
     recording ||
     recordingPending ||
     playbackPending ||
+    stepSavePending ||
     (!emergencyHotkey.registered && !canRequestRun) ||
     (!runCapability.available && !canRequestRun);
   const targetControlDisabledReason = macroEditingLocked
@@ -1459,10 +1562,15 @@ function Workbench() {
           />
         </label>
 
+        <LibraryControls sort={librarySort} onSortChange={setLibrarySort} favoritesOnly={favoritesOnly} onFavoritesOnlyChange={setFavoritesOnly} />
+        {library.error && <p className="field-error" role="alert">{library.error}</p>}
         <div className="macro-list">
-          {filteredMacros.map((macro) => (
+          {libraryEntries.map((entry) => {
+            if (entry.kind === "active") {
+              const macro = entry.profile;
+              return (
             <button
-              key={macro.id}
+              key={entry.key}
               className={`macro-item ${macro.id === selected?.id ? "selected" : ""}`}
               onClick={() => {
                 setSelectedInactiveKey(null);
@@ -1470,35 +1578,46 @@ function Workbench() {
               }}
               disabled={macroEditingLocked}
             >
-              <span className="macro-name">{macro.name}</span>
+              <span className="macro-name">{library.getMetadata(entry.key).favorite ? "★ " : ""}{macro.name}</span>
               <span className="macro-meta">
                 {macro.steps.length} steps · {triggerLabel(macro.trigger)}
               </span>
+              {library.getMetadata(entry.key).tags.length > 0 && <span className="macro-meta">{library.getMetadata(entry.key).tags.join(" · ")}</span>}
             </button>
-          ))}
-          {filteredInactiveSchemaV2.map((macro) => (
+              );
+            }
+            const inactive = entry.profile;
+            return (
             <button
-              key={macro.storageKey}
+              key={entry.key}
               className={`macro-item inactive ${
-                macro.storageKey === selectedInactive?.storageKey ? "selected" : ""
+                inactive.storageKey === selectedInactive?.storageKey ? "selected" : ""
               }`}
               onClick={() => {
                 setSelectedId(null);
-                setSelectedInactiveKey(macro.storageKey);
+                setSelectedInactiveKey(inactive.storageKey);
               }}
               disabled={macroEditingLocked || playback.state !== "idle"}
-              aria-label={`${macro.name}, inactive schema v2 ${macro.platform} macro`}
+              aria-label={`${inactive.name}, inactive schema v2 ${inactive.platform} macro`}
             >
-              <span className="macro-name">{macro.name}</span>
+              <span className="macro-name">{library.getMetadata(entry.key).favorite ? "★ " : ""}{inactive.name}</span>
               <span className="macro-meta">
-                Inactive · schema v2 · {macro.platform}
+                Inactive · schema v2 · {inactive.platform}
               </span>
+              {library.getMetadata(entry.key).tags.length > 0 && <span className="macro-meta">{library.getMetadata(entry.key).tags.join(" · ")}</span>}
             </button>
-          ))}
-          {filteredMacros.length === 0 && filteredInactiveSchemaV2.length === 0 && (
+            );
+          })}
+          {libraryEntries.length === 0 && (
             <div className="empty-state">No macros match the current search.</div>
           )}
         </div>
+
+        {selectedLibraryKey && <LibraryMetadataEditor key={selectedLibraryKey} entryKey={selectedLibraryKey}
+          name={selected?.name ?? selectedInactive?.name ?? "Macro"}
+          metadata={library.getMetadata(selectedLibraryKey)} disabled={macroEditingLocked}
+          onFavoriteChange={(favorite) => library.setFavorite(selectedLibraryKey, favorite)}
+          onTagsChange={(tags) => library.setTags(selectedLibraryKey, tags)} />}
 
         <div className="sidebar-actions">
           <button
@@ -1747,6 +1866,7 @@ function Workbench() {
               <p>{selected ? targetLabel(selected.target) : "Create or import a macro."}</p>
             </div>
             <div className="timeline-actions">
+              <button className="secondary-button" disabled={!selected || timelineEditingLocked} onClick={() => void duplicateMacro()}>Duplicate macro</button>
               <button
                 className="secondary-button"
                 onClick={() => selected && persistMacro(selected).catch(showError)}
@@ -1812,10 +1932,10 @@ function Workbench() {
                 <CheckSquare size={16} />
               </button>
               <span className="selection-count">{selectedStepIds.size} selected</span>
-              <button className="icon-button" onClick={() => moveSelection("up")} disabled={!canMoveUp || stepSavePending} title="Move selection up" aria-label="Move selection up">
+              <button className="icon-button" onClick={() => moveSelection("up")} disabled={!canMoveUp || timelineEditingLocked} title="Move selection up" aria-label="Move selection up">
                 <ChevronUp size={17} />
               </button>
-              <button className="icon-button" onClick={() => moveSelection("down")} disabled={!canMoveDown || stepSavePending} title="Move selection down" aria-label="Move selection down">
+              <button className="icon-button" onClick={() => moveSelection("down")} disabled={!canMoveDown || timelineEditingLocked} title="Move selection down" aria-label="Move selection down">
                 <ChevronDown size={17} />
               </button>
               <button
@@ -1824,13 +1944,13 @@ function Workbench() {
                 onClick={startRerecording}
                 disabled={
                   !selectionIsContiguous ||
-                  stepSavePending ||
+                  timelineEditingLocked ||
                   (!recordCapability.available && !canRequestRecording)
                 }
               >
                 <ListRestart size={15} /> Re-record
               </button>
-              <button className="secondary-button danger-text" onClick={() => deleteSteps(selectedStepIds)} disabled={selectedStepIds.size === 0 || stepSavePending}>
+              <button className="secondary-button danger-text" onClick={() => deleteSteps(selectedStepIds)} disabled={selectedStepIds.size === 0 || timelineEditingLocked}>
                 <Trash2 size={15} /> Delete
               </button>
             </div>
@@ -1867,7 +1987,11 @@ function Workbench() {
             </div>
           )}
 
-          <div className="timeline">
+          <div className="timeline" tabIndex={0} aria-label="Macro timeline">
+            {!recording && selected && <TimelineEditingTools key={selected.id} steps={selected.steps} selectedIds={selectedStepIds}
+              disabled={timelineEditingLocked || Boolean(stepEditor)} canUndo={Boolean(peekUndo(timelineHistory))} canRedo={Boolean(peekRedo(timelineHistory))} canPaste={inputClipboard.length > 0}
+              onUndo={undoTimeline} onRedo={redoTimeline} onCopy={copyInput} onPaste={() => void pasteInput()} onDuplicate={() => void duplicateInput()}
+              onApplyTiming={(steps) => commitSteps(steps, "Bulk timing applied")} />}
             {visibleStepEntries.map(({ step, index }) => (
               <Fragment key={step.id}>
                 {!recording && !stepQuery.trim() && (
@@ -1883,7 +2007,7 @@ function Workbench() {
                 <TimelineRow
                   step={step}
                   index={index}
-                  readonly={macroEditingLocked}
+                  readonly={timelineEditingLocked}
                   selected={selectedStepIds.has(step.id)}
                   onSelect={(checked) => toggleStepSelection(step.id, checked)}
                   onChange={(patch) => updateStep(step.id, patch)}
@@ -1925,6 +2049,7 @@ function Workbench() {
           onTriggerChange={updateTrigger}
           onBindTrigger={bindTrigger}
           onUnbindTrigger={unbindTrigger}
+          onSelectDiagnosticStep={(id) => { setStepQuery(""); setSelectedStepIds(new Set([id])); }}
         />
           </>
         )}
@@ -2306,6 +2431,7 @@ function Inspector({
   onTriggerChange,
   onBindTrigger,
   onUnbindTrigger,
+  onSelectDiagnosticStep,
 }: {
   macro: MacroProfile | null;
   emergencyGeneration: number;
@@ -2316,6 +2442,7 @@ function Inspector({
   onTriggerChange: (trigger: TriggerSpec) => void;
   onBindTrigger: () => void;
   onUnbindTrigger: () => void;
+  onSelectDiagnosticStep: (id: string) => void;
 }) {
   if (!macro) {
     return (
@@ -2338,6 +2465,7 @@ function Inspector({
         <h2>Inspector</h2>
         <span>{macro.steps.length} steps</span>
       </div>
+      <MacroDiagnosticsPanel macro={macro} onSelectStep={onSelectDiagnosticStep} />
 
       <label className="field">
         <span>Name</span>

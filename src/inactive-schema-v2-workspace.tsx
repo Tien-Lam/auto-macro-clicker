@@ -8,6 +8,8 @@ import {
   Play,
   RefreshCw,
   Square,
+  Undo2,
+  Redo2,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
@@ -23,6 +25,7 @@ import {
 } from "./ipc";
 import { NativeStateStrip } from "./native-state-strip";
 import { VisualConditionsPanel } from "./visual-conditions-panel";
+import { MacroDiagnosticsPanel } from "./macro-diagnostics-panel";
 import {
   nativeSafetyStates,
   schemaV2StepPresentation,
@@ -32,6 +35,9 @@ import {
   validateMacosKeyCode,
 } from "./platform-ux";
 import { schemaV2U16 } from "./types";
+import { createEditorHistory, pushEditorHistory, peekUndo, peekRedo, commitUndo, commitRedo } from "./editor-history";
+import { copySchemaV2InputSteps, pasteSchemaV2InputSteps, previewSchemaV2BulkTiming, validateMacosDraftSteps } from "./schema-v2-timeline-editing";
+import type { BulkTimingChange } from "./timeline-editing";
 import type {
   CapabilityRequestKind,
   FinalCandidateGateState,
@@ -103,13 +109,38 @@ export function InactiveSchemaV2Workspace({
   const [candidateRecording, setCandidateRecording] =
     useState<FinalCandidateRecordingStatus | null>(null);
   const [candidatePending, setCandidatePending] = useState(false);
+  const [draftEditPending, setDraftEditPending] = useState(false);
+  const [editHistory, setEditHistory] = useState(() => createEditorHistory<readonly SchemaV2InputStep[]>());
+  const [inputClipboard, setInputClipboard] = useState<SchemaV2InputStep[]>([]);
+  const [timingOpen, setTimingOpen] = useState(false);
+  const [timingAll, setTimingAll] = useState(false);
+  const [timingKind, setTimingKind] = useState<BulkTimingChange["kind"]>("scale");
+  const [timingFields, setTimingFields] = useState<BulkTimingChange["fields"]>("both");
+  const [timingValue, setTimingValue] = useState("1");
+  const editRevision = useRef(0);
+  const draftEditLock = useRef(false);
+  const candidatePendingRef = useRef(false);
+  const selectionPendingRef = useRef<number | null>(null);
+  const workspaceRevision = useRef(0);
+  const setDraftEditBusy = (busy: boolean) => {
+    draftEditLock.current = busy;
+    setDraftEditPending(busy);
+  };
   const candidateRecordingRef = useRef<FinalCandidateRecordingStatus | null>(null);
   const selectionRevision = useRef(0);
   const targetSelectRef = useRef<HTMLSelectElement | null>(null);
   const restoreTargetFocus = useRef(false);
 
   useEffect(() => {
+    workspaceRevision.current += 1;
+    editRevision.current += 1;
+    setEditHistory(createEditorHistory());
+    setDraftEditBusy(false);
+    setTimingOpen(false);
     selectionRevision.current += 1;
+    selectionPendingRef.current = null;
+    setSelectionPending(false);
+    restoreTargetFocus.current = false;
     let disposed = false;
     setOriginal(null);
     setDraft(null);
@@ -153,9 +184,13 @@ export function InactiveSchemaV2Workspace({
     let unlisten: (() => void) | undefined;
     const applyStatus = (status: FinalCandidateRecordingStatus) => {
       if (!disposed) {
+        editRevision.current += 1;
+        setDraftEditBusy(false);
         candidateRecordingRef.current = status;
         setCandidateRecording(status);
         if (!status.active && status.macroProfile?.id === summary.id) {
+          editRevision.current += 1;
+          setEditHistory(createEditorHistory());
           setDraft(copyProfile(status.macroProfile));
           setDraftChanged(true);
         }
@@ -187,6 +222,18 @@ export function InactiveSchemaV2Workspace({
   }, [finalCandidateGate.enabled, onError, summary.id]);
 
   useEffect(() => {
+    editRevision.current += 1;
+    setDraftEditBusy(false);
+    setAdvancedKeyEdit(false);
+  }, [emergencyGeneration]);
+
+  useEffect(() => {
+    editRevision.current += 1;
+    setDraftEditBusy(false);
+  }, [capabilities.targetControl.state, capabilities.userSession.state,
+    capabilities.secureInput.state, capabilities.recording.state, capabilities.inputPosting.state]);
+
+  useEffect(() => {
     onCandidateRecordingBlockedChange(
       Boolean(candidateRecording?.active || candidateRecording?.draftRetained),
     );
@@ -194,6 +241,8 @@ export function InactiveSchemaV2Workspace({
 
   useEffect(() => {
     selectionRevision.current += 1;
+    selectionPendingRef.current = null;
+    setSelectionPending(false);
     if (!selectionId || !original) return;
     if (
       capabilities.targetControl.state !== "available" ||
@@ -255,9 +304,118 @@ export function InactiveSchemaV2Workspace({
     (candidateRecording?.active ?? false) && candidateRecordingOwnsDraft;
   const candidateRecordingBlocksNative =
     (candidateRecording?.active ?? false) || (candidateRecording?.draftRetained ?? false);
+  const draftEditingDisabled = !localMacProfile || candidatePending || draftEditPending ||
+    candidateRecordingBlocksNative || selectionPending || playback.state !== "idle";
+  const timingSelection = useMemo(() => new Set(timingAll
+    ? draft?.steps.map((step) => step.id) ?? [] : selectedStepId ? [selectedStepId] : []),
+  [timingAll, draft?.steps, selectedStepId]);
+  const timingPreview = useMemo(() => {
+    if (!timingOpen || !draft || !timingSelection.size) return null;
+    try {
+      if (!timingValue.trim()) throw new Error("Enter a timing value.");
+      return { result: previewSchemaV2BulkTiming(draft.steps, timingSelection,
+        { kind: timingKind, fields: timingFields, value: Number(timingValue) }), error: null };
+    } catch (error) {
+      return { result: null, error: error instanceof Error ? error.message : String(error) };
+    }
+  }, [draft, timingSelection, timingKind, timingFields, timingValue, timingOpen]);
+
+  // All history contains input steps only; undo cannot restore a stale target,
+  // recording session, permission, or native playback state.
+  const commitDraftSteps = async (
+    steps: readonly SchemaV2InputStep[], label: string, selectedId = selectedStepId,
+    historyDirection?: "undo" | "redo",
+    ownedRevision?: number,
+  ) => {
+    if (!draft || !localMacProfile || candidatePendingRef.current || selectionPendingRef.current ||
+        candidateRecordingRef.current?.active || candidateRecordingRef.current?.draftRetained ||
+        playback.state !== "idle") return false;
+    if (ownedRevision === undefined && (draftEditingDisabled || draftEditLock.current)) return false;
+    if (ownedRevision !== undefined && ownedRevision !== editRevision.current) return false;
+    const revision = ownedRevision ?? ++editRevision.current;
+    const before = draft.steps;
+    setDraftEditBusy(true);
+    try {
+      await validateMacosDraftSteps(draft, steps);
+      if (revision !== editRevision.current) return false;
+      setDraft((current) => current ? {
+        ...current, steps: structuredClone(steps), updatedAt: new Date().toISOString(),
+      } : current);
+      setEditHistory((history) => historyDirection === "undo" ? commitUndo(history) :
+        historyDirection === "redo" ? commitRedo(history) : pushEditorHistory(history, before, steps, label));
+      setSelectedStepId(steps.some((step) => step.id === selectedId) ? selectedId : steps[0]?.id ?? null);
+      setDraftChanged(true);
+      setAdvancedKeyEdit(false);
+      onStatus(`${label} in the export-only draft; stored data is unchanged.`);
+      return true;
+    } catch (error) {
+      if (revision === editRevision.current) onError(error);
+      return false;
+    } finally {
+      if (revision === editRevision.current) setDraftEditBusy(false);
+    }
+  };
+
+  const navigateDraftHistory = (direction: "undo" | "redo") => {
+    const entry = direction === "undo" ? peekUndo(editHistory) : peekRedo(editHistory);
+    if (entry) void commitDraftSteps(entry.snapshot, `${direction === "undo" ? "Undo" : "Redo"}: ${entry.label}`, selectedStepId, direction);
+  };
+
+  const copyDraftInput = async () => {
+    if (!draft || draftEditingDisabled || draftEditLock.current || candidatePendingRef.current ||
+        selectionPendingRef.current || !selectedStepId) return;
+    const revision = ++editRevision.current;
+    setDraftEditBusy(true);
+    try {
+      const copied = await copySchemaV2InputSteps(draft, new Set([selectedStepId]));
+      if (revision !== editRevision.current) return;
+      setInputClipboard(copied);
+      onStatus("Draft input copied inside this app session; visual conditions are not copied.");
+    } catch (error) {
+      if (revision === editRevision.current) onError(error);
+    } finally {
+      if (revision === editRevision.current) setDraftEditBusy(false);
+    }
+  };
+
+  const insertDraftInput = async (duplicate: boolean) => {
+    if (!draft || draftEditingDisabled || draftEditLock.current || candidatePendingRef.current || selectionPendingRef.current) return;
+    const revision = ++editRevision.current;
+    setDraftEditBusy(true);
+    try {
+      const clipboard = duplicate ? await copySchemaV2InputSteps(draft, new Set(selectedStepId ? [selectedStepId] : [])) : inputClipboard;
+      const index = selectedStepId ? draft.steps.findIndex((step) => step.id === selectedStepId) + 1 : draft.steps.length;
+      const result = await pasteSchemaV2InputSteps(draft, index, clipboard);
+      if (revision !== editRevision.current) return;
+      await commitDraftSteps(result.steps, duplicate ? "Duplicate input" : "Paste input", result.selectedId, undefined, revision);
+    } catch (error) {
+      if (revision === editRevision.current) onError(error);
+    } finally {
+      if (revision === editRevision.current) setDraftEditBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    const handleKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (draftEditingDisabled || (!event.ctrlKey && !event.metaKey) || event.altKey ||
+          target?.closest("input, textarea, select, [contenteditable='true']")) return;
+      if (event.key.toLowerCase() === "z") {
+        const direction = event.shiftKey ? "redo" : "undo";
+        if (direction === "undo" ? peekUndo(editHistory) : peekRedo(editHistory)) {
+          event.preventDefault();
+          navigateDraftHistory(direction);
+        }
+      }
+    };
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  });
 
   const toggleCandidateRecording = async () => {
-    if (!draft) return;
+    if (!draft || draftEditLock.current || candidatePendingRef.current || selectionPendingRef.current) return;
+    candidatePendingRef.current = true;
+    const workspace = workspaceRevision.current;
     setCandidatePending(true);
     try {
       const status = candidateRecordingActive
@@ -268,8 +426,11 @@ export function InactiveSchemaV2Workspace({
         : await startFinalCandidateMacosRecording(draft, emergencyGeneration);
       candidateRecordingRef.current = status;
       setCandidateRecording(status);
-      if (!status.active && status.macroProfile?.id === draft.id) {
-        setDraft(copyProfile(status.macroProfile));
+      if (!status.active && status.macroProfile?.id === draft.id && workspace === workspaceRevision.current) {
+        editRevision.current += 1;
+        setEditHistory(createEditorHistory());
+        const recordedProfile = status.macroProfile;
+        setDraft((current) => current?.id === recordedProfile.id ? copyProfile(recordedProfile) : current);
         setSelectedStepId(status.macroProfile.steps[0]?.id ?? null);
         setDraftChanged(true);
         onStatus("Native recording captured into the export-only draft; stored data is unchanged.");
@@ -279,12 +440,14 @@ export function InactiveSchemaV2Workspace({
     } catch (error) {
       onError(error);
     } finally {
+      candidatePendingRef.current = false;
       setCandidatePending(false);
     }
   };
 
   const runCandidate = async () => {
-    if (!draft) return;
+    if (!draft || draftEditLock.current || candidatePendingRef.current || selectionPendingRef.current) return;
+    candidatePendingRef.current = true;
     setCandidatePending(true);
     try {
       await playFinalCandidateMacosProfile(draft, emergencyGeneration);
@@ -292,11 +455,14 @@ export function InactiveSchemaV2Workspace({
     } catch (error) {
       onError(error);
     } finally {
+      candidatePendingRef.current = false;
       setCandidatePending(false);
     }
   };
 
   const discardCandidateRecording = async () => {
+    if (draftEditLock.current || candidatePendingRef.current || selectionPendingRef.current) return;
+    candidatePendingRef.current = true;
     setCandidatePending(true);
     try {
       const status = await discardFinalCandidateMacosRecording();
@@ -306,13 +472,16 @@ export function InactiveSchemaV2Workspace({
     } catch (error) {
       onError(error);
     } finally {
+      candidatePendingRef.current = false;
       setCandidatePending(false);
     }
   };
 
   const selectTarget = async (nextSelectionId: string) => {
-    if (!original || !draft || !nextSelectionId) return;
+    if (!original || !draft || !nextSelectionId || draftEditLock.current ||
+        candidatePendingRef.current || selectionPendingRef.current) return;
     const revision = ++selectionRevision.current;
+    selectionPendingRef.current = revision;
     setSelectionPending(true);
     setSelectionError(null);
     try {
@@ -320,39 +489,51 @@ export function InactiveSchemaV2Workspace({
       if (revision !== selectionRevision.current) return;
       if (outcome.status === "rejected") {
         setSelectionId("");
-        setDraft({ ...draft, target: original.target });
+        setDraft((current) => current ? { ...current, target: original.target } : current);
         setSelectionError(`${targetSelectionFailureLabel(outcome.reason)} ${outcome.detail}`);
         return;
       }
       setSelectionId(outcome.selectionId);
-      setDraft({
-        ...draft,
+      setDraft((current) => current ? {
+        ...current,
         target: { kind: "window", ...outcome.target },
         updatedAt: new Date().toISOString(),
-      });
+      } : current);
       setDraftChanged(true);
       onStatus(`Selected ${outcome.label}. Stored data is unchanged until you export the draft.`);
     } catch (error) {
       if (revision === selectionRevision.current) onError(error);
     } finally {
-      if (revision === selectionRevision.current) {
-        restoreTargetFocus.current = true;
+      if (selectionPendingRef.current === revision) {
+        selectionPendingRef.current = null;
         setSelectionPending(false);
+        if (revision === selectionRevision.current) restoreTargetFocus.current = true;
       }
     }
   };
 
   const refreshTargets = async () => {
+    if (draftEditLock.current || candidatePendingRef.current || selectionPendingRef.current) return;
     const revision = ++selectionRevision.current;
-    await onRefreshTargets();
-    if (revision === selectionRevision.current && original) {
-      setSelectionId("");
-      setDraft((current) => current ? { ...current, target: original.target } : current);
-      setSelectionError("Targets were refreshed. Explicitly reselect the exact Mac window.");
+    selectionPendingRef.current = revision;
+    setSelectionPending(true);
+    try {
+      await onRefreshTargets();
+      if (revision === selectionRevision.current && original) {
+        setSelectionId("");
+        setDraft((current) => current ? { ...current, target: original.target } : current);
+        setSelectionError("Targets were refreshed. Explicitly reselect the exact Mac window.");
+      }
+    } finally {
+      if (selectionPendingRef.current === revision) {
+        selectionPendingRef.current = null;
+        setSelectionPending(false);
+      }
     }
   };
 
   const beginAdvancedKeyEdit = () => {
+    if (draftEditingDisabled) return;
     if (!selectedStep || (selectedStep.type !== "keyDown" && selectedStep.type !== "keyUp")) return;
     if (selectedStep.key.platform !== "macos") return;
     setKeyCodeDraft(String(selectedStep.key.keyCode));
@@ -361,7 +542,7 @@ export function InactiveSchemaV2Workspace({
   };
 
   const applyAdvancedKeyEdit = () => {
-    if (!draft || !selectedStep) return;
+    if (!draft || !selectedStep || draftEditingDisabled) return;
     const parsed = keyCodeDraft.trim() === "" ? Number.NaN : Number(keyCodeDraft);
     const validation = validateMacosKeyCode(parsed);
     if (validation) {
@@ -378,11 +559,8 @@ export function InactiveSchemaV2Workspace({
         key: { ...step.key, keyCode: schemaV2U16(parsed) },
       };
     });
-    setDraft({ ...draft, steps, updatedAt: new Date().toISOString() });
-    setDraftChanged(true);
-    setAdvancedKeyEdit(false);
+    void commitDraftSteps(steps, "Mac key code updated");
     setKeyCodeError(null);
-    onStatus("Mac key code updated in the export-only draft; stored data is unchanged.");
   };
 
   if (loadError) {
@@ -418,7 +596,7 @@ export function InactiveSchemaV2Workspace({
               aria-label="Mac target window"
               aria-describedby="mac-target-help"
               value={selectionId}
-              disabled={Boolean(targetDisabledReason) || selectionPending}
+              disabled={Boolean(targetDisabledReason) || selectionPending || draftEditPending}
               onChange={(event) => selectTarget(event.target.value)}
             >
               <option value="">Reselect exact Mac window…</option>
@@ -431,6 +609,7 @@ export function InactiveSchemaV2Workspace({
               onClick={() => refreshTargets().catch(onError)}
               aria-label="Refresh Mac targets"
               title="Refresh Mac targets"
+              disabled={draftEditPending}
             >
               <RefreshCw size={16} />
             </button>
@@ -441,6 +620,7 @@ export function InactiveSchemaV2Workspace({
               disabled={
                 (!candidateRecordingActive && !candidateRecordingReady) ||
                 candidatePending ||
+                draftEditPending ||
                 playback.state !== "idle" ||
                 ((candidateRecording?.active ?? false) && !candidateRecordingOwnsDraft) ||
                 Boolean(candidateRecording?.draftRetained)
@@ -460,6 +640,7 @@ export function InactiveSchemaV2Workspace({
               disabled={
                 !candidatePlaybackReady ||
                 candidatePending ||
+                draftEditPending ||
                 candidateRecordingBlocksNative ||
                 playback.state !== "idle" ||
                 !selectionId ||
@@ -549,7 +730,7 @@ export function InactiveSchemaV2Workspace({
             </button>
             <button
               className="secondary-button"
-              disabled={!draftChanged}
+              disabled={!draftChanged || draftEditPending}
               aria-describedby={!draftChanged ? "draft-export-reason" : undefined}
               onClick={() => onExportDraft(draft)}
             >
@@ -564,6 +745,39 @@ export function InactiveSchemaV2Workspace({
         )}
 
         <div className="timeline schema-v2-timeline" aria-label="Schema v2 timeline">
+        <div className="timeline-editing-tools" aria-label="Export-only draft editing">
+          <div className="button-row">
+            <button className="icon-button" aria-label="Undo draft timeline edit" title="Undo draft timeline edit (Ctrl/Cmd+Z)"
+              disabled={draftEditingDisabled || !peekUndo(editHistory)} onClick={() => navigateDraftHistory("undo")}><Undo2 size={16} /></button>
+            <button className="icon-button" aria-label="Redo draft timeline edit" title="Redo draft timeline edit (Ctrl/Cmd+Shift+Z)"
+              disabled={draftEditingDisabled || !peekRedo(editHistory)} onClick={() => navigateDraftHistory("redo")}><Redo2 size={16} /></button>
+            <button className="secondary-button" disabled={draftEditingDisabled || !selectedStep} onClick={() => void copyDraftInput()}>Copy draft input</button>
+            <button className="secondary-button" disabled={draftEditingDisabled || !inputClipboard.length} onClick={() => void insertDraftInput(false)}>Paste draft input</button>
+            <button className="secondary-button" disabled={draftEditingDisabled || !selectedStep} onClick={() => void insertDraftInput(true)}>Duplicate draft input</button>
+            <button className="secondary-button" disabled={draftEditingDisabled || !draft.steps.length} aria-expanded={timingOpen} onClick={() => setTimingOpen(!timingOpen)}>Draft bulk timing</button>
+          </div>
+          <p className="inline-help">Export-only input edits: stored bytes stay unchanged. Clipboard is app-local; visual conditions are not copied. Foreign profiles are read-only.</p>
+          {draftEditPending && <p role="status">Validating draft input…</p>}
+          {timingOpen && <fieldset className="bulk-timing" disabled={draftEditingDisabled}>
+            <legend>Preview draft timing</legend>
+            <label className="checkbox-field"><input type="checkbox" checked={timingAll} onChange={(event) => setTimingAll(event.target.checked)} /> Apply to all draft steps</label>
+            <div className="button-row">
+              <label className="field"><span>Draft timing operation</span><select value={timingKind} onChange={(event) => {
+                const kind = event.target.value as BulkTimingChange["kind"];
+                setTimingKind(kind); setTimingValue(kind === "scale" ? "1" : "100");
+              }}><option value="scale">Scale</option><option value="cap">Cap long pauses</option><option value="set">Set timing</option></select></label>
+              <label className="field"><span>Draft timing fields</span><select value={timingFields} onChange={(event) => setTimingFields(event.target.value as BulkTimingChange["fields"])}><option value="both">Delays and waits</option><option value="delays">Input delays only</option><option value="waits">Wait durations only</option></select></label>
+              <label className="field"><span>{timingKind === "scale" ? "Draft timing multiplier" : "Draft timing milliseconds"}</span><input type="number" min="0" step={timingKind === "scale" ? "0.1" : "1"} value={timingValue} onChange={(event) => setTimingValue(event.target.value)} /></label>
+            </div>
+            <p className="inline-help">Disabled steps are included. Input delays apply only in recorded timing; waits use duration, never their delay metadata.</p>
+            {timingPreview?.error && <p className="field-error" role="alert">{timingPreview.error}</p>}
+            {timingPreview?.result && <p role="status">{timingPreview.result.changedCount} steps change · selected recorded timing {timingPreview.result.beforeMs} ms → {timingPreview.result.afterMs} ms</p>}
+            <button className="primary-button" disabled={!timingPreview?.result?.changedCount} onClick={() => {
+              if (timingPreview?.result) void commitDraftSteps(timingPreview.result.steps, "Bulk timing adjusted").then((changed) => { if (changed) setTimingOpen(false); });
+            }}>Apply draft timing</button>
+          </fieldset>}
+        </div>
+
           {draft.steps.map((step, index) => {
             const presentation = schemaV2StepPresentation(step as SchemaV2InputStep, draft.platform);
             const keyStep = step.type === "keyDown" || step.type === "keyUp";
@@ -603,6 +817,7 @@ export function InactiveSchemaV2Workspace({
           <h2>Inspector</h2>
           <span>{draft.steps.length} steps</span>
         </div>
+        <MacroDiagnosticsPanel macro={draft} onSelectStep={setSelectedStepId} />
         <dl className="inspection-list">
           <div><dt>Platform</dt><dd>{draft.platform}</dd></div>
           <div><dt>Schema</dt><dd>Version {draft.schemaVersion}</dd></div>
@@ -630,7 +845,7 @@ export function InactiveSchemaV2Workspace({
                       <code>CGKeyCode {macKey.keyCode}</code>
                       <button
                         className="secondary-button"
-                        disabled={!localMacProfile}
+                        disabled={draftEditingDisabled}
                         aria-describedby={!localMacProfile ? "foreign-key-edit-reason" : undefined}
                         onClick={beginAdvancedKeyEdit}
                       >
@@ -652,6 +867,7 @@ export function InactiveSchemaV2Workspace({
                           min="0"
                           max="65535"
                           value={keyCodeDraft}
+                          disabled={draftEditingDisabled}
                           aria-invalid={Boolean(keyCodeError)}
                           onChange={(event) => setKeyCodeDraft(event.target.value)}
                         />
@@ -659,7 +875,7 @@ export function InactiveSchemaV2Workspace({
                       {keyCodeError && <div className="field-error" role="alert">{keyCodeError}</div>}
                       <div className="button-row">
                         <button className="secondary-button" onClick={() => setAdvancedKeyEdit(false)}>Cancel</button>
-                        <button className="primary-button" onClick={applyAdvancedKeyEdit}>Apply to draft</button>
+                        <button className="primary-button" disabled={draftEditingDisabled} onClick={applyAdvancedKeyEdit}>Apply to draft</button>
                       </div>
                     </div>
                   )}
