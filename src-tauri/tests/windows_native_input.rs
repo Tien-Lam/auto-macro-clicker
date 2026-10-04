@@ -35,13 +35,13 @@ use windows_sys::Win32::{
         },
         WindowsAndMessaging::{
             CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-            GetAncestor, GetClientRect, GetForegroundWindow, GetMessageW, PostMessageW,
+            GetAncestor, GetClientRect, GetForegroundWindow, GetMessageW, IsIconic, PostMessageW,
             PostQuitMessage, RegisterClassW, SetForegroundWindow, SetWindowTextW,
             SetWindowsHookExW, ShowWindow, TranslateMessage, UnhookWindowsHookEx, WindowFromPoint,
             GA_ROOT, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLMHF_INJECTED, MSG,
-            MSLLHOOKSTRUCT, SW_SHOW, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_CHAR, WM_CLOSE, WM_DESTROY,
-            WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-            WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+            MSLLHOOKSTRUCT, SW_MINIMIZE, SW_SHOW, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_CHAR, WM_CLOSE,
+            WM_DESTROY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+            WM_MOUSEWHEEL, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
         },
     },
 };
@@ -77,6 +77,108 @@ fn native_harness_replays_keyboard_into_disposable_window() {
             output_contains_complete_a_sequence(output)
         }),
         "expected the disposable target to receive and record the injected A key sequence"
+    );
+}
+
+#[test]
+#[ignore = "requires an interactive Windows desktop and AMC_NATIVE_INTEGRATION=1"]
+fn native_harness_activates_covered_nonforeground_target_before_keyboard_replay() {
+    let _guard = native_test_lock();
+    require_native_integration();
+
+    let target = HarnessTarget::spawn();
+    let covered_point = target.client_point(2, 2);
+    let covering_window = HarnessTarget::spawn();
+    wait_for_foreground(covering_window.hwnd, Duration::from_secs(2))
+        .expect("covering disposable window should own foreground before playback");
+    assert_ne!(unsafe { GetForegroundWindow() } as isize, target.hwnd);
+    assert_eq!(
+        unsafe {
+            GetAncestor(
+                WindowFromPoint(POINT {
+                    x: covered_point.screen_x,
+                    y: covered_point.screen_y,
+                }),
+                GA_ROOT,
+            )
+        } as isize,
+        covering_window.hwnd,
+        "selected disposable target should be covered before playback"
+    );
+
+    let profile = target.profile(
+        "Native covered target activation",
+        vec![key_down_a(), key_up_a()],
+    );
+    run_profile_against_target(
+        profile,
+        target.hwnd,
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    )
+    .expect("playback should activate the selected covered target before injecting input");
+
+    assert_eq!(unsafe { GetForegroundWindow() } as isize, target.hwnd);
+    assert!(
+        wait_for_output(&target.output_path, Duration::from_secs(2), |output| {
+            output_contains_complete_a_sequence(output)
+        }),
+        "selected target should receive actual key and character messages after activation"
+    );
+    let covering_output = read_output(&covering_window.output_path);
+    assert!(
+        !output_contains_any_target_key_input(&covering_output, 65, 'a'),
+        "covering window must not receive replayed key messages; global hook observations are allowed: {covering_output:?}"
+    );
+}
+
+#[test]
+#[ignore = "requires an interactive Windows desktop and AMC_NATIVE_INTEGRATION=1"]
+fn native_harness_restores_minimized_target_before_keyboard_replay() {
+    let _guard = native_test_lock();
+    require_native_integration();
+
+    let target = HarnessTarget::spawn();
+    let foreground_owner = HarnessTarget::spawn();
+    unsafe {
+        ShowWindow(target.hwnd as HWND, SW_MINIMIZE);
+    }
+    focus_harness_window(foreground_owner.hwnd, Duration::from_secs(2))
+        .expect("other disposable window should own foreground before playback");
+    assert_eq!(
+        unsafe { GetForegroundWindow() } as isize,
+        foreground_owner.hwnd
+    );
+    assert_ne!(
+        unsafe { IsIconic(target.hwnd as HWND) },
+        0,
+        "selected disposable target should be minimized before playback"
+    );
+
+    let profile = target.profile(
+        "Native minimized target activation",
+        vec![key_down_a(), key_up_a()],
+    );
+    run_profile_against_target(
+        profile,
+        target.hwnd,
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    )
+    .expect("playback should restore and activate the selected minimized target before input");
+
+    assert_eq!(unsafe { IsIconic(target.hwnd as HWND) }, 0);
+    assert_eq!(unsafe { GetForegroundWindow() } as isize, target.hwnd);
+    assert!(
+        wait_for_output(&target.output_path, Duration::from_secs(2), |output| {
+            output_contains_complete_a_sequence(output)
+        }),
+        "restored selected target should receive actual key and character messages"
+    );
+    let foreground_output = read_output(&foreground_owner.output_path);
+    assert!(
+        !output_contains_any_target_key_input(&foreground_output, 65, 'a'),
+        "previous foreground owner must not receive replayed key messages; global hook observations are allowed: {foreground_output:?}"
     );
 }
 
@@ -1567,6 +1669,14 @@ fn output_contains_any_key_input(output: &str, vk: u32, character: char) -> bool
     output.contains(&format!("hook:down:{vk}"))
         || output.contains(&format!("hook:up:{vk}"))
         || output.contains(&format!("target:down:{vk}"))
+        || output.contains(&format!("target:up:{vk}"))
+        || output
+            .to_ascii_lowercase()
+            .contains(&format!("target:char:{}", character.to_ascii_lowercase()))
+}
+
+fn output_contains_any_target_key_input(output: &str, vk: u32, character: char) -> bool {
+    output.contains(&format!("target:down:{vk}"))
         || output.contains(&format!("target:up:{vk}"))
         || output
             .to_ascii_lowercase()

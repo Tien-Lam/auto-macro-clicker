@@ -8,7 +8,7 @@ Run the applicable platform appendix whenever recording, playback, targeting, tr
 
 - Recording and playback are mutually exclusive, and edits cannot retarget an active recording session.
 - The reserved emergency shortcut wins over queued commands and stale trigger events; nothing restarts after emergency stop.
-- A selected destination is revalidated and focused immediately before every dispatched action. Missing, recycled, ambiguous, covered, protected, or foreground-refusing targets fail closed without switching to Global.
+- A selected destination is revalidated and foreground focus is verified immediately before every dispatched action. Missing, recycled, ambiguous, protected, foreground-refusing targets and covered pointer destinations fail closed without switching to Global. Windows may activate a previously covered window at playback start; later focus loss does not trigger automatic refocusing.
 - Stop, interruption, permission loss, session change, and shutdown cancel work before teardown is reported complete.
 - Synthetic held keys and mouse buttons are released on every terminal path. Failed or unverified cleanup remains blocking and retryable.
 - Unsupported or foreign stored behavior is preserved without coercion, activation, or rewrite.
@@ -61,7 +61,10 @@ The generated `test-results/macos-platform-qa/matrix.json` records automated/sim
 - [ ] Record a short mouse click sequence and replay it globally.
 - [ ] Record keyboard, short/rapid pointer movement, button, and wheel input over Auto Macro Clicker as well as a disposable external app; confirm supported inputs are present regardless of app focus or injected-event flags. Stop Rec control interactions may appear in the timeline; Discard must still discard the entire draft. Replay only into a disposable destination after reviewing the captured control steps.
 - [ ] Start recording one macro and confirm macro selection, create/import/delete, target, timeline, trigger, and inspector edits remain disabled until recording is finalized or discarded; confirm the captured steps save only to the macro that started recording.
-- [ ] Select a normal Notepad window target and confirm playback focuses it before input.
+- [ ] Select a normal disposable window, cover it with another window, and start playback by hotkey while the configurator is unfocused. Confirm the selected destination is brought forward before input, receives the intended sequence, and the previously foreground window receives no ordinary macro actions. This is foreground activation, not background playback.
+- [ ] Minimize the selected disposable target before playback. Confirm it is restored and foregrounded before input where Windows permits; if activation or foreground verification fails, confirm no ordinary macro action is dispatched and actionable recovery is shown.
+- [ ] Change focus during an initial delay, wait, or pause, then resume playback. Confirm it stops before further ordinary input without automatically refocusing or switching to Global; any synthetic held keys/buttons must still be released.
+- [ ] Confirm the configured-policy guidance near Target and Run distinguishes selected-window activation from Global keyboard input to the foreground window and pointer actions at recorded screen coordinates without selected-window protection in idle, running, and paused states. Selecting a different configuration while playback is active must not imply that the in-flight run changed targets.
 - [ ] Change the selected window's title without replacing the process and confirm playback remains allowed.
 - [ ] Close the selected target, reopen the same executable, and confirm the stale saved target is refused until targets are refreshed and the new window is selected.
 - [ ] Cover the recorded mouse point with another window before a targeted click or wheel action and confirm input is refused instead of being routed to the covering window.
@@ -77,7 +80,7 @@ The generated `test-results/macos-platform-qa/matrix.json` records automated/sim
 - [ ] Trigger playback from a gamepad button when relevant hardware is available.
 - [ ] Use the current recording stop/discard controls during recording and confirm recording stops immediately.
 - [ ] Use the current playback stop control during playback and confirm playback stops immediately.
-- [ ] Confirm the elevated/admin target failure message advises a concrete recovery path, such as refreshing targets, bringing the target foreground manually, using matching privileges, selecting a normal foreground target, or switching to Global target.
+- [ ] Confirm target/focus/permission failures advise refreshing and reselecting, manually foregrounding the intended window, matching privileges with a normal target, or uncovering/reviewing pointer coordinates as appropriate. They must not recommend Global as a bypass of selected-target protection.
 - [ ] Press `Ctrl+Alt+Esc` during recording and confirm recording is discarded immediately.
 - [ ] Press `Ctrl+Alt+Esc` during playback and confirm playback stops immediately.
 - [ ] Press `Ctrl+Alt+Esc` while Stop Rec is finalizing and confirm the result is coherent: the recording either saved before the stop or was discarded, without a hidden active recording or partial macro update.

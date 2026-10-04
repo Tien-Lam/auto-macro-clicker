@@ -1347,6 +1347,8 @@ function Workbench() {
     !workspaceHydrated || recording || recordingPending || candidateRecordingBlocked;
   const targetValue =
     selected?.target.kind === "window" ? String(selected.target.hwnd) : "global";
+  const showWindowsTargetPolicy = platformCapabilities.platform === "windows";
+  const targetPolicyDescription = showWindowsTargetPolicy ? "target-playback-policy" : undefined;
   const triggerKind = selected?.trigger.kind ?? "manual";
   const nextTheme: Theme = theme === "light" ? "dark" : theme === "dark" ? "oled" : "light";
   const nextThemeLabel = nextTheme === "oled" ? "OLED" : nextTheme;
@@ -1592,7 +1594,10 @@ function Workbench() {
               <Crosshair size={17} />
               <select
                 aria-label="Target window"
-                aria-describedby={targetControlDisabled ? "target-control-disabled-reason" : undefined}
+                aria-describedby={[
+                  targetPolicyDescription,
+                  targetControlDisabled ? "target-control-disabled-reason" : undefined,
+                ].filter(Boolean).join(" ") || undefined}
                 value={targetValue}
                 onChange={(event) => updateTarget(event.target.value)}
                 disabled={targetControlDisabled}
@@ -1642,7 +1647,10 @@ function Workbench() {
                 className="primary-button"
                 onClick={() => playOrRequestAccess().catch(showError)}
                 disabled={runControlDisabled}
-                aria-describedby={runControlDisabled ? "run-control-disabled-reason" : undefined}
+                aria-describedby={[
+                  targetPolicyDescription,
+                  runControlDisabled ? "run-control-disabled-reason" : undefined,
+                ].filter(Boolean).join(" ") || undefined}
               >
                 <Play size={16} />
                 Run
@@ -1665,6 +1673,16 @@ function Workbench() {
               </button>
             </div>
           </div>
+
+          {showWindowsTargetPolicy && (
+            <p id="target-playback-policy" className="target-playback-policy">
+              <strong>Configured policy — {targetValue === "global" ? "Global" : "Selected window"}:</strong>{" "}
+              {targetValue === "global"
+                ? "Keyboard follows the foreground window; pointer actions use recorded screen coordinates. No selected-window protection."
+                : "Brings the target forward at run start (restores minimized windows where Windows permits). Identity and foreground are checked before input; focus loss or identity change stops playback without refocusing."}{" "}
+              No background input. Target edits do not retarget an active run.
+            </p>
+          )}
 
           {targetControlDisabled && (
             <span id="target-control-disabled-reason" className="visually-hidden">

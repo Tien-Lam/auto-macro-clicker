@@ -128,6 +128,18 @@ test.describe("WCAG 2.2 AA accessibility gate", () => {
     expect(audit.formControlFailures).toEqual([]);
   });
 
+  test("audits selected-window policy guidance at the minimum Windows layout in every theme", async ({ page }) => {
+    await page.setViewportSize({ width: 1040, height: 680 });
+    await page.goto("/");
+    await page.getByRole("combobox", { name: "Target window" }).selectOption("1001");
+    await expect(page.locator("#target-playback-policy")).toBeVisible();
+    await assertNoAutomatedWcagViolations(page, "selected-window light guidance");
+    await page.getByRole("button", { name: "Use dark theme" }).click();
+    await assertNoAutomatedWcagViolations(page, "selected-window dark guidance");
+    await page.getByRole("button", { name: "Use OLED theme" }).click();
+    await assertNoAutomatedWcagViolations(page, "selected-window OLED guidance");
+  });
+
   test("audits empty, recording, and error presentation states", async ({ page }) => {
     await page.goto("/");
     await page.getByTitle("Create macro").click();

@@ -956,9 +956,11 @@ pub fn before_play_step(target: &TargetSpec, step: &InputStep) -> Result<(), Str
 
         let foreground = GetForegroundWindow();
         if foreground != hwnd {
-            return Err(format!(
-                "refusing to inject {step:?}: target '{title}' ({exe_name}) is not foreground; current foreground hwnd is {}",
-                foreground as isize
+            return Err(target_foreground_lost_message(
+                title,
+                exe_name,
+                step,
+                foreground as isize,
             ));
         }
 
@@ -1036,9 +1038,13 @@ fn ensure_mouse_point_targets_window(
             return Ok(());
         }
 
-        Err(format!(
-            "refusing to inject {step:?}: mouse point {x},{y} is outside target '{title}' ({exe_name}); window at point is hwnd {}",
-            window_at_point as isize
+        Err(target_pointer_route_message(
+            title,
+            exe_name,
+            step,
+            (x, y),
+            window_at_point as isize,
+            false,
         ))
     }
 }
@@ -1138,7 +1144,7 @@ fn ensure_cursor_matches_step(step: &InputStep) -> Result<Option<POINT>, String>
     }
 
     Err(format!(
-        "refusing to inject {step:?}: cursor moved to {},{} instead of recorded point {expected_x},{expected_y}",
+        "refusing to inject {step:?}: cursor moved to {},{} instead of recorded point {expected_x},{expected_y}. Keep the pointer still, review the recorded coordinates, and run again. No background input is supported.",
         actual.x, actual.y
     ))
 }
@@ -1166,13 +1172,13 @@ fn ensure_actual_cursor_targets_window(
             return Ok(());
         }
 
-        Err(format!(
-            "refusing to inject {step:?}: actual cursor point {},{} is outside target '{}' ({}); window at cursor is hwnd {}",
-            actual.x,
-            actual.y,
+        Err(target_pointer_route_message(
             title,
             exe_name,
-            window_at_cursor as isize
+            step,
+            (actual.x, actual.y),
+            window_at_cursor as isize,
+            true,
         ))
     }
 }
@@ -1405,7 +1411,7 @@ fn target_name(title: &str, exe_name: &str) -> String {
 
 fn target_unavailable_message(title: &str, exe_name: &str) -> String {
     format!(
-        "Target window unavailable: {} is no longer open. Refresh targets and select an open window, or switch to Global target.",
+        "Target window unavailable: {} is no longer open. Refresh targets and select the intended open window before replay.",
         target_name(title, exe_name)
     )
 }
@@ -1426,7 +1432,7 @@ fn target_changed_message(
 
 fn target_identity_missing_message(title: &str, expected_exe_name: &str) -> String {
     format!(
-        "Target validation failed for {}: this saved target lacks a durable process identity. Refresh targets and reselect the intended window before replay, or switch to Global target.",
+        "Target validation failed for {}: this saved target lacks a durable process identity. Refresh targets and reselect the intended window before replay.",
         target_name(title, expected_exe_name)
     )
 }
@@ -1450,14 +1456,14 @@ fn target_identity_changed_message(
 
 fn target_executable_unverified_message(title: &str, expected_exe_name: &str) -> String {
     format!(
-        "Target validation failed for {}: Windows could not verify the target executable. Refresh targets and reselect the intended window, use matching privileges, or switch to Global target.",
+        "Target validation failed for {}: Windows could not verify the target executable. Refresh targets and reselect the intended window, or use matching privileges with a normal target. Playback does not fall back to another window.",
         target_name(title, expected_exe_name)
     )
 }
 
 fn target_focus_error_message(title: &str, exe_name: &str, error: &std::io::Error) -> String {
     format!(
-        "Target focus failed for {}: {}. Windows may block focus changes for elevated, secure-desktop, or inactive apps. Bring the target to the foreground manually, run Auto Macro Clicker at the same privilege level as the target, or use Global target.",
+        "Target focus failed for {}: {}. Windows may block focus changes for elevated, secure-desktop, or inactive apps. Bring the target to the foreground manually, use matching privileges with a normal target, and run again. Background input is not supported.",
         target_name(title, exe_name),
         windows_failure_detail("SetForegroundWindow", "Windows did not allow focus transfer", error)
     )
@@ -1465,15 +1471,45 @@ fn target_focus_error_message(title: &str, exe_name: &str, error: &std::io::Erro
 
 fn target_focus_mismatch_message(title: &str, exe_name: &str) -> String {
     format!(
-        "Target focus failed for {}: Windows reported success but the selected window is not foreground. Bring the target to the foreground manually, run Auto Macro Clicker at the same privilege level as the target, or use Global target.",
+        "Target focus failed for {}: Windows reported success but the selected window is not foreground. Bring the target to the foreground manually, use matching privileges with a normal target, and run again. Background input is not supported.",
         target_name(title, exe_name)
     )
 }
 
 fn send_input_error_message(error: &std::io::Error) -> String {
     format!(
-        "Input replay failed: {}. Windows can block input to elevated/admin or secure-desktop apps through UIPI. Run Auto Macro Clicker at the same privilege level as the target, choose a normal foreground target, or use Global target. Background input is not supported in V1.",
+        "Input replay failed: {}. Windows can block input to elevated/admin or secure-desktop apps through UIPI. Use matching privileges with a normal foreground target and run again. Background input is not supported.",
         windows_failure_detail("SendInput", "SendInput sent no input events", error)
+    )
+}
+
+fn target_foreground_lost_message(
+    title: &str,
+    exe_name: &str,
+    step: &InputStep,
+    foreground: isize,
+) -> String {
+    format!(
+        "refusing to inject {step:?}: target '{title}' ({exe_name}) is not foreground; current foreground hwnd is {foreground}. Playback will not refocus the target automatically. Bring the intended target forward and run again. Background input is not supported."
+    )
+}
+
+fn target_pointer_route_message(
+    title: &str,
+    exe_name: &str,
+    step: &InputStep,
+    point: (i32, i32),
+    window_at_point: isize,
+    actual_cursor: bool,
+) -> String {
+    let point_kind = if actual_cursor {
+        "actual cursor point"
+    } else {
+        "mouse point"
+    };
+    format!(
+        "refusing to inject {step:?}: {point_kind} {},{} is outside target '{title}' ({exe_name}); window at point is hwnd {window_at_point}. Uncover the intended target, review the recorded coordinates, and run again. Playback does not fall back to the covering window.",
+        point.0, point.1
     )
 }
 
@@ -2166,8 +2202,52 @@ mod tests {
 
         assert!(message.contains("Target focus failed"));
         assert!(message.contains("SetForegroundWindow failed"));
-        assert!(message.contains("same privilege level"));
-        assert!(message.contains("Global target"));
+        assert!(message.contains("matching privileges"));
+        assert!(message.contains("foreground manually"));
+        assert!(message.contains("Background input is not supported"));
+        assert!(!message.contains("Global target"));
+    }
+
+    #[test]
+    fn focus_success_without_foreground_is_actionable_and_never_suggests_global() {
+        let message = target_focus_mismatch_message("Editor", "editor.exe");
+        assert!(message.contains("selected window is not foreground"));
+        assert!(message.contains("foreground manually"));
+        assert!(message.contains("run again"));
+        assert!(!message.contains("Global target"));
+    }
+
+    #[test]
+    fn foreground_loss_message_preserves_diagnostics_and_explains_safe_restart() {
+        let message = target_foreground_lost_message("Editor", "editor.exe", &recorded_move(), 99);
+        assert!(message.contains("refusing to inject MouseMove"));
+        assert!(message.contains("is not foreground"));
+        assert!(message.contains("foreground hwnd is 99"));
+        assert!(message.contains("will not refocus"));
+        assert!(message.contains("Bring the intended target forward and run again"));
+        assert!(message.contains("Background input is not supported"));
+        assert!(!message.contains("Global target"));
+    }
+
+    #[test]
+    fn pointer_route_messages_explain_uncover_and_coordinate_recovery_without_fallback() {
+        for actual_cursor in [false, true] {
+            let message = target_pointer_route_message(
+                "Editor",
+                "editor.exe",
+                &recorded_move(),
+                (-320, 240),
+                99,
+                actual_cursor,
+            );
+            assert!(message.contains("refusing to inject MouseMove"));
+            assert!(message.contains("-320,240 is outside target 'Editor' (editor.exe)"));
+            assert!(message.contains("Uncover the intended target"));
+            assert!(message.contains("review the recorded coordinates, and run again"));
+            assert!(message.contains("does not fall back to the covering window"));
+            assert_eq!(message.contains("actual cursor point"), actual_cursor);
+            assert!(!message.contains("Global target"));
+        }
     }
 
     #[test]
@@ -2178,7 +2258,8 @@ mod tests {
         assert!(message.contains("Input replay failed"));
         assert!(message.contains("SendInput"));
         assert!(message.contains("UIPI"));
-        assert!(message.contains("Background input is not supported in V1"));
+        assert!(message.contains("Background input is not supported"));
+        assert!(!message.contains("Global target"));
         assert!(!message.contains("operation completed successfully"));
     }
 
@@ -2188,7 +2269,7 @@ mod tests {
 
         assert!(message.contains("Target window unavailable"));
         assert!(message.contains("Refresh targets"));
-        assert!(message.contains("Global target"));
+        assert!(!message.contains("Global target"));
     }
 
     #[test]
@@ -2210,7 +2291,7 @@ mod tests {
         assert!(error.contains("Target validation failed"));
         assert!(error.contains("could not verify the target executable"));
         assert!(error.contains("matching privileges"));
-        assert!(error.contains("Global target"));
+        assert!(!error.contains("Global target"));
     }
 
     #[test]
