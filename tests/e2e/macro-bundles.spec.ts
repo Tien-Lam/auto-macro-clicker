@@ -18,6 +18,16 @@ async function upload(page: Page, entries = [entry("bundle-first", "Bundle first
   const bundle: MacroBundle = { format: "auto-macro-clicker-bundle", bundleVersion: 1, entries };
   await expect(page.getByLabel("Preview complete macro bundle")).toBeEnabled();
   await page.getByLabel("Preview complete macro bundle").setInputFiles({ name: "complete.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(bundle)) });
+  await expect(page.locator(".macro-bundle-panel")).toHaveAttribute("open", "");
+}
+
+async function openBundles(page: Page) {
+  const panel = page.locator(".macro-bundle-panel");
+  // Hidden file inputs can be enabled: wait for hydration before clicking a
+  // summary whose position moves when the selected library entry appears.
+  await expect(panel.getByLabel("Preview complete macro bundle")).toBeEnabled();
+  await panel.locator("summary").click();
+  await expect(panel).toHaveAttribute("open", "");
 }
 
 test("previews selected entries, imports fresh manual identities and full guard attachments", async ({ page }) => {
@@ -25,7 +35,7 @@ test("previews selected entries, imports fresh manual identities and full guard 
   await expect(page.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.locator(".status-bar")).toContainText("Saved");
-  await page.getByText("Complete macro bundles", { exact: true }).click();
+  await openBundles(page);
   await upload(page);
   const panel = page.locator(".macro-bundle-panel");
   await expect(panel.getByRole("button", { name: "Import selected as new copies" })).toBeEnabled();
@@ -49,7 +59,7 @@ test("previews selected entries, imports fresh manual identities and full guard 
 
 test("cancel and transaction failure never expose imported macros or guards", async ({ page }) => {
   await page.goto("/?mockPersistMacros=1&mockBundleImportFailure=1");
-  await page.getByText("Complete macro bundles", { exact: true }).click();
+  await openBundles(page);
   await upload(page); const panel = page.locator(".macro-bundle-panel");
   await expect(panel.getByRole("button", { name: "Cancel bundle import" })).toBeEnabled();
   await panel.getByRole("button", { name: "Cancel bundle import" }).click();
@@ -64,7 +74,7 @@ test("cancel and transaction failure never expose imported macros or guards", as
 });
 
 test("rejects a future or malformed entry before preview and preserves the library", async ({ page }) => {
-  await page.goto("/"); await page.getByText("Complete macro bundles", { exact: true }).click();
+  await page.goto("/"); await openBundles(page);
   const invalid = entry("future"); invalid.macro.schemaVersion = 99;
   await upload(page, [entry("valid"), invalid]);
   await expect(page.locator(".macro-bundle-panel").getByRole("alert")).toContainText("Unsupported bundle macro schema version");
@@ -74,7 +84,7 @@ test("rejects a future or malformed entry before preview and preserves the libra
 
 test("organization storage warning does not hide a successful macro and guard import", async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem("amc-library-organization-v1", '{"version":99,"entries":{}}'));
-  await page.goto("/?mockPersistMacros=1"); await page.getByText("Complete macro bundles", { exact: true }).click();
+  await page.goto("/?mockPersistMacros=1"); await openBundles(page);
   await upload(page, [entry("bundle-first", "Bundle first")]);
   const panel = page.locator(".macro-bundle-panel");
   await panel.getByRole("checkbox", { name: "Apply bundled tags and favorites on this device" }).check();
@@ -87,7 +97,7 @@ test("organization storage warning does not hide a successful macro and guard im
 
 test("Windows bundle copies remain visible, read-only and fully exportable on Mac", async ({ page }) => {
   await page.goto("/?mockPlatform=macos&mockPersistMacros=1");
-  await page.getByText("Complete macro bundles", { exact: true }).click();
+  await openBundles(page);
   await upload(page, [entry("windows-portable", "Portable Windows")]);
   const panel = page.locator(".macro-bundle-panel");
   await expect(panel).toContainText("inactive");
@@ -122,7 +132,7 @@ test("legacy foreign Windows inspection is canonical but unchanged export retain
   });
   expect(JSON.parse(raw).steps[0]).toHaveProperty("duration_ms", 123);
   expect(JSON.parse(raw)).not.toHaveProperty("schemaVersion");
-  await page.getByText("Complete macro bundles", { exact: true }).click();
+  await openBundles(page);
   const download = page.waitForEvent("download");
   await page.getByRole("button", { name: "Export selected complete bundle", exact: true }).click();
   await page.getByLabel("Preview complete macro bundle").setInputFiles((await (await download).path())!);
