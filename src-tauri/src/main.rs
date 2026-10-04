@@ -1,3 +1,6 @@
+// Release Windows builds are GUI applications; retain the console for debug diagnostics.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 fn main() {
     if std::env::args_os().nth(1).as_deref()
         == Some(std::ffi::OsStr::new("--amc-build-identity"))

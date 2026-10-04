@@ -23,6 +23,14 @@ and follows every referenced repository-local workflow or action definition.
 
 Browser E2E does not exercise Tauri, Windows hooks, `SendInput`, real hotkey registration, or physical gamepads. Keep renderer policy in browser tests, backend contracts and scheduling in Rust tests, and live operating-system behavior in the native tiers below.
 
+The existing Windows quality job tests the PE subsystem reader with inert header
+fixtures, then builds only the app's main target with debug assertions disabled
+while reusing its cached debug dependencies. Reading the resulting executable
+must establish GUI subsystem 2 without launching it. This verifies the non-debug
+linker policy; it is not a release installer or a live no-console observation.
+Installer smoke applies the same gate to the installed release executable before
+launch. Debug builds keep their diagnostic console.
+
 Required CI keeps PowerShell parsing in the Linux frontend job. Its blocking
 macOS job uses the declared mise-managed Bun and Rust versions to type-check,
 unit-test, audit, and build the renderer; compile the Apple Silicon target;

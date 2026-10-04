@@ -1,5 +1,4 @@
 use std::{
-    collections::HashSet,
     mem::{size_of, zeroed},
     path::Path,
     ptr::null_mut,
@@ -16,8 +15,8 @@ use uuid::Uuid;
 use windows_sys::Win32::{
     Foundation::{CloseHandle, BOOL, FILETIME, HWND, LPARAM, LRESULT, POINT, TRUE, WPARAM},
     System::Threading::{
-        GetCurrentProcessId, GetCurrentThreadId, GetProcessTimes, OpenProcess,
-        QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+        GetCurrentThreadId, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW,
+        PROCESS_QUERY_LIMITED_INFORMATION,
     },
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
@@ -135,18 +134,48 @@ struct RecordingContext {
     preview: CallbackIngress<InputStep>,
     interruption: CallbackIngress<String>,
     error: Option<String>,
-    input_filter: RecordingInputFilter,
-    last_event: Instant,
-    last_mouse: Option<(i32, i32)>,
+    started_at: Instant,
+    recorded_elapsed_ms: u64,
     steps: Vec<InputStep>,
 }
 
-#[derive(Default)]
-struct RecordingInputFilter {
-    captured_keys: HashSet<(u32, u32, bool)>,
-    suppressed_keys: HashSet<(u32, u32, bool)>,
-    captured_mouse_buttons: u8,
-    suppressed_mouse_buttons: u8,
+impl RecordingContext {
+    fn append(&mut self, step: InputStep, now: Instant) {
+        if self.error.is_some() {
+            return;
+        }
+        if self.steps.len() >= MAX_RECORDED_STEPS {
+            self.interrupt(format!(
+                "recording stopped accepting input after {MAX_RECORDED_STEPS} steps; discard it and record a shorter sequence"
+            ));
+            return;
+        }
+
+        // Quantize the cumulative timeline, not each individual interval. This
+        // carries sub-millisecond time forward across rapid hook callbacks.
+        let elapsed_ms = (now
+            .saturating_duration_since(self.started_at)
+            .as_millis()
+            .min(u64::MAX as u128) as u64)
+            .max(self.recorded_elapsed_ms);
+        let step = step.with_delay(elapsed_ms - self.recorded_elapsed_ms);
+        self.recorded_elapsed_ms = elapsed_ms;
+        self.steps.push(step.clone());
+
+        if let Err(error) = self.preview.try_enqueue(step) {
+            self.interrupt(match error {
+                CallbackEnqueueError::Full =>
+                    "recording preview queue overflowed; discard the recording and retry".into(),
+                CallbackEnqueueError::Closed =>
+                    "recording preview delivery stopped unexpectedly; discard the recording and retry".into(),
+            });
+        }
+    }
+
+    fn interrupt(&mut self, error: String) {
+        self.error = Some(error.clone());
+        let _ = self.interruption.try_enqueue(error);
+    }
 }
 
 #[derive(Debug)]
@@ -179,9 +208,8 @@ impl Recorder {
             preview,
             interruption,
             error: None,
-            input_filter: RecordingInputFilter::default(),
-            last_event: Instant::now(),
-            last_mouse: None,
+            started_at: Instant::now(),
+            recorded_elapsed_ms: 0,
             steps: Vec::new(),
         });
 
@@ -567,16 +595,8 @@ fn run_hook_thread(started_tx: mpsc::Sender<HookThreadStart>, startup_cancel: Ar
 unsafe extern "system" fn keyboard_proc(code: i32, w_param: WPARAM, l_param: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let keyboard = *(l_param as *const KBDLLHOOKSTRUCT);
-        if keyboard.flags & LLKHF_INJECTED == 0
-            && should_capture_keyboard_event(
-                w_param as u32,
-                &keyboard,
-                foreground_belongs_to_current_process(),
-            )
-        {
-            if let Some(step) = keyboard_step_from_hook(w_param as u32, &keyboard) {
-                push_recorded_step(step);
-            }
+        if let Some(step) = keyboard_step_from_hook(w_param as u32, &keyboard) {
+            push_recorded_step(step);
         }
     }
 
@@ -586,159 +606,15 @@ unsafe extern "system" fn keyboard_proc(code: i32, w_param: WPARAM, l_param: LPA
 unsafe extern "system" fn mouse_proc(code: i32, w_param: WPARAM, l_param: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let mouse = *(l_param as *const MSLLHOOKSTRUCT);
-        if mouse.flags & LLMHF_INJECTED == 0
-            && should_capture_mouse_event(
-                w_param as u32,
-                mouse.mouseData,
-                point_belongs_to_current_process(mouse.pt),
-            )
-        {
-            let x = mouse.pt.x;
-            let y = mouse.pt.y;
-            let record_mouse_move = if w_param as u32 == WM_MOUSEMOVE {
-                should_record_mouse_move(x, y)
-            } else {
-                true
-            };
-
-            let step = mouse_step_from_hook(w_param as u32, &mouse, record_mouse_move);
-            if let Some(step) = step {
-                push_recorded_step(step);
-            }
+        if let Some(step) = mouse_step_from_hook(w_param as u32, &mouse) {
+            push_recorded_step(step);
         }
     }
 
     CallNextHookEx(null_mut(), code, w_param, l_param)
 }
 
-fn should_capture_keyboard_event(
-    message: u32,
-    keyboard: &KBDLLHOOKSTRUCT,
-    app_has_foreground: bool,
-) -> bool {
-    let key = (
-        keyboard.vkCode,
-        keyboard.scanCode,
-        keyboard.flags & LLKHF_EXTENDED != 0,
-    );
-    let mut recording = recording_context().lock();
-    let Some(context) = recording.as_mut() else {
-        return false;
-    };
-    context
-        .input_filter
-        .should_capture_keyboard(message, key, app_has_foreground)
-}
-
-fn should_capture_mouse_event(message: u32, mouse_data: u32, point_is_in_app: bool) -> bool {
-    let mut recording = recording_context().lock();
-    let Some(context) = recording.as_mut() else {
-        return false;
-    };
-    context
-        .input_filter
-        .should_capture_mouse(message, mouse_data, point_is_in_app)
-}
-
-impl RecordingInputFilter {
-    fn should_capture_keyboard(
-        &mut self,
-        message: u32,
-        key: (u32, u32, bool),
-        app_has_foreground: bool,
-    ) -> bool {
-        match message {
-            WM_KEYDOWN | WM_SYSKEYDOWN => {
-                if self.captured_keys.contains(&key) {
-                    return true;
-                }
-                if self.suppressed_keys.contains(&key) {
-                    return false;
-                }
-                if app_has_foreground {
-                    self.suppressed_keys.insert(key);
-                    false
-                } else {
-                    self.captured_keys.insert(key);
-                    true
-                }
-            }
-            WM_KEYUP | WM_SYSKEYUP => {
-                if self.suppressed_keys.remove(&key) {
-                    false
-                } else {
-                    self.captured_keys.remove(&key)
-                }
-            }
-            _ => false,
-        }
-    }
-
-    fn should_capture_mouse(
-        &mut self,
-        message: u32,
-        mouse_data: u32,
-        point_is_in_app: bool,
-    ) -> bool {
-        let Some((button, down)) = mouse_button_event(message, mouse_data) else {
-            return matches!(message, WM_MOUSEMOVE | WM_MOUSEWHEEL) && !point_is_in_app;
-        };
-        let bit = mouse_button_bit(button);
-        if down {
-            if self.captured_mouse_buttons & bit != 0 {
-                return true;
-            }
-            if self.suppressed_mouse_buttons & bit != 0 {
-                return false;
-            }
-            if point_is_in_app {
-                self.suppressed_mouse_buttons |= bit;
-                false
-            } else {
-                self.captured_mouse_buttons |= bit;
-                true
-            }
-        } else if self.suppressed_mouse_buttons & bit != 0 {
-            self.suppressed_mouse_buttons &= !bit;
-            false
-        } else if self.captured_mouse_buttons & bit != 0 {
-            self.captured_mouse_buttons &= !bit;
-            true
-        } else {
-            false
-        }
-    }
-}
-
-fn mouse_button_event(message: u32, mouse_data: u32) -> Option<(MouseButton, bool)> {
-    match message {
-        WM_LBUTTONDOWN => Some((MouseButton::Left, true)),
-        WM_LBUTTONUP => Some((MouseButton::Left, false)),
-        WM_RBUTTONDOWN => Some((MouseButton::Right, true)),
-        WM_RBUTTONUP => Some((MouseButton::Right, false)),
-        WM_MBUTTONDOWN => Some((MouseButton::Middle, true)),
-        WM_MBUTTONUP => Some((MouseButton::Middle, false)),
-        WM_XBUTTONDOWN => Some((x_button(mouse_data), true)),
-        WM_XBUTTONUP => Some((x_button(mouse_data), false)),
-        _ => None,
-    }
-}
-
-fn mouse_button_bit(button: MouseButton) -> u8 {
-    match button {
-        MouseButton::Left => 1 << 0,
-        MouseButton::Right => 1 << 1,
-        MouseButton::Middle => 1 << 2,
-        MouseButton::X1 => 1 << 3,
-        MouseButton::X2 => 1 << 4,
-    }
-}
-
 fn keyboard_step_from_hook(w_param: u32, keyboard: &KBDLLHOOKSTRUCT) -> Option<InputStep> {
-    if keyboard.flags & LLKHF_INJECTED != 0 {
-        return None;
-    }
-
     match w_param {
         WM_KEYDOWN | WM_SYSKEYDOWN => Some(InputStep::KeyDown {
             id: new_step_id(),
@@ -762,54 +638,17 @@ fn keyboard_step_from_hook(w_param: u32, keyboard: &KBDLLHOOKSTRUCT) -> Option<I
     }
 }
 
-fn foreground_belongs_to_current_process() -> bool {
-    unsafe { window_belongs_to_current_process(GetForegroundWindow()) }
-}
-
-fn point_belongs_to_current_process(point: POINT) -> bool {
-    unsafe { window_belongs_to_current_process(WindowFromPoint(point)) }
-}
-
-unsafe fn window_belongs_to_current_process(hwnd: HWND) -> bool {
-    if hwnd.is_null() {
-        return false;
-    }
-
-    let current_process_id = GetCurrentProcessId();
-    if window_process_id(hwnd) == current_process_id {
-        return true;
-    }
-
-    let root = GetAncestor(hwnd, GA_ROOT);
-    !root.is_null() && window_process_id(root) == current_process_id
-}
-
-unsafe fn window_process_id(hwnd: HWND) -> u32 {
-    let mut process_id = 0;
-    GetWindowThreadProcessId(hwnd, &mut process_id);
-    process_id
-}
-
-fn mouse_step_from_hook(
-    w_param: u32,
-    mouse: &MSLLHOOKSTRUCT,
-    record_mouse_move: bool,
-) -> Option<InputStep> {
-    if mouse.flags & LLMHF_INJECTED != 0 {
-        return None;
-    }
-
+fn mouse_step_from_hook(w_param: u32, mouse: &MSLLHOOKSTRUCT) -> Option<InputStep> {
     let x = mouse.pt.x;
     let y = mouse.pt.y;
     match w_param {
-        WM_MOUSEMOVE if record_mouse_move => Some(InputStep::MouseMove {
+        WM_MOUSEMOVE => Some(InputStep::MouseMove {
             id: new_step_id(),
             enabled: true,
             delay_ms: 0,
             x,
             y,
         }),
-        WM_MOUSEMOVE => None,
         WM_LBUTTONDOWN => Some(mouse_button_step(true, MouseButton::Left, x, y)),
         WM_LBUTTONUP => Some(mouse_button_step(false, MouseButton::Left, x, y)),
         WM_RBUTTONDOWN => Some(mouse_button_step(true, MouseButton::Right, x, y)),
@@ -828,28 +667,6 @@ fn mouse_step_from_hook(
         }),
         _ => None,
     }
-}
-
-fn should_record_mouse_move(x: i32, y: i32) -> bool {
-    let mut context = recording_context().lock();
-    let Some(context) = context.as_mut() else {
-        return false;
-    };
-
-    let record = match context.last_mouse {
-        Some((last_x, last_y)) => {
-            let dx = (x - last_x).abs();
-            let dy = (y - last_y).abs();
-            dx + dy >= 8 && context.last_event.elapsed() >= Duration::from_millis(10)
-        }
-        None => true,
-    };
-
-    if record {
-        context.last_mouse = Some((x, y));
-    }
-
-    record
 }
 
 fn mouse_button_step(down: bool, button: MouseButton, x: i32, y: i32) -> InputStep {
@@ -887,58 +704,8 @@ fn high_word_signed(value: u32) -> i32 {
 }
 
 fn push_recorded_step(step: InputStep) {
-    let maybe_preview = {
-        let mut context = recording_context().lock();
-        let Some(context) = context.as_mut() else {
-            return;
-        };
-        if context.error.is_some() {
-            return;
-        }
-        if context.steps.len() >= MAX_RECORDED_STEPS {
-            let error = format!(
-                "recording stopped accepting input after {MAX_RECORDED_STEPS} steps; discard it and record a shorter sequence"
-            );
-            context.error = Some(error.clone());
-            let _ = context.interruption.try_enqueue(error);
-            return;
-        }
-
-        let now = Instant::now();
-        let delay_ms = now
-            .saturating_duration_since(context.last_event)
-            .as_millis()
-            .min(u64::MAX as u128) as u64;
-        context.last_event = now;
-
-        let step = step.with_delay(delay_ms);
-        context.steps.push(step.clone());
-        Some((context.session_id.clone(), context.preview.clone(), step))
-    };
-
-    if let Some((session_id, preview, step)) = maybe_preview {
-        if let Err(error) = preview.try_enqueue(step) {
-            let mut context = recording_context().lock();
-            let mut interruption = None;
-            if let Some(context) = context.as_mut() {
-                if context.session_id == session_id && context.error.is_none() {
-                    let error: String = match error {
-                        CallbackEnqueueError::Full =>
-                            "recording preview queue overflowed; discard the recording and retry"
-                                .into(),
-                        CallbackEnqueueError::Closed =>
-                            "recording preview delivery stopped unexpectedly; discard the recording and retry"
-                                .into(),
-                    };
-                    context.error = Some(error.clone());
-                    interruption = Some((context.interruption.clone(), error));
-                }
-            }
-            drop(context);
-            if let Some((ingress, error)) = interruption {
-                let _ = ingress.try_enqueue(error);
-            }
-        }
+    if let Some(context) = recording_context().lock().as_mut() {
+        context.append(step, Instant::now());
     }
 }
 
@@ -1725,6 +1492,186 @@ mod tests {
 
     use super::*;
 
+    fn owned_recording_context(
+        preview_capacity: usize,
+    ) -> (
+        RecordingContext,
+        mpsc::Receiver<InputStep>,
+        mpsc::Receiver<String>,
+    ) {
+        let (preview, preview_rx) =
+            crate::lifecycle::bounded_callback_channel(preview_capacity).unwrap();
+        let (interruption, interruption_rx) =
+            crate::lifecycle::bounded_callback_channel(1).unwrap();
+        (
+            RecordingContext {
+                macro_id: "macro-owned".into(),
+                session_id: "session-owned".into(),
+                preview,
+                interruption,
+                error: None,
+                started_at: Instant::now(),
+                recorded_elapsed_ms: 0,
+                steps: Vec::new(),
+            },
+            preview_rx,
+            interruption_rx,
+        )
+    }
+
+    fn recorded_move() -> InputStep {
+        mouse_step_from_hook(
+            WM_MOUSEMOVE,
+            &MSLLHOOKSTRUCT {
+                pt: POINT { x: -320, y: 240 },
+                mouseData: 0,
+                flags: LLMHF_INJECTED,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        )
+        .unwrap()
+    }
+
+    fn assert_context_error_blocks_finalization(context: &RecordingContext) {
+        let capture = RecordingCapture {
+            macro_id: context.macro_id.clone(),
+            session_id: context.session_id.clone(),
+            steps: context.steps.clone(),
+            error: context.error.clone(),
+        };
+        assert_eq!(
+            capture.steps_for(&context.macro_id).unwrap_err(),
+            *context.error.as_ref().unwrap()
+        );
+    }
+
+    #[test]
+    fn recording_timing_carries_sub_millisecond_intervals_across_rapid_events() {
+        let (mut context, preview_rx, interruption_rx) = owned_recording_context(1);
+        let started_at = context.started_at;
+        for event in 1..=8_000 {
+            context.append(
+                recorded_move(),
+                started_at + Duration::from_micros(event * 125),
+            );
+            let preview = preview_rx
+                .try_recv()
+                .expect("every rapid event is previewed");
+            assert_eq!(preview.delay_ms(), if event % 8 == 0 { 1 } else { 0 });
+        }
+        assert_eq!(context.steps.len(), 8_000);
+        assert_eq!(
+            context.steps.iter().map(InputStep::delay_ms).sum::<u64>(),
+            1_000
+        );
+        assert_eq!(context.recorded_elapsed_ms, 1_000);
+        assert!(context.error.is_none());
+        assert_eq!(interruption_rx.try_recv(), Err(mpsc::TryRecvError::Empty));
+    }
+
+    #[test]
+    fn recording_timing_preserves_initial_and_ordinary_inter_event_delays() {
+        let (mut context, preview_rx, interruption_rx) = owned_recording_context(1);
+        let started_at = context.started_at;
+        for (elapsed_us, expected_delay_ms) in [(12_500, 12), (35_750, 23), (100_000, 65)] {
+            context.append(
+                recorded_move(),
+                started_at + Duration::from_micros(elapsed_us),
+            );
+            assert_eq!(preview_rx.try_recv().unwrap().delay_ms(), expected_delay_ms);
+            assert_eq!(context.steps.last().unwrap().delay_ms(), expected_delay_ms);
+        }
+        assert_eq!(
+            context.steps.iter().map(InputStep::delay_ms).sum::<u64>(),
+            100
+        );
+        assert!(context.error.is_none());
+        assert_eq!(interruption_rx.try_recv(), Err(mpsc::TryRecvError::Empty));
+    }
+
+    #[test]
+    fn recording_full_preview_queue_interrupts_once_and_blocks_further_capture() {
+        let (mut context, preview_rx, interruption_rx) = owned_recording_context(1);
+        let started_at = context.started_at;
+        context.append(recorded_move(), started_at);
+        context.append(recorded_move(), started_at + Duration::from_millis(1));
+
+        let error = interruption_rx
+            .try_recv()
+            .expect("full queue must interrupt recording");
+        assert!(error.contains("preview queue overflowed"));
+        assert_eq!(context.error.as_ref(), Some(&error));
+        assert_eq!(context.steps.len(), 2);
+        assert_context_error_blocks_finalization(&context);
+
+        preview_rx.try_recv().unwrap();
+        context.append(recorded_move(), started_at + Duration::from_millis(2));
+        assert_eq!(context.steps.len(), 2);
+        assert_eq!(context.recorded_elapsed_ms, 1);
+        assert!(matches!(
+            preview_rx.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+        assert_eq!(interruption_rx.try_recv(), Err(mpsc::TryRecvError::Empty));
+    }
+
+    #[test]
+    fn recording_closed_preview_queue_interrupts_and_blocks_further_capture() {
+        let (mut context, preview_rx, interruption_rx) = owned_recording_context(1);
+        let started_at = context.started_at;
+        drop(preview_rx);
+        context.append(recorded_move(), started_at);
+
+        let error = interruption_rx
+            .try_recv()
+            .expect("closed queue must interrupt recording");
+        assert!(error.contains("preview delivery stopped unexpectedly"));
+        assert_eq!(context.error.as_ref(), Some(&error));
+        assert_context_error_blocks_finalization(&context);
+
+        context.append(recorded_move(), started_at + Duration::from_millis(1));
+        assert_eq!(context.steps.len(), 1);
+        assert_eq!(interruption_rx.try_recv(), Err(mpsc::TryRecvError::Empty));
+    }
+
+    #[test]
+    fn recording_step_capacity_interrupts_without_appending_or_previewing_excess_input() {
+        let (mut context, preview_rx, interruption_rx) = owned_recording_context(1);
+        let started_at = context.started_at;
+        for event in 0..MAX_RECORDED_STEPS {
+            context.append(
+                recorded_move(),
+                started_at + Duration::from_micros(event as u64),
+            );
+            preview_rx
+                .try_recv()
+                .expect("all accepted steps are previewed");
+        }
+        assert!(context.error.is_none());
+        assert_eq!(context.steps.len(), MAX_RECORDED_STEPS);
+
+        context.append(recorded_move(), started_at + Duration::from_secs(1));
+        let error = interruption_rx
+            .try_recv()
+            .expect("step limit must interrupt recording");
+        assert!(error.contains(&format!("after {MAX_RECORDED_STEPS} steps")));
+        assert_eq!(context.error.as_ref(), Some(&error));
+        assert_context_error_blocks_finalization(&context);
+
+        context.append(recorded_move(), started_at + Duration::from_secs(2));
+        assert_eq!(context.steps.len(), MAX_RECORDED_STEPS);
+        assert_eq!(
+            context.recorded_elapsed_ms,
+            (MAX_RECORDED_STEPS - 1) as u64 / 1_000
+        );
+        assert!(matches!(
+            preview_rx.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+        assert_eq!(interruption_rx.try_recv(), Err(mpsc::TryRecvError::Empty));
+    }
+
     fn waiting_hook_thread(panic_after_stop: bool) -> (HookThread, mpsc::Sender<()>) {
         let (stop_tx, stop_rx) = mpsc::channel();
         let (done_tx, done_rx) = mpsc::channel();
@@ -1793,55 +1740,53 @@ mod tests {
     }
 
     #[test]
-    fn keyboard_hook_conversion_records_key_events() {
-        let keyboard = KBDLLHOOKSTRUCT {
-            vkCode: 0x41,
-            scanCode: 30,
-            flags: 0,
-            time: 0,
-            dwExtraInfo: 0,
-        };
-
-        let down = keyboard_step_from_hook(WM_KEYDOWN, &keyboard).expect("key down step");
-        let up = keyboard_step_from_hook(WM_KEYUP, &keyboard).expect("key up step");
-
-        assert!(matches!(
-            down,
-            InputStep::KeyDown {
-                vk: 0x41,
-                scan_code: 30,
-                ..
+    fn keyboard_hook_conversion_records_all_key_messages_and_flag_combinations() {
+        // Every low-byte combination includes ordinary, injected, lower-integrity
+        // injected, extended, Alt-context, and up flags independently of message.
+        for flags in (0..=u8::MAX as u32).chain([u32::MAX]) {
+            let keyboard = KBDLLHOOKSTRUCT {
+                vkCode: VK_RCONTROL as u32,
+                scanCode: 0x1d,
+                flags,
+                time: 123,
+                dwExtraInfo: usize::MAX,
+            };
+            for message in [WM_KEYDOWN, WM_SYSKEYDOWN, WM_KEYUP, WM_SYSKEYUP] {
+                let step =
+                    keyboard_step_from_hook(message, &keyboard).expect("supported key event");
+                let (down, id, enabled, delay_ms, vk, scan_code, extended, label) = match step {
+                    InputStep::KeyDown {
+                        id,
+                        enabled,
+                        delay_ms,
+                        vk,
+                        scan_code,
+                        extended,
+                        label,
+                    } => (true, id, enabled, delay_ms, vk, scan_code, extended, label),
+                    InputStep::KeyUp {
+                        id,
+                        enabled,
+                        delay_ms,
+                        vk,
+                        scan_code,
+                        extended,
+                        label,
+                    } => (false, id, enabled, delay_ms, vk, scan_code, extended, label),
+                    _ => panic!(
+                        "unexpected key conversion for message {message:#x}, flags {flags:#x}"
+                    ),
+                };
+                assert_eq!(down, matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN));
+                assert!(!id.is_empty());
+                assert!(enabled);
+                assert_eq!(delay_ms, 0);
+                assert_eq!(vk, VK_RCONTROL);
+                assert_eq!(scan_code, 0x1d);
+                assert_eq!(extended, flags & LLKHF_EXTENDED != 0);
+                assert_eq!(label, key_label(VK_RCONTROL));
             }
-        ));
-        assert!(matches!(
-            up,
-            InputStep::KeyUp {
-                vk: 0x41,
-                scan_code: 30,
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn keyboard_hook_conversion_preserves_extended_key_identity() {
-        let keyboard = KBDLLHOOKSTRUCT {
-            vkCode: VK_RCONTROL as u32,
-            scanCode: 0x1d,
-            flags: LLKHF_EXTENDED,
-            time: 0,
-            dwExtraInfo: 0,
-        };
-
-        assert!(matches!(
-            keyboard_step_from_hook(WM_KEYDOWN, &keyboard),
-            Some(InputStep::KeyDown {
-                vk,
-                scan_code: 0x1d,
-                extended: true,
-                ..
-            }) if vk == VK_RCONTROL
-        ));
+        }
     }
 
     #[test]
@@ -1862,7 +1807,7 @@ mod tests {
     }
 
     #[test]
-    fn keyboard_hook_conversion_ignores_injected_events() {
+    fn keyboard_hook_conversion_ignores_unsupported_messages() {
         let keyboard = KBDLLHOOKSTRUCT {
             vkCode: 0x41,
             scanCode: 30,
@@ -1871,96 +1816,61 @@ mod tests {
             dwExtraInfo: 0,
         };
 
-        assert!(keyboard_step_from_hook(WM_KEYDOWN, &keyboard).is_none());
-        assert!(keyboard_step_from_hook(WM_KEYUP, &keyboard).is_none());
+        for message in [0, WM_CHAR, WM_SYSCHAR, WM_MOUSEMOVE, WM_HOTKEY, u32::MAX] {
+            assert!(keyboard_step_from_hook(message, &keyboard).is_none());
+        }
     }
 
     #[test]
-    fn recording_filter_suppresses_complete_app_keyboard_sequences() {
-        let mut filter = RecordingInputFilter::default();
-        let key = (VK_SPACE as u32, 0x39, false);
-
-        assert!(!filter.should_capture_keyboard(WM_KEYDOWN, key, true));
-        assert!(!filter.should_capture_keyboard(WM_KEYUP, key, false));
-        assert!(!filter.should_capture_keyboard(WM_KEYUP, key, false));
-    }
-
-    #[test]
-    fn recording_filter_keeps_external_keyboard_release_after_focus_moves_to_app() {
-        let mut filter = RecordingInputFilter::default();
-        let key = (VK_TAB as u32, 0x0f, false);
-
-        assert!(filter.should_capture_keyboard(WM_KEYDOWN, key, false));
-        assert!(filter.should_capture_keyboard(WM_KEYUP, key, true));
-    }
-
-    #[test]
-    fn recording_filter_suppresses_stop_control_click() {
-        let mut filter = RecordingInputFilter::default();
-
-        assert!(!filter.should_capture_mouse(WM_LBUTTONDOWN, 0, true));
-        assert!(!filter.should_capture_mouse(WM_LBUTTONUP, 0, true));
-        assert!(!filter.should_capture_mouse(WM_MOUSEMOVE, 0, true));
-    }
-
-    #[test]
-    fn recording_filter_keeps_external_button_release_over_app() {
-        let mut filter = RecordingInputFilter::default();
-
-        assert!(filter.should_capture_mouse(WM_LBUTTONDOWN, 0, false));
-        assert!(filter.should_capture_mouse(WM_LBUTTONUP, 0, true));
-    }
-
-    #[test]
-    fn mouse_hook_conversion_records_move_buttons_and_wheel() {
-        let mouse = MSLLHOOKSTRUCT {
-            pt: POINT { x: 320, y: 240 },
-            mouseData: (120u32 & 0xffff) << 16,
-            flags: 0,
-            time: 0,
-            dwExtraInfo: 0,
-        };
-
-        let move_step = mouse_step_from_hook(WM_MOUSEMOVE, &mouse, true).expect("mouse move step");
-        let down = mouse_step_from_hook(WM_LBUTTONDOWN, &mouse, true).expect("mouse down step");
-        let up = mouse_step_from_hook(WM_LBUTTONUP, &mouse, true).expect("mouse up step");
-        let wheel = mouse_step_from_hook(WM_MOUSEWHEEL, &mouse, true).expect("wheel step");
-
-        assert!(matches!(
-            move_step,
-            InputStep::MouseMove { x: 320, y: 240, .. }
-        ));
-        assert!(matches!(
-            down,
-            InputStep::MouseDown {
-                button: MouseButton::Left,
-                x: 320,
-                y: 240,
-                ..
+    fn mouse_hook_conversion_records_all_buttons_and_injected_flag_combinations() {
+        for flags in (0..=LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED).chain([u32::MAX]) {
+            for (down_message, up_message, mouse_data, expected_button) in [
+                (WM_LBUTTONDOWN, WM_LBUTTONUP, 0, MouseButton::Left),
+                (WM_RBUTTONDOWN, WM_RBUTTONUP, 0, MouseButton::Right),
+                (WM_MBUTTONDOWN, WM_MBUTTONUP, 0, MouseButton::Middle),
+                (
+                    WM_XBUTTONDOWN,
+                    WM_XBUTTONUP,
+                    XBUTTON1_VALUE << 16,
+                    MouseButton::X1,
+                ),
+                (
+                    WM_XBUTTONDOWN,
+                    WM_XBUTTONUP,
+                    XBUTTON2_VALUE << 16,
+                    MouseButton::X2,
+                ),
+            ] {
+                let mouse = MSLLHOOKSTRUCT {
+                    pt: POINT { x: -320, y: 240 },
+                    mouseData: mouse_data,
+                    flags,
+                    time: 123,
+                    dwExtraInfo: usize::MAX,
+                };
+                for (message, expected_down) in [(down_message, true), (up_message, false)] {
+                    let step =
+                        mouse_step_from_hook(message, &mouse).expect("supported button event");
+                    let (down, id, enabled, delay_ms, button, x, y) = match step {
+                        InputStep::MouseDown { id, enabled, delay_ms, button, x, y } =>
+                            (true, id, enabled, delay_ms, button, x, y),
+                        InputStep::MouseUp { id, enabled, delay_ms, button, x, y } =>
+                            (false, id, enabled, delay_ms, button, x, y),
+                        _ => panic!("unexpected mouse conversion for message {message:#x}, flags {flags:#x}"),
+                    };
+                    assert_eq!(down, expected_down);
+                    assert!(!id.is_empty());
+                    assert!(enabled);
+                    assert_eq!(delay_ms, 0);
+                    assert_eq!(button, expected_button);
+                    assert_eq!((x, y), (-320, 240));
+                }
             }
-        ));
-        assert!(matches!(
-            up,
-            InputStep::MouseUp {
-                button: MouseButton::Left,
-                x: 320,
-                y: 240,
-                ..
-            }
-        ));
-        assert!(matches!(
-            wheel,
-            InputStep::Wheel {
-                delta: 120,
-                x: 320,
-                y: 240,
-                ..
-            }
-        ));
+        }
     }
 
     #[test]
-    fn mouse_hook_conversion_ignores_injected_events() {
+    fn mouse_hook_conversion_ignores_unsupported_messages() {
         let mouse = MSLLHOOKSTRUCT {
             pt: POINT { x: 320, y: 240 },
             mouseData: 0,
@@ -1969,22 +1879,81 @@ mod tests {
             dwExtraInfo: 0,
         };
 
-        assert!(mouse_step_from_hook(WM_MOUSEMOVE, &mouse, true).is_none());
-        assert!(mouse_step_from_hook(WM_LBUTTONDOWN, &mouse, true).is_none());
-        assert!(mouse_step_from_hook(WM_MOUSEWHEEL, &mouse, true).is_none());
+        for message in [
+            0,
+            WM_KEYDOWN,
+            WM_MOUSEHWHEEL,
+            WM_LBUTTONDBLCLK,
+            WM_RBUTTONDBLCLK,
+            WM_MBUTTONDBLCLK,
+            WM_XBUTTONDBLCLK,
+            u32::MAX,
+        ] {
+            assert!(mouse_step_from_hook(message, &mouse).is_none());
+        }
     }
 
     #[test]
-    fn mouse_hook_conversion_respects_move_throttle_decision() {
-        let mouse = MSLLHOOKSTRUCT {
-            pt: POINT { x: 320, y: 240 },
-            mouseData: 0,
-            flags: 0,
-            time: 0,
-            dwExtraInfo: 0,
-        };
+    fn mouse_hook_conversion_records_short_rapid_and_repeated_moves_with_injected_flags() {
+        for flags in (0..=LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED).chain([u32::MAX]) {
+            let mut ids = std::collections::HashSet::new();
+            for (x, y) in [(-320, 240), (-319, 240), (-319, 240), (-319, 241)] {
+                let mouse = MSLLHOOKSTRUCT {
+                    pt: POINT { x, y },
+                    mouseData: 0,
+                    flags,
+                    time: 123,
+                    dwExtraInfo: usize::MAX,
+                };
+                match mouse_step_from_hook(WM_MOUSEMOVE, &mouse).expect("every mouse move") {
+                    InputStep::MouseMove {
+                        id,
+                        enabled,
+                        delay_ms,
+                        x: actual_x,
+                        y: actual_y,
+                    } => {
+                        assert!(ids.insert(id));
+                        assert!(enabled);
+                        assert_eq!(delay_ms, 0);
+                        assert_eq!((actual_x, actual_y), (x, y));
+                    }
+                    _ => panic!("mouse movement must produce a movement step"),
+                }
+            }
+        }
+    }
 
-        assert!(mouse_step_from_hook(WM_MOUSEMOVE, &mouse, false).is_none());
+    #[test]
+    fn mouse_hook_conversion_preserves_signed_wheel_delta_with_injected_flags() {
+        for flags in (0..=LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED).chain([u32::MAX]) {
+            for delta in [i16::MIN, -120, 0, 120, i16::MAX] {
+                let mouse = MSLLHOOKSTRUCT {
+                    pt: POINT { x: -320, y: 240 },
+                    mouseData: ((delta as u16 as u32) << 16) | 0xffff,
+                    flags,
+                    time: 123,
+                    dwExtraInfo: usize::MAX,
+                };
+                match mouse_step_from_hook(WM_MOUSEWHEEL, &mouse).expect("signed wheel event") {
+                    InputStep::Wheel {
+                        id,
+                        enabled,
+                        delay_ms,
+                        delta: actual_delta,
+                        x,
+                        y,
+                    } => {
+                        assert!(!id.is_empty());
+                        assert!(enabled);
+                        assert_eq!(delay_ms, 0);
+                        assert_eq!(actual_delta, delta as i32);
+                        assert_eq!((x, y), (-320, 240));
+                    }
+                    _ => panic!("mouse wheel must produce a wheel step"),
+                }
+            }
+        }
     }
 
     #[test]

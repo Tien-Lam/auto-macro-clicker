@@ -23,6 +23,11 @@ Expected unsigned local outputs:
 - `src-tauri/target/release/auto-macro-clicker.exe`
 - `src-tauri/target/release/bundle/nsis/Auto Macro Clicker_<version>_x64-setup.exe`
 
+Non-debug Windows builds use the GUI executable subsystem, so launching the app
+does not create an associated console window. Debug builds retain the console
+for development diagnostics; other platforms keep their existing entry-point
+behavior, including the `--amc-build-identity` probe used by macOS packaging.
+
 The installer is configured as a current-user install so users do not need Administrator access just to install the app. Native input automation still cannot bypass Windows integrity/UIPI restrictions; elevated target apps may require running Auto Macro Clicker elevated and are not guaranteed.
 
 The installer uses Tauri's WebView2 `downloadBootstrapper` mode. On a clean Windows machine without WebView2 already installed, installation requires network access so the bootstrapper can download the runtime.
@@ -74,7 +79,7 @@ Use `bundle.windows.signCommand` instead when the certificate is only available 
 - Run `bun run test`, `cargo test --manifest-path src-tauri/Cargo.toml`, and `bun run build`.
 - Record the opt-in Windows native-harness result separately from the live-desktop checklist in `docs/native-input-acceptance.md`. Do not represent automated evidence as a completed manual pass.
 - Use the reusable [Windows Installer Acceptance](windows-installer-acceptance.md) document for manual release evidence.
-- Run the unsigned `Windows Installer Smoke` workflow for the release tag or by manual dispatch. It installs, launches, checks local-data initialization, uninstalls, and uploads JSON evidence with the candidate installer.
+- Run the unsigned `Windows Installer Smoke` workflow for the release tag or by manual dispatch. It installs, requires the installed executable's PE subsystem to be Windows GUI (`2`) before launch, checks local-data initialization, uninstalls, and uploads JSON evidence with the candidate installer. This artifact check does not replace visually confirming that shortcut launch opens only the app window on a live Windows desktop.
 - Run the manual installer checklist on a clean Windows profile. The hosted smoke complements this check; it does not replace ordinary user validation.
 - For public distribution, sign both the executable and installer and verify both with `signtool verify /pa /all`. Record that result in the manual installer checklist; the hosted workflow does not manage signing credentials.
 - Attach the signed installer, checksum, and release notes to the GitHub release.
