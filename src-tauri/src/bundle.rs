@@ -184,7 +184,7 @@ fn profile_info(raw: &str) -> Result<ProfileInfo> {
                     )
                     .map_err(anyhow::Error::msg)?;
                 }
-                TriggerSpec::GamepadButton { device, button } => {
+                TriggerSpec::GamepadButton { device, button }
                     if device
                         .as_ref()
                         .is_some_and(|s| s.trim().is_empty() || s.len() > 512)
@@ -210,10 +210,9 @@ fn profile_info(raw: &str) -> Result<ProfileInfo> {
                                 | "DPadLeft"
                                 | "DPadRight"
                                 | "Unknown"
-                        )
-                    {
-                        bail!("unknown bundle gamepad trigger");
-                    }
+                        ) =>
+                {
+                    bail!("unknown bundle gamepad trigger");
                 }
                 _ => {}
             }
