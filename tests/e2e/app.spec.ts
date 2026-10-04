@@ -678,7 +678,7 @@ test("switches trigger modes and persists gamepad payload shape", async ({ page 
 
   await expect(page.getByText("Trigger bound")).toBeVisible();
   await expect(page.locator(".macro-item.selected .macro-meta")).toContainText("East");
-  await expect(page.getByLabel("Device")).toHaveCount(0);
+  await expect(page.getByLabel("Device", { exact: true })).toHaveCount(0);
   await expect(page.getByLabel("Button")).toHaveValue("East");
 
   await page.getByRole("button", { name: "manual" }).click();
@@ -742,7 +742,7 @@ test("shows and lets users replace an invalid stored gamepad binding", async ({ 
 test("keeps a legacy device-specific gamepad selector inactive until replaced", async ({ page }) => {
   await page.goto("/?mockLegacyNamedGamepad=1");
 
-  await expect(page.getByLabel("Device")).toHaveCount(0);
+  await expect(page.getByLabel("Device", { exact: true })).toHaveCount(0);
   await expect(page.locator(".status-bar")).toContainText("0/1 triggers");
   await expect(page.getByRole("alert")).toContainText(
     "device-specific gamepad triggers are not supported in V1",

@@ -324,7 +324,7 @@ function scanJson(raw: string): ParsedJsonMetadata["numberLexemes"] {
   return numberLexemes;
 }
 
-function validateIntegerLexemes(
+export function validateIntegerLexemes(
   numberLexemes: ParsedJsonMetadata["numberLexemes"],
 ): void {
   for (const number of numberLexemes) {

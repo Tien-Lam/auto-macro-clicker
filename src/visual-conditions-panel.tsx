@@ -1,5 +1,6 @@
 import { useId, useMemo } from "react";
 import { invoke } from "./ipc";
+import { useSessionRecovery } from "./session-recovery-provider";
 import { useVisualConditionsDraft } from "./visual-condition-drafts";
 import { parseVisualPlan, validateVisualAttachments } from "./visual-conditions";
 import type { VisualKey, VisualMatch, VisualOutcome, VisualPlan, VisualReference, VisualRule, VisualScope, VisualTarget } from "./visual-conditions";
@@ -19,6 +20,7 @@ function download(plan: VisualPlan) {
 export function VisualConditionsPanel({ macroKey, steps, target, disabled, emergencyGeneration }: {
   macroKey: VisualKey; steps: readonly { id: string; enabled: boolean }[]; target: VisualTarget; disabled: boolean; emergencyGeneration: number;
 }) {
+  const recovery = useSessionRecovery();
   const [{ plan, ruleId, area, busy, error, status, dirty }, updateDraft] = useVisualConditionsDraft(macroKey);
   const panelId = useId();
   const { platform, macroId } = macroKey;
@@ -78,7 +80,7 @@ export function VisualConditionsPanel({ macroKey, steps, target, disabled, emerg
     {attachmentError && <p className="field-error" role="alert">{attachmentError}. Retarget or remove the condition.</p>}
     <fieldset disabled={locked} className="visual-fields">
       <legend>Reference capture area</legend>
-      <div className="two-column">{(["x", "y", "width", "height"] as const).map((field) => <label className="field" key={field}><span>{field === "x" || field === "y" ? `Capture ${field.toUpperCase()}` : `Capture ${field}`}</span><input type="number" min={field === "width" || field === "height" ? 1 : undefined} value={area[field]} onChange={(event) => updateDraft({ area: { ...area, [field]: Number(event.target.value) } })} /></label>)}</div>
+      <div className="two-column">{(["x", "y", "width", "height"] as const).map((field) => <label className="field" key={field}><span>{field === "x" || field === "y" ? `Capture ${field.toUpperCase()}` : `Capture ${field}`}</span><input type="number" min={field === "width" || field === "height" ? 1 : undefined} value={area[field]} onChange={(event) => updateDraft({ area: { ...area, [field]: Number(event.target.value) }, dirty: true })} /></label>)}</div>
       {platform === "macos" && <button className="secondary-button" type="button" onClick={() => void perform(async () => {
         const granted = await invoke<boolean>("visual_capture_permission", { request: true }); updateDraft({ status: granted ? "Screen-capture permission granted." : "Screen Recording access is not granted. Enable it in macOS settings and restart if requested." });
       })}>Request screen-capture permission</button>}
@@ -110,7 +112,9 @@ export function VisualConditionsPanel({ macroKey, steps, target, disabled, emerg
     <div className="button-row">
       <button className="primary-button" disabled={locked || !dirty || Boolean(attachmentError)} onClick={() => void perform(async () => {
         const next = parseVisualPlan(plan); validateVisualAttachments(next, [...steps]);
-        await invoke("save_visual_conditions", { plan: next }); updateDraft({ dirty: false, status: "Visual conditions saved." });
+        await invoke("save_visual_conditions", { plan: next });
+        recovery.remove(`visual:${platform}:${macroId}`);
+        updateDraft({ dirty: false, sourcePlan: structuredClone(next), status: "Visual conditions saved." });
       })}>Save conditions</button>
       <button className="secondary-button" disabled={locked} onClick={() => { try { download(parseVisualPlan(plan)); } catch (error) { updateDraft({ error: String(error) }); } }}>Export conditions</button>
     </div>
@@ -120,7 +124,7 @@ export function VisualConditionsPanel({ macroKey, steps, target, disabled, emerg
         if (next.key.platform !== platform) throw new Error("Cannot import foreign-platform visual conditions");
         next.key = { platform, macroId }; updateDraft({ plan: next, ruleId: next.rules[0]?.id ?? "", dirty: true, status: "Imported into an unsaved draft. If macro import changed step IDs, retarget each Before action and branch destination, then save." }); });
     }} /></label>
-    <p className="playback-help">Conditions are saved and exported separately from macro files. Include both files when transferring a conditioned macro.</p>
+    <p className="playback-help">Ordinary macro JSON and condition JSON are separate files. Complete library bundles include saved conditions, but never unsaved drafts.</p>
     <p role="status" aria-live="polite">{busy ? "Working…" : status}{dirty && !busy ? " Unsaved condition changes." : ""}</p>
   </details>;
 }

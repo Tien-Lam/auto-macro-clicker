@@ -13,6 +13,7 @@ import {
 import { playbackAvailability, recordingAvailability } from "./capability-policy";
 import { parseShortcut, shortcutIdentity } from "./shortcut";
 import { schemaV2U32 } from "./types";
+import { macroBundleDigest, parseMacroBundleForMock, remapBundleEntry, validateBundleMetadata, type MacroBundle, type MacroBundleEntry, type MacroBundleImportResult, type MacroBundlePreview, type MacroBundleSelection } from "./macro-bundle";
 import type {
   CapabilityRequestKind,
   EmergencyStopHotkeyStatus,
@@ -23,6 +24,7 @@ import type {
   GamepadStatus,
   HotkeyRegistrationStatus,
   InactiveSchemaV2MacroSummary,
+  InactiveSchemaV1MacroSummary,
   InspectedSchemaV2MacroProfile,
   InputStep,
   MacroImportInspection,
@@ -45,6 +47,23 @@ import type {
 type CommandArgs = Record<string, unknown> | undefined;
 
 const emergencyStopHotkey = "Ctrl+Alt+Esc";
+let mockInactiveSchemaV1: (InactiveSchemaV1MacroSummary & { raw: string })[] = [];
+if (new URLSearchParams(window.location.search).has("mockPersistMacros")) {
+  mockInactiveSchemaV1 = JSON.parse(sessionStorage.getItem("mockInactiveSchemaV1") ?? "[]");
+}
+if (new URLSearchParams(window.location.search).has("mockForeignSchemaV1")) {
+  mockInactiveSchemaV1.push({ storageKey: "mock-v1:legacy-windows", schemaVersion: 1, platform: "windows", id: "legacy-windows", name: "Legacy Windows macro", reason: "Windows-native schema v1 is read-only on this host", raw: JSON.stringify({ id: "legacy-windows", name: "Legacy Windows macro", target: { kind: "window", hwnd: 42, process_id: 99, exe_name: "editor.exe", title: "Editor" }, trigger: { kind: "manual" }, playback: { repeatCount: 1, durationMs: null, initialDelayMs: 0, repeatDelayMs: 0, timingMode: "recorded", fixedStepDelayMs: 40 }, steps: [{ type: "wait", id: "wait", enabled: true, delay_ms: 0, duration_ms: 123 }], notes: "Legacy", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }) });
+}
+
+function inspectMockV1(raw: string): MacroProfile {
+  const profile = JSON.parse(raw);
+  const target = profile.target;
+  const steps = profile.steps.map((step: Record<string, unknown>) => {
+    const { delay_ms, scan_code, duration_ms, ...canonical } = step;
+    return { ...canonical, delayMs: step.delayMs ?? delay_ms, ...(step.type === "wait" ? { durationMs: step.durationMs ?? duration_ms } : {}), ...(["keyDown", "keyUp"].includes(String(step.type)) ? { scanCode: step.scanCode ?? scan_code, extended: step.extended ?? false } : {}) };
+  });
+  return { ...profile, schemaVersion: 1, target: target.kind === "window" ? { kind: "window", hwnd: target.hwnd, processId: target.processId ?? target.process_id, exeName: target.exeName ?? target.exe_name, exePath: target.exePath ?? target.exe_path ?? "", processStartedAt: target.processStartedAt ?? target.process_started_at ?? "", title: target.title } : target, steps };
+}
 const mockGamepadDeviceId = "GamepadId(0)";
 const defaultEmergencyStopHotkeyStatus = {
   hotkey: emergencyStopHotkey,
@@ -403,6 +422,84 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
   await new Promise((resolve) => window.setTimeout(resolve, commandDelay));
 
   switch (command) {
+    case "export_macro_bundle": {
+      const selections = args?.selections as MacroBundleSelection[];
+      if (!Array.isArray(selections) || !selections.length) throw new Error("Select macros to export.");
+      const entries: MacroBundleEntry[] = selections.map((selection, index) => {
+        if ((!selection.macroId) === (!selection.storageKey)) throw new Error("Choose exactly one bundle source identity.");
+        const active = selection.macroId ? mockMacros.find((macro) => macro.id === selection.macroId) : null;
+        const inactive = selection.storageKey ? [...mockInactiveSchemaV2, ...mockInactiveSchemaV1].find((macro) => macro.storageKey === selection.storageKey) : null;
+        if (!active && !inactive) throw new Error("Bundle export selection is stale; reload the library.");
+        const macro = active ? structuredClone(active) : inactive!.schemaVersion === 1 ? inspectMockV1(inactive!.raw) : JSON.parse(inactive!.raw) as InspectedSchemaV2MacroProfile;
+        const platform = macro.schemaVersion === 1 ? "windows" : (macro as InspectedSchemaV2MacroProfile).platform;
+        const key = { platform, macroId: macro.id } as VisualKey;
+        const raw = localStorage.getItem(`amc-visual:${platform}:${macro.id}`);
+        const plan = raw ? parseVisualPlan(JSON.parse(raw)) : { schemaVersion: 1 as const, key, rules: [] };
+        return { entryId: `entry-${index + 1}`, macro, visualConditions: plan, ...(selection.metadata ? { metadata: validateBundleMetadata(selection.metadata) } : {}) };
+      });
+      const bundle: MacroBundle = { format: "auto-macro-clicker-bundle", bundleVersion: 1, entries };
+      const raw = JSON.stringify(bundle, null, 2); await parseMacroBundleForMock(raw);
+      return raw as T;
+    }
+    case "preview_macro_bundle": {
+      const raw = args?.raw as string;
+      const bundle = await parseMacroBundleForMock(raw);
+      return { digest: await macroBundleDigest(raw), entries: bundle.entries.map((entry) => ({
+        entryId: entry.entryId, name: entry.macro.name, macroId: entry.macro.id,
+        schemaVersion: entry.macro.schemaVersion, platform: entry.visualConditions.key.platform,
+        stepCount: entry.macro.steps.length, conditionCount: entry.visualConditions.rules.length,
+        conflicts: [
+          ...([...mockMacros, ...mockInactiveSchemaV2, ...mockInactiveSchemaV1].some((macro) => macro.id === entry.macro.id) ? ["A stored macro already uses this ID"] : []),
+          ...([...mockMacros, ...mockInactiveSchemaV2, ...mockInactiveSchemaV1].some((macro) => macro.name === entry.macro.name) ? ["A stored macro already uses this name"] : []),
+        ], inactive: entry.macro.schemaVersion === 2 || mockPlatformCapabilities().platform !== "windows",
+        ...(entry.metadata ? { metadata: entry.metadata } : {}),
+      })), warnings: ["Import creates new Manual copies and does not restore target authority. Window targets require reselection."] } satisfies MacroBundlePreview as T;
+    }
+    case "import_macro_bundle": {
+      assertCurrentEmergencyGeneration(args);
+      if (mockRecording || mockFinalCandidateRecording.active || mockPlayback.state !== "idle") throw new Error("Stop recording and playback before importing a bundle.");
+      const raw = args?.raw as string; const bundle = await parseMacroBundleForMock(raw);
+      if (args?.expectedDigest !== await macroBundleDigest(raw)) throw new Error("Bundle preview is stale; preview again before import.");
+      const selected = args?.selectedEntryIds as string[];
+      if (!Array.isArray(selected) || !selected.length || new Set(selected).size !== selected.length || selected.some((id) => !bundle.entries.some((entry) => entry.entryId === id))) throw new Error("Invalid bundle import selection.");
+      assertCurrentEmergencyGeneration(args);
+      if (mockRecording || mockFinalCandidateRecording.active || mockPlayback.state !== "idle") throw new Error("Stop recording and playback before importing a bundle.");
+      const copies = bundle.entries.filter((entry) => selected.includes(entry.entryId)).map(remapBundleEntry);
+      if (copies.some((entry) => entry.macro.schemaVersion === 2) && mockStoreUsesV2 && !mockBackupAvailable) throw new Error("The schema v2 recovery backup is unavailable; the active store is unchanged.");
+      if (mockQuery.has("mockBundleImportFailure")) throw new Error("Bundle transaction failed; no macros or guards were imported.");
+      // Write guards before publishing any copy. Roll back all local writes on failure.
+      const keys: string[] = [];
+      try {
+        for (const copy of copies) {
+          const key = `amc-visual:${copy.visualConditions.key.platform}:${copy.macro.id}`;
+          if (localStorage.getItem(key) !== null) throw new Error("Bundle generated identity collision.");
+          localStorage.setItem(key, JSON.stringify(copy.visualConditions)); keys.push(key);
+        }
+        if (copies.some((copy) => copy.macro.schemaVersion === 2) && !mockStoreUsesV2) {
+          mockPreV2Macros = structuredClone(mockMacros); mockBackupAvailable = true;
+        }
+        const next = copies.filter((copy) => copy.macro.schemaVersion === 1 && mockPlatformCapabilities().platform === "windows").map((copy) => copy.macro as MacroProfile);
+        if (mockPersistMacrosEnabled()) sessionStorage.setItem("mockMacros", JSON.stringify([...next, ...mockMacros]));
+        mockMacros = [...next, ...mockMacros];
+      } catch (failure) {
+        for (const key of keys) localStorage.removeItem(key);
+        throw failure;
+      }
+      const imported = copies.map((copy) => {
+        const inactive = copy.macro.schemaVersion === 2 || mockPlatformCapabilities().platform !== "windows";
+        const storageKey = inactive ? `mock-v${copy.macro.schemaVersion}:${copy.macro.id}` : undefined;
+        if (copy.macro.schemaVersion === 1 && inactive) {
+          mockInactiveSchemaV1.push({ storageKey: storageKey!, schemaVersion: 1, platform: "windows", id: copy.macro.id, name: copy.macro.name, reason: "Windows-native schema v1 is read-only on this host", raw: JSON.stringify(copy.macro) });
+        } else if (inactive) {
+          const profile = copy.macro as InspectedSchemaV2MacroProfile;
+          mockInactiveSchemaV2.push({ storageKey: storageKey!, schemaVersion: 2, platform: profile.platform, id: profile.id, name: profile.name, reason: "Bundle import is inactive; reselect the target before any native use.", raw: JSON.stringify(profile) });
+          mockStoreUsesV2 = true;
+        }
+        return { entryId: copy.entryId, macroId: copy.macro.id, name: copy.macro.name, inactive, ...(storageKey ? { storageKey } : {}), ...(copy.metadata ? { metadata: copy.metadata } : {}) };
+      });
+      if (mockPersistMacrosEnabled()) sessionStorage.setItem("mockInactiveSchemaV1", JSON.stringify(mockInactiveSchemaV1));
+      return { imported, message: `Imported ${imported.length} new Manual ${imported.length === 1 ? "copy" : "copies"} with saved visual guards. Window targets require reselection.` } satisfies MacroBundleImportResult as T;
+    }
     case "get_visual_conditions": {
       const key=args?.key as VisualKey;
       const raw=localStorage.getItem(`amc-visual:${key.platform}:${key.macroId}`);
@@ -503,7 +600,7 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
     case "export_stored_macros": {
       const supported = JSON.stringify(mockMacros, null, 2);
       const supportedBody = supported.slice(1, -1).trim();
-      const rawEntries = mockInactiveSchemaV2.map((entry) => entry.raw);
+      const rawEntries = [...mockInactiveSchemaV2, ...mockInactiveSchemaV1].map((entry) => entry.raw);
       if (new URLSearchParams(window.location.search).has("mockUnsupportedStoredMacro")) {
         rawEntries.push(
           '{"schemaVersion":99,"id":"future-raw","huge":18446744073709551616}',
@@ -516,6 +613,18 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       return mockInactiveSchemaV2.map(({ raw: _raw, ...summary }) =>
         structuredClone(summary)
       ) as T;
+    case "list_inactive_schema_v1":
+      return mockInactiveSchemaV1.map(({ raw: _raw, ...summary }) => structuredClone(summary)) as T;
+    case "export_inactive_schema_v1": {
+      const source = mockInactiveSchemaV1.find((entry) => entry.storageKey === args?.storageKey);
+      if (!source) throw new Error("Inactive schema v1 source changed; reload the library.");
+      return source.raw as T;
+    }
+    case "inspect_inactive_schema_v1": {
+      const source = mockInactiveSchemaV1.find((entry) => entry.storageKey === args?.storageKey);
+      if (!source) throw new Error("Inactive schema v1 source changed; reload the library.");
+      return inspectMockV1(source.raw) as T;
+    }
     case "export_inactive_schema_v2": {
       const storageKey = args?.storageKey as string;
       const entry = mockInactiveSchemaV2.find((item) => item.storageKey === storageKey);

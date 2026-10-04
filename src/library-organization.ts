@@ -116,6 +116,25 @@ export function serializeLibraryMetadata(metadata: LibraryMetadata): string {
   return raw;
 }
 
+/** Validate an entire import before updating organization; never overwrite old entries. */
+export function mergeImportedLibraryMetadata(
+  metadata: LibraryMetadata,
+  entries: readonly { key: string; metadata: LibraryEntryMetadata }[],
+): LibraryMetadata {
+  const next = Object.assign(emptyLibraryMetadata(), metadata);
+  const keys = new Set<string>();
+  for (const entry of entries) {
+    if (!validEntryKey(entry.key) || keys.has(entry.key) ||
+      Object.prototype.hasOwnProperty.call(next, entry.key)) {
+      throw new Error("Imported organization must use distinct new library identities.");
+    }
+    keys.add(entry.key);
+    next[entry.key] = { favorite: entry.metadata.favorite, tags: normalizeLibraryTags(entry.metadata.tags) };
+  }
+  serializeLibraryMetadata(next);
+  return next;
+}
+
 export function organizeLibrary<T extends LibraryEntry>(
   entries: readonly T[],
   metadata: LibraryMetadata,
@@ -235,5 +254,22 @@ export function useLibraryOrganization() {
       ...entry, tags: normalizeLibraryTags(tags),
     })),
     removeMetadata: (key: string) => update(key, () => null),
+    importMetadata: (entries: readonly { key: string; metadata: LibraryEntryMetadata }[]): string | null => {
+      try {
+        const next = mergeImportedLibraryMetadata(currentMetadata.current, entries);
+        currentMetadata.current = next;
+        setMetadata(next);
+        const warning = loaded.writable ? persistLibraryMetadata({
+          getItem: (key) => window.localStorage.getItem(key),
+          setItem: (key, value) => window.localStorage.setItem(key, value),
+        }, next) : loaded.error;
+        setError(warning);
+        return warning;
+      } catch (failure) {
+        const warning = failure instanceof Error ? failure.message : "Imported library organization could not be updated.";
+        setError(warning);
+        return warning;
+      }
+    },
   };
 }

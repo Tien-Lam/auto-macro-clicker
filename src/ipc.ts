@@ -17,9 +17,20 @@ import type {
   TargetSelectionOutcome,
 } from "./types";
 import { parsePlatformCapabilitySnapshot } from "./capability-policy";
+import type { MacroBundleImportResult, MacroBundlePreview, MacroBundleSelection } from "./macro-bundle";
 
 type CommandArgs = Record<string, unknown> | undefined;
 type ViteImportMeta = ImportMeta & { readonly env: { readonly DEV: boolean } };
+
+export function exportMacroBundle(selections: MacroBundleSelection[]): Promise<string> {
+  return invoke("export_macro_bundle", { selections });
+}
+export function previewMacroBundle(raw: string): Promise<MacroBundlePreview> {
+  return invoke("preview_macro_bundle", { raw });
+}
+export function importMacroBundle(raw: string, selectedEntryIds: string[], expectedDigest: string, expectedEmergencyGeneration: number): Promise<MacroBundleImportResult> {
+  return invoke("import_macro_bundle", { raw, selectedEntryIds, expectedDigest, expectedEmergencyGeneration });
+}
 
 function shouldUseBrowserMock(): boolean {
   return (import.meta as ViteImportMeta).env.DEV && !("__TAURI_INTERNALS__" in window);
@@ -48,6 +59,18 @@ export async function listen<T>(
 
 export function listInactiveSchemaV2(): Promise<InactiveSchemaV2MacroSummary[]> {
   return invoke("list_inactive_schema_v2");
+}
+
+export function listInactiveSchemaV1(): Promise<import("./types").InactiveSchemaV1MacroSummary[]> {
+  return invoke("list_inactive_schema_v1");
+}
+
+export function exportInactiveSchemaV1(storageKey: string): Promise<string> {
+  return invoke("export_inactive_schema_v1", { storageKey });
+}
+
+export function inspectInactiveSchemaV1(storageKey: string): Promise<import("./types").MacroProfile> {
+  return invoke("inspect_inactive_schema_v1", { storageKey });
 }
 
 export function importSchemaV2(raw: string): Promise<SchemaV2ImportSummary> {

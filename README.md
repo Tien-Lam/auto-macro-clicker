@@ -37,6 +37,8 @@ See [Testing](docs/TESTING.md) for focused checks and the interactive native-inp
 - Duplicate macros with their saved visual conditions and a manual (unbound) trigger.
 - Inspect advisory pre-run diagnostics and scheduled duration estimates without sending input.
 - Organize the local library with tags, favorites, multi-word search, and sorting.
+- Recover unsaved editor and visual-condition drafts explicitly after a restart.
+- Transfer macro profiles and their saved visual conditions together in a complete bundle, with an import preview and new-copy identities.
 - Switch between persistent light, dark, and OLED themes.
 - Keep one app instance per desktop user so local macro writes cannot race.
 - Release held replay input and stop recording hooks during normal application shutdown.
@@ -60,11 +62,26 @@ including disabled steps. Wait actions use their duration only; recorded input
 delays do not affect fixed-timing playback. Diagnostics are advisory, not proof
 of native access, target readiness, input delivery, or safe playback.
 
-Tags and favorites stay in this device's renderer storage and are not included
-in macro exports. Invalid or newer organization data is preserved; the UI warns
+Tags and favorites stay in this device's renderer storage. Ordinary macro JSON
+exports do not include them; complete bundles can optionally include organization.
+Invalid or newer organization data is preserved; the UI warns
 when organization changes are session-only. On a Mac, local schema-v2 draft
 editing remains export-only and does not activate or rewrite stored profiles;
 foreign-platform profiles remain read-only.
+
+Session recovery is device-local and requires an explicit Restore or Discard.
+Restoring a draft does not save macro data or visual conditions, restore trigger
+registrations, grant native access, or resume recording/playback. Changed or
+missing source data is reported instead of silently overwritten. Already saved
+timeline edits remain in the ordinary macro store independently of recovery.
+
+Complete bundles include saved profiles and visual references, not unsaved
+drafts. Review the import preview and select the entries to import as new copies;
+existing macros are never replaced. Imported triggers are manual, schema-v2
+profiles remain inactive, and selected-window targets must be reselected before
+native use. Bundle files may contain recorded input, target metadata, and captured
+pixels; share them only with people you trust. Existing macro JSON and separate
+condition exports remain available.
 
 ## Windows boundaries
 

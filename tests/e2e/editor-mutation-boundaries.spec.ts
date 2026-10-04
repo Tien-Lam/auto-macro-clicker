@@ -37,7 +37,7 @@ test("same-ID import replaces the profile and invalidates prior undo and redo", 
       { id: "replacement-wait", type: "wait", enabled: true, delayMs: 0, durationMs: 444 },
     ] };
   });
-  await page.locator('.sidebar input[type="file"]').setInputFiles({ name: "replacement.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(replacement)) });
+  await page.getByLabel("Import macro JSON", { exact: true }).setInputFiles({ name: "replacement.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(replacement)) });
   await expect(page.getByRole("heading", { name: "Replacement imported macro" })).toBeVisible();
   await expect(page.locator(".timeline-row")).toHaveCount(1);
   await expect(page.getByRole("button", { name: "Undo timeline edit" })).toBeDisabled();

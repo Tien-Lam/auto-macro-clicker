@@ -455,6 +455,7 @@ impl VisualStore {
         Ok(plan)
     }
     pub fn save(&self, plan: Plan) -> Result<(), String> {
+        crate::bundle::ensure_no_pending_transaction(&self.path).map_err(|e| e.to_string())?;
         plan.validate()?;
         let _gate = self.gate.lock();
         let mut file = self.read()?;
@@ -486,6 +487,34 @@ impl VisualStore {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         crate::storage::atomic_write(&self.path, &bytes).map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
+    /// Stage fresh-key plans while preserving opaque companion entries verbatim.
+    pub(crate) fn stage_bundle(&self, plans: &[Plan]) -> Result<Vec<u8>, String> {
+        let _gate = self.gate.lock();
+        let mut file = self.read()?;
+        for plan in plans {
+            plan.validate()?;
+            let key = plan.key.storage_key()?;
+            if file.entries.contains_key(&key) {
+                return Err("bundle visual identity collision; retry import".into());
+            }
+            if !plan.rules.is_empty() {
+                file.entries.insert(
+                    key,
+                    serde_json::value::to_raw_value(plan).map_err(|e| e.to_string())?,
+                );
+            }
+        }
+        let bytes = serde_json::to_vec_pretty(&file).map_err(|e| e.to_string())?;
+        if bytes.len() as u64 > MAX_STORE_BYTES {
+            return Err("visual-condition store exceeds size limit".into());
+        }
+        Ok(bytes)
     }
 }
 

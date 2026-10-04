@@ -83,7 +83,7 @@ export function LibraryMetadataEditor({
       </label>
       <button type="button" className="secondary-button" disabled={draftTags === savedTags}
         onClick={applyTags}>Apply tags</button>
-      <p id={helpId} className="field-help">Comma-separated tags. Favorites and tags stay on this device; they are not included in exports.</p>
+      <p id={helpId} className="field-help">Comma-separated tags. Favorites and tags stay on this device. Ordinary macro JSON omits organization; complete bundles can optionally include it.</p>
       {error && <p id={errorId} className="field-error" role="alert">{error}</p>}
     </fieldset>
   );

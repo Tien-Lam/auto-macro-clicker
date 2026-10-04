@@ -1,3 +1,4 @@
+mod bundle;
 #[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
 mod final_candidate;
 mod lifecycle;
@@ -945,7 +946,56 @@ fn final_candidate_macos_recording_status(
 
 #[tauri::command]
 fn export_stored_macros(state: State<'_, AppState>) -> Result<String, String> {
+    let _transaction = state.macro_transaction_gate.lock();
     state.store.export_json().map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn export_macro_bundle(
+    state: State<'_, AppState>,
+    selections: Vec<bundle::Selection>,
+) -> Result<String, String> {
+    let _admission = state.record_play_gate.lock();
+    let _transaction = state.macro_transaction_gate.lock();
+    ensure_visual_idle(&state)?;
+    bundle::export(&state.store, &state.visual_store, selections).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn preview_macro_bundle(
+    state: State<'_, AppState>,
+    raw: String,
+) -> Result<bundle::Preview, String> {
+    let _transaction = state.macro_transaction_gate.lock();
+    bundle::preview(&state.store, &raw).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn import_macro_bundle(
+    state: State<'_, AppState>,
+    raw: String,
+    selected_entry_ids: Vec<String>,
+    expected_digest: String,
+    expected_emergency_generation: u64,
+) -> Result<bundle::ImportResult, String> {
+    let _admission = state.record_play_gate.lock();
+    let _transaction = state.macro_transaction_gate.lock();
+    ensure_visual_idle(&state)?;
+    let _commit = state.emergency_commit_gate.lock();
+    ensure_emergency_command_current(expected_emergency_generation, &state)?;
+    bundle::import_guarded(
+        &state.store,
+        &state.visual_store,
+        &raw,
+        selected_entry_ids,
+        &expected_digest,
+        || {
+            ensure_app_running(&state).map_err(anyhow::Error::msg)?;
+            ensure_emergency_command_current(expected_emergency_generation, &state)
+                .map_err(anyhow::Error::msg)
+        },
+    )
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -953,6 +1003,38 @@ fn list_inactive_schema_v2(
     state: State<'_, AppState>,
 ) -> Result<Vec<InactiveSchemaV2MacroSummary>, String> {
     Ok(state.store.list_inactive_schema_v2())
+}
+
+#[tauri::command]
+fn list_inactive_schema_v1(
+    state: State<'_, AppState>,
+) -> Result<Vec<storage::InactiveSchemaV1MacroSummary>, String> {
+    let _transaction = state.macro_transaction_gate.lock();
+    Ok(state.store.list_inactive_schema_v1())
+}
+
+#[tauri::command]
+fn inspect_inactive_schema_v1(
+    state: State<'_, AppState>,
+    storage_key: String,
+) -> Result<MacroProfile, String> {
+    let _transaction = state.macro_transaction_gate.lock();
+    state
+        .store
+        .inspect_inactive_schema_v1(&storage_key)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn export_inactive_schema_v1(
+    state: State<'_, AppState>,
+    storage_key: String,
+) -> Result<String, String> {
+    let _transaction = state.macro_transaction_gate.lock();
+    state
+        .store
+        .export_inactive_schema_v1(&storage_key)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -2205,6 +2287,7 @@ fn get_visual_conditions(
 #[tauri::command]
 fn save_visual_conditions(state: State<'_, AppState>, plan: visual::Plan) -> Result<(), String> {
     let _gate = state.record_play_gate.lock();
+    let _transaction = state.macro_transaction_gate.lock();
     ensure_visual_idle(&state)?;
     state.visual_store.save(plan)
 }
@@ -2278,6 +2361,7 @@ pub fn run() {
         .plugin(tauri_plugin_store::Builder::new().build())
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
+            bundle::recover(&data_dir)?;
             let store = MacroStore::open(data_dir.join("macros.json"))?;
             let visual_store = visual::VisualStore::new(data_dir.join("visual-conditions.json"));
             let state = AppState::new(store, visual_store, app.handle().clone())
@@ -2295,8 +2379,14 @@ pub fn run() {
             capture_visual_reference,
             test_visual_condition,
             list_macros,
+            export_macro_bundle,
+            preview_macro_bundle,
+            import_macro_bundle,
             export_stored_macros,
             list_inactive_schema_v2,
+            list_inactive_schema_v1,
+            export_inactive_schema_v1,
+            inspect_inactive_schema_v1,
             export_inactive_schema_v2,
             inspect_inactive_schema_v2,
             import_schema_v2,
