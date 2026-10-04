@@ -141,11 +141,19 @@ test.describe("WCAG 2.2 AA accessibility gate", () => {
   });
 
   test("audits empty, recording, and error presentation states", async ({ page }) => {
-    await page.goto("/");
+    // Keep creation asynchronous so the audit cannot accidentally measure the
+    // previous macro or straddle the shared save lock's disabled/enabled states.
+    await page.goto("/?mockProfileMutationDelayMs=750");
     await page.getByTitle("Create macro").click();
+    await expect(page.getByRole("heading", { name: "Macro 2", exact: true })).toBeVisible();
+    await expect(page.getByLabel("Name", { exact: true })).toHaveValue("Macro 2");
+    await expect(page.getByLabel("Name", { exact: true })).toBeEnabled();
+    await expect(page.locator(".timeline-empty")).toContainText("add the first step");
     await assertNoAutomatedWcagViolations(page, "empty macro workspace");
 
     await page.getByRole("button", { name: "Record", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Stop Rec", exact: true })).toBeEnabled();
+    await expect(page.getByRole("button", { name: "Discard", exact: true })).toBeEnabled();
     await assertNoAutomatedWcagViolations(page, "active recording workspace");
     await page.getByRole("button", { name: "Discard", exact: true }).click();
 

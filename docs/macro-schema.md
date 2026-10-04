@@ -3,8 +3,10 @@
 Macro JSON uses `schemaVersion` for compatibility. The current version is `1`.
 
 Schema version 2 platform contracts and strict inactive storage are defined
-below, but the editable/runtime schema remains version 1. Before the first valid
-v2 entry can change the store, the backend protects the exact pre-upgrade file.
+below, but the storage-activated editable/runtime schema remains version 1.
+Local Mac v2 profiles additionally support validated, export-only drafts without
+activating or rewriting their stored entries. Before the first valid v2 entry
+can change the store, the backend protects the exact pre-upgrade file.
 
 ## Visual-condition companion data
 
@@ -129,10 +131,17 @@ floating-point domains understood by the current application.
 
 A stored entry that passes the complete strict schema-v2 validator is also shown
 in the library through display-only metadata: name, ID, schema, platform, and the
-reason it is inactive. Selecting it opens a read-only identification view where
-Record, Run, trigger binding, native-key editing, and deletion are unavailable.
+reason it is inactive. Foreign-platform profiles remain read-only. On a Mac,
+explicit inspection of a known local Mac profile opens a validated export-only
+draft with input editing, undo/redo, duplication/copy/paste, and bulk timing
+previews. Draft changes do not save, activate, delete, or rewrite the stored
+profile; editing does not enable ordinary playback, recording, or triggers.
+Native development validation uses separate explicit capability gates, not
+storage activation or permission inferred from an edit.
+
 The per-profile export command addresses the entry through a verified opaque
-storage key and returns its retained raw JSON exactly. Entries with unknown or
+storage key and returns its retained raw JSON exactly; draft export is a separate
+action that serializes validated in-memory changes. Entries with unknown or
 malformed behavior never become renderer profile objects and remain export-all
 only.
 
@@ -269,8 +278,9 @@ already representable as unsupported raw JSON.
 
 The Rust and TypeScript contracts intentionally exist before schema v2 is made
 current. Backup, strict import, and read-only foreign-profile identification are
-enabled without activating v2. Full-profile migration and editing remain future
-work; all runtime profiles are still version 1 and Windows-native.
+enabled without activating v2. Local Mac draft editing remains export-only;
+full-profile migration and storage activation remain future work. The ordinary
+storage-backed runtime profiles are still version 1 and Windows-native.
 
 ### Pointer topology
 
@@ -420,11 +430,12 @@ may still fail registration when the platform backend cannot safely register its
 modifier combination; that failure remains visible instead of changing the
 stored shortcut.
 
-Schema version 2 is still runtime-inactive. A strictly valid known v2 import,
+Schema version 2 is still storage/runtime-inactive. A strictly valid known v2 import,
 whether native or foreign to the current host, is appended as an exact raw entry
-with `active: false`; it is excluded from editing, playback, recording, and
-triggers. Display-only library summaries do not expose the raw native payload to
-editable renderer models. Its original ID and JSON are retained because this
+with `active: false`; it is excluded from storage-backed editing, ordinary
+playback, recording, and triggers. Library summaries expose display-only metadata;
+local Mac draft inspection is a separate strict boundary, not activation. Its
+original ID and JSON are retained because this
 boundary does not normalize inactive data. Per-profile export returns the exact
 raw object, and export-all emits it as a retained raw entry, including numeric
 lexemes. Import rejects an ID already used by either an editable profile or a
