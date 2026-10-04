@@ -29,6 +29,7 @@ import {
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   exportInactiveSchemaV2,
+  exportInactiveSchemaV1,
   getFinalCandidateGateState,
   getPlatformCapabilities,
   importSchemaV2,
@@ -36,14 +37,19 @@ import {
   invoke,
   listen,
   listInactiveSchemaV2,
+  listInactiveSchemaV1,
   openPlatformCapabilitySettings,
   reportRendererReady,
   requestPlatformCapability,
   retryInputCleanup,
 } from "./ipc";
 import { InactiveSchemaV2Workspace } from "./inactive-schema-v2-workspace";
+import { InactiveSchemaV1Workspace } from "./inactive-schema-v1-workspace";
+import { MacroBundlePanel } from "./macro-bundle-panel";
 import { VisualConditionsPanel } from "./visual-conditions-panel";
 import { VisualConditionsDraftProvider } from "./visual-condition-drafts";
+import { SessionRecoveryPanel, SessionRecoveryProvider, useSessionRecovery } from "./session-recovery-provider";
+import { editorConfiguration, recoverySourceRevision } from "./session-recovery";
 import { TimelineEditingTools } from "./timeline-editing-tools";
 import { MacroDiagnosticsPanel } from "./macro-diagnostics-panel";
 import { LibraryControls, LibraryMetadataEditor } from "./library-controls";
@@ -209,13 +215,23 @@ const disabledFinalCandidateGate: FinalCandidateGateState = {
 };
 
 export default function App() {
-  return <VisualConditionsDraftProvider><Workbench /></VisualConditionsDraftProvider>;
+  return <SessionRecoveryProvider><VisualConditionsDraftProvider><Workbench /></VisualConditionsDraftProvider></SessionRecoveryProvider>;
 }
 
 function Workbench() {
+  const [bundleBusy, setBundleBusy] = useState(false);
+  const bundleBusyRef = useRef(false);
+  const recovery = useSessionRecovery();
+  const { capture: captureRecovery, remove: removeRecovery, markConflict } = recovery;
+  const recoveryActiveRef = useRef(recovery.active);
+  recoveryActiveRef.current = recovery.active;
+  const storedProfiles = useRef(new Map<string, MacroProfile>());
+  const appliedRecovery = useRef(new Set<string>());
+  const restoredVisualTargets = useRef(new Set<string>());
+  const [recoveryTargetRequired, setRecoveryTargetRequired] = useState<ReadonlySet<string>>(() => new Set());
   const [macros, setMacros] = useState<MacroProfile[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [inactiveSchemaV2, setInactiveSchemaV2] = useState<InactiveSchemaV2MacroSummary[]>([]);
+  const [inactiveSchemaV2, setInactiveSchemaV2] = useState<(InactiveSchemaV2MacroSummary | import("./types").InactiveSchemaV1MacroSummary)[]>([]);
   const [selectedInactiveKey, setSelectedInactiveKey] = useState<string | null>(null);
   const [targets, setTargets] = useState<TargetWindow[]>([]);
   const [workspaceHydrated, setWorkspaceHydrated] = useState(false);
@@ -238,6 +254,8 @@ function Workbench() {
   const [selectedStepIds, setSelectedStepIds] = useState<Set<string>>(new Set());
   const [stepEditor, setStepEditor] = useState<StepEditorContext | null>(null);
   const [stepDraft, setStepDraft] = useState<InputStep | null>(null);
+  const stepEditorSourceId = useRef<string | null>(null);
+  const restoredStepIds = useRef(new Set<string>());
   const [stepEditorError, setStepEditorError] = useState<string | null>(null);
   const [stepSavePending, setStepSavePending] = useState(false);
   const stepMutationPending = useRef(false);
@@ -354,6 +372,35 @@ function Workbench() {
     if (selectedInactive) return null;
     return macros.find((item) => item.id === selectedId) ?? macros[0] ?? null;
   }, [macros, selectedId, selectedInactive]);
+  const recoveredTargetUnsafe = Boolean(selected && recoveryTargetRequired.has(selected.id));
+
+  useEffect(() => {
+    if (!workspaceHydrated) return;
+    for (const id of [...appliedRecovery.current]) {
+      if (recovery.active.has(id)) continue;
+      const sourceId = id.slice(id.indexOf(":") + 1);
+      const source = storedProfiles.current.get(sourceId);
+      appliedRecovery.current.delete(id);
+      if (source) setMacros((items) => items.map((macro) => macro.id === sourceId
+        ? id.startsWith("timeline:") ? { ...macro, steps: structuredClone(source.steps) } : { ...macro, ...editorConfiguration(source) } : macro));
+      if (![...recovery.active.values()].some((item) => item.entry.sourceId === sourceId && item.restored && !item.conflict)) {
+        setRecoveryTargetRequired((current) => { const next = new Set(current); next.delete(sourceId); return next; });
+      }
+    }
+    for (const { entry, restored, conflict } of recovery.active.values()) {
+      if (entry.kind === "visual" && entry.draft.plan.key.platform === "windows" && restored && !conflict && !restoredVisualTargets.current.has(entry.id)) {
+        restoredVisualTargets.current.add(entry.id);
+        setRecoveryTargetRequired((current) => new Set([...current, entry.sourceId]));
+      }
+      if ((entry.kind !== "configuration" && entry.kind !== "timeline") || !restored || conflict || appliedRecovery.current.has(entry.id)) continue;
+      const source = storedProfiles.current.get(entry.sourceId);
+      if (!source || recoverySourceRevision(source) !== entry.sourceRevision) continue;
+      appliedRecovery.current.add(entry.id);
+      setMacros((items) => items.map((macro) => macro.id === source.id ? entry.kind === "configuration" ? { ...macro, ...structuredClone(entry.draft) } : { ...macro, steps: structuredClone(entry.draft) } : macro));
+      setRecoveryTargetRequired((current) => new Set([...current, source.id]));
+      setSelectedInactiveKey(null); setSelectedId(source.id);
+    }
+  }, [recovery.active, workspaceHydrated]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -369,6 +416,43 @@ function Workbench() {
     setActiveInsertionIndex(null);
     setTimelineHistory(createEditorHistory<InputStep[]>());
   }, [selected?.id]);
+
+  // Keep editor drafts in the app-owned session when a workspace is switched.
+  useEffect(() => {
+    if (!selected || selected.id !== stepEditorSourceId.current || !stepDraft || !stepEditor) return;
+    const source = storedProfiles.current.get(selected.id);
+    if (!source) return;
+    if (stepEditor.mode === "edit" && JSON.stringify(source.steps.find((step) => step.id === stepDraft.id)) === JSON.stringify(stepDraft)) {
+      removeRecovery(`step:${selected.id}`); return;
+    }
+    captureRecovery({ id: `step:${selected.id}`, kind: "step", sourceId: selected.id, sourceRevision: recoverySourceRevision(source),
+      label: source.name, draft: { step: stepDraft, editor: stepEditor } });
+  }, [selected, stepDraft, stepEditor, captureRecovery, removeRecovery]);
+
+  useEffect(() => {
+    if (!selected || !workspaceHydrated) return;
+    const item = recovery.active.get(`step:${selected.id}`);
+    if (!item && restoredStepIds.current.delete(selected.id)) {
+      stepEditorSourceId.current = null;
+      setStepDraft(null); setStepEditor(null);
+      if (![...recovery.active.values()].some((draft) => draft.entry.sourceId === selected.id && draft.restored && !draft.conflict)) {
+        setRecoveryTargetRequired((current) => { const next = new Set(current); next.delete(selected.id); return next; });
+      }
+      return;
+    }
+    if (stepEditor) return;
+    if (item?.entry.kind !== "step" || item.conflict) return;
+    const source = storedProfiles.current.get(selected.id);
+    if (!source || recoverySourceRevision(source) !== item.entry.sourceRevision) return;
+    stepEditorSourceId.current = selected.id;
+    if (item.restored && !restoredStepIds.current.has(selected.id)) {
+      restoredStepIds.current.add(selected.id);
+      setRecoveryTargetRequired((current) => new Set([...current, selected.id]));
+      return;
+    }
+    if (recoveryTargetRequired.has(selected.id)) return;
+    setStepDraft(structuredClone(item.entry.draft.step)); setStepEditor(item.entry.draft.editor);
+  }, [selected?.id, workspaceHydrated, recovery.active, recoveryTargetRequired]);
 
   useEffect(() => {
     setActiveInsertionIndex((current) =>
@@ -391,6 +475,9 @@ function Workbench() {
     : selected ? libraryEntryKey({ kind: "active", id: selected.id }) : null;
 
   const setSelectedMacro = useCallback((next: MacroProfile) => {
+    storedProfiles.current.set(next.id, structuredClone(next));
+    removeRecovery(`configuration:${next.id}`);
+    removeRecovery(`timeline:${next.id}`);
     setMacros((items) => {
       const exists = items.some((item) => item.id === next.id);
       if (!exists) return [next, ...items];
@@ -398,20 +485,28 @@ function Workbench() {
     });
     setSelectedInactiveKey(null);
     setSelectedId(next.id);
-  }, []);
+  }, [removeRecovery]);
 
   const patchSelected = useCallback(
     (updater: (macro: MacroProfile) => MacroProfile) => {
       if (!selected) return;
+      const next = { ...updater(selected), updatedAt: new Date().toISOString() };
+      const source = storedProfiles.current.get(selected.id);
+      if (source && JSON.stringify(editorConfiguration(source)) !== JSON.stringify(editorConfiguration(next))) {
+        captureRecovery({ id: `configuration:${selected.id}`, kind: "configuration", sourceId: selected.id, sourceRevision: recoverySourceRevision(source), label: source.name, draft: editorConfiguration(next) });
+      } else removeRecovery(`configuration:${selected.id}`);
+      if (source && JSON.stringify(source.steps) !== JSON.stringify(next.steps)) {
+        captureRecovery({ id: `timeline:${selected.id}`, kind: "timeline", sourceId: selected.id, sourceRevision: recoverySourceRevision(source), label: source.name, draft: next.steps });
+      } else removeRecovery(`timeline:${selected.id}`);
       setMacros((items) =>
         items.map((item) =>
           item.id === selected.id
-            ? { ...updater(item), updatedAt: new Date().toISOString() }
+            ? next
             : item,
         ),
       );
     },
-    [selected],
+    [selected, captureRecovery, removeRecovery],
   );
 
   const applyPlatformCapabilities = useCallback((snapshot: PlatformCapabilitySnapshot) => {
@@ -487,7 +582,7 @@ function Workbench() {
     } finally {
       setNativeStatusPending(false);
     }
-  }, [applyPlatformCapabilities, showError, showStatus]);
+  }, [applyPlatformCapabilities, showError, showStatus, markConflict]);
 
   const load = useCallback(async () => {
     const loadRevision = ++workspaceLoadRevision.current;
@@ -517,7 +612,7 @@ function Workbench() {
         }
       }),
       invoke<MacroProfile[]>("list_macros"),
-      listInactiveSchemaV2(),
+      Promise.all([listInactiveSchemaV2(), listInactiveSchemaV1()]).then(([v2, v1]) => [...v2, ...v1]),
       invoke<GamepadStatus>("gamepad_status"),
       invoke<HotkeyRegistrationStatus[]>("list_hotkey_statuses"),
       invoke<PlaybackStatus>("playback_status"),
@@ -544,7 +639,27 @@ function Workbench() {
           )
         : [recordingMacro, ...loadedMacros]
       : loadedMacros;
-    setMacros(hydratedMacros);
+    storedProfiles.current = new Map(loadedMacros.map((macro) => [macro.id, structuredClone(macro)]));
+    const carried = hydratedMacros.map((macro) => {
+      const item = recoveryActiveRef.current.get(`configuration:${macro.id}`);
+      if (item?.entry.kind !== "configuration" || item.conflict) return macro;
+      if (item.entry.sourceRevision !== recoverySourceRevision(macro)) {
+        markConflict(item.entry.id, "The stored source macro changed while the workspace reloaded.");
+        return macro;
+      }
+      return { ...macro, ...structuredClone(item.entry.draft) };
+    });
+    const carriedWithTimeline = carried.map((macro) => {
+      const item = recoveryActiveRef.current.get(`timeline:${macro.id}`);
+      const source = loadedMacros.find((source) => source.id === macro.id);
+      if (item?.entry.kind !== "timeline" || item.conflict || !source) return macro;
+      if (item.entry.sourceRevision !== recoverySourceRevision(source)) { markConflict(item.entry.id, "The stored source timeline changed while the workspace reloaded."); return macro; }
+      return { ...macro, steps: structuredClone(item.entry.draft) };
+    });
+    for (const item of recoveryActiveRef.current.values()) {
+      if ((item.entry.kind === "configuration" || item.entry.kind === "timeline" || item.entry.kind === "step") && !loadedMacros.some((macro) => macro.id === item.entry.sourceId)) markConflict(item.entry.id, "The stored source macro was deleted.");
+    }
+    setMacros(carriedWithTimeline);
     setTimelineHistory(createEditorHistory<InputStep[]>());
     setInactiveSchemaV2(loadedInactiveSchemaV2);
     setSelectedInactiveKey((current) =>
@@ -833,6 +948,8 @@ function Workbench() {
 
   const persistProfileCommand = useCallback(
     async (command: "save_macro" | "bind_trigger" | "unbind_trigger", macro: MacroProfile, message: string) => {
+      if (bundleBusyRef.current) throw new Error("Wait for the complete bundle operation to finish.");
+      if (recoveryTargetRequired.has(macro.id)) throw new Error("Explicitly reselect a target before saving or binding a recovered draft.");
       if (stepMutationPending.current) throw new Error("Wait for the current macro change to finish.");
       stepMutationPending.current = true;
       setStepSavePending(true);
@@ -849,7 +966,7 @@ function Workbench() {
         setStepSavePending(false);
       }
     },
-    [setSelectedMacro, showError, showStatus],
+    [setSelectedMacro, showError, showStatus, recoveryTargetRequired],
   );
   const persistMacro = (macro: MacroProfile) => persistProfileCommand("save_macro", macro, "Saved");
 
@@ -876,7 +993,7 @@ function Workbench() {
   };
 
   const duplicateMacro = async () => {
-    if (!selected || stepMutationPending.current || macroEditingLocked || playback.state !== "idle") return;
+    if (!selected || recoveredTargetUnsafe || stepMutationPending.current || macroEditingLocked || playback.state !== "idle") return;
     stepMutationPending.current = true;
     setStepSavePending(true);
     let copiedConditionsKey: { platform: "windows"; macroId: string } | null = null;
@@ -909,6 +1026,8 @@ function Workbench() {
   };
 
   const toggleRecording = async (requestedEdit: RecordingEdit = { kind: "replaceAll" }) => {
+    if (bundleBusyRef.current && !recording) return;
+    if (recoveredTargetUnsafe) { showError("Explicitly reselect a target before recording a recovered draft."); return; }
     if (!selected) {
       await createMacro();
       return;
@@ -1073,6 +1192,8 @@ function Workbench() {
   };
 
   const playSelected = async () => {
+    if (bundleBusyRef.current) throw new Error("Wait for the complete bundle operation to finish.");
+    if (recoveredTargetUnsafe) throw new Error("Explicitly reselect a target before running a recovered draft.");
     if (!selected) return;
     const mutation = ++playbackStartVersion.current;
     setPlaybackPending(true);
@@ -1164,6 +1285,7 @@ function Workbench() {
       }
     }
     patchSelected((macro) => ({ ...macro, target }));
+    if (selected) setRecoveryTargetRequired((current) => { const next = new Set(current); next.delete(selected.id); return next; });
   };
 
   const updateStep = (stepId: string, patch: Partial<InputStep>) => {
@@ -1176,6 +1298,7 @@ function Workbench() {
   };
 
   const commitSteps = async (steps: InputStep[], successMessage: string, historyAction?: "undo" | "redo"): Promise<boolean> => {
+    if (recoveredTargetUnsafe) { showError("Explicitly reselect a target before saving recovered changes."); return false; }
     if (!selected || stepMutationPending.current || macroEditingLocked || playbackPending || playback.state !== "idle") return false;
     stepMutationPending.current = true;
     setStepSavePending(true);
@@ -1234,12 +1357,14 @@ function Workbench() {
   };
 
   const openStepEditor = (step: InputStep) => {
+    stepEditorSourceId.current = selected?.id ?? null;
     setStepEditor({ mode: "edit", stepId: step.id });
     setStepDraft(structuredClone(step));
     setStepEditorError(null);
   };
 
   const openInsertEditor = (index: number, type: InputStepType = "wait") => {
+    stepEditorSourceId.current = selected?.id ?? null;
     setActiveInsertionIndex(null);
     setStepEditor({ mode: "insert", index });
     setStepDraft(createInputStep(type));
@@ -1247,6 +1372,7 @@ function Workbench() {
   };
 
   const closeStepEditor = () => {
+    if (selected) removeRecovery(`step:${selected.id}`);
     setStepEditor(null);
     setStepDraft(null);
     setStepEditorError(null);
@@ -1332,12 +1458,12 @@ function Workbench() {
 
   const exportSelected = async () => {
     if (selectedInactive) {
-      const raw = await exportInactiveSchemaV2(selectedInactive.storageKey);
+      const raw = await (selectedInactive.schemaVersion === 1 ? exportInactiveSchemaV1 : exportInactiveSchemaV2)(selectedInactive.storageKey);
       downloadJson(
         raw,
         `${selectedInactive.name.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}.macro.json`,
       );
-      showStatus("Inactive schema v2 macro exported without rewriting it");
+      showStatus(`Inactive schema v${selectedInactive.schemaVersion} macro exported without rewriting it`);
       return;
     }
     if (selected) {
@@ -1430,8 +1556,8 @@ function Workbench() {
     selectedIndexes[selectedIndexes.length - 1] < (selected?.steps.length ?? 0) - 1 &&
     !stepQuery.trim();
   const macroEditingLocked =
-    !workspaceHydrated || recording || recordingPending || candidateRecordingBlocked || stepSavePending;
-  const timelineEditingLocked = macroEditingLocked || playbackPending || playback.state !== "idle";
+    bundleBusy || !workspaceHydrated || recording || recordingPending || candidateRecordingBlocked || stepSavePending;
+  const timelineEditingLocked = recoveredTargetUnsafe || macroEditingLocked || playbackPending || playback.state !== "idle";
   useEffect(() => {
     const onHistoryKey = (event: KeyboardEvent) => {
       const element = event.target;
@@ -1471,6 +1597,7 @@ function Workbench() {
   );
   const targetControlDisabled = macroEditingLocked || !targetCapability.available;
   const recordControlDisabled =
+    recoveredTargetUnsafe ||
     candidateRecordingBlocked ||
     recordingPending ||
     playbackPending ||
@@ -1480,6 +1607,7 @@ function Workbench() {
     (!recording && !recordCapability.available && !canRequestRecording) ||
     (!selected && recording);
   const runControlDisabled =
+    recoveredTargetUnsafe ||
     candidateRecordingBlocked ||
     !selected ||
     timelineSteps.length === 0 ||
@@ -1563,6 +1691,7 @@ function Workbench() {
         </label>
 
         <LibraryControls sort={librarySort} onSortChange={setLibrarySort} favoritesOnly={favoritesOnly} onFavoritesOnlyChange={setFavoritesOnly} />
+        <SessionRecoveryPanel disabled={macroEditingLocked || playback.state !== "idle" || candidateRecordingBlocked} />
         {library.error && <p className="field-error" role="alert">{library.error}</p>}
         <div className="macro-list">
           {libraryEntries.map((entry) => {
@@ -1598,11 +1727,11 @@ function Workbench() {
                 setSelectedInactiveKey(inactive.storageKey);
               }}
               disabled={macroEditingLocked || playback.state !== "idle"}
-              aria-label={`${inactive.name}, inactive schema v2 ${inactive.platform} macro`}
+              aria-label={`${inactive.name}, inactive schema v${inactive.schemaVersion} ${inactive.platform} macro`}
             >
               <span className="macro-name">{library.getMetadata(entry.key).favorite ? "★ " : ""}{inactive.name}</span>
               <span className="macro-meta">
-                Inactive · schema v2 · {inactive.platform}
+                Inactive · schema v{inactive.schemaVersion} · {inactive.platform}
               </span>
               {library.getMetadata(entry.key).tags.length > 0 && <span className="macro-meta">{library.getMetadata(entry.key).tags.join(" · ")}</span>}
             </button>
@@ -1618,6 +1747,21 @@ function Workbench() {
           metadata={library.getMetadata(selectedLibraryKey)} disabled={macroEditingLocked}
           onFavoriteChange={(favorite) => library.setFavorite(selectedLibraryKey, favorite)}
           onTagsChange={(tags) => library.setTags(selectedLibraryKey, tags)} />}
+
+        <MacroBundlePanel sources={[
+          ...macros.map((macro) => { const key = libraryEntryKey({ kind: "active", id: macro.id }); return { key, name: macro.name, selection: { macroId: macro.id }, metadata: library.getMetadata(key) }; }),
+          ...inactiveSchemaV2.map((macro) => { const key = libraryEntryKey({ kind: "inactive", storageKey: macro.storageKey }); return { key, name: macro.name, selection: { storageKey: macro.storageKey }, metadata: library.getMetadata(key) }; }),
+        ]} selectedKey={selectedLibraryKey}
+          disabled={!workspaceHydrated || recording || recordingPending || candidateRecordingBlocked || stepSavePending || playbackPending || playback.state !== "idle" || restorePending || Boolean(stepEditor)}
+          disabledReason="Stop native work, close the step editor, and wait for configuration saves before using complete bundles."
+          emergencyGeneration={emergencyHotkey.generation}
+          onBusyChange={(busy) => { bundleBusyRef.current = busy; setBundleBusy(busy); }}
+          onImported={async (result) => {
+            await load();
+            const entries = result.imported.flatMap((entry) => entry.metadata && (!entry.inactive || entry.storageKey)
+              ? [{ key: libraryEntryKey(entry.inactive ? { kind: "inactive", storageKey: entry.storageKey! } : { kind: "active", id: entry.macroId }), metadata: entry.metadata }] : []);
+            return entries.length ? library.importMetadata(entries) : null;
+          }} />
 
         <div className="sidebar-actions">
           <button
@@ -1645,6 +1789,7 @@ function Workbench() {
           </button>
           <input
             ref={fileInputRef}
+            aria-label="Import macro JSON"
             className="hidden-input"
             type="file"
             accept="application/json,.json"
@@ -1685,8 +1830,11 @@ function Workbench() {
       </aside>
 
       <main className="workspace">
-        {selectedInactive ? (
+        {selectedInactive?.schemaVersion === 1 ? (
+          <InactiveSchemaV1Workspace summary={selectedInactive} disabled={bundleBusy} onExport={exportSelected} onError={showError} />
+        ) : selectedInactive ? (
           <InactiveSchemaV2Workspace
+            externalBusy={bundleBusy}
             summary={selectedInactive}
             targets={targets}
             capabilities={platformCapabilities}
@@ -1708,6 +1856,10 @@ function Workbench() {
         ) : (
           <>
         <section className="main-panel">
+          {recoveredTargetUnsafe && <div className="status-alert" role="status">
+            Recovered unsaved draft. Stored data is unchanged. Explicitly reselect a target before Save, Record, Run, or trigger binding.
+            <button className="secondary-button" disabled={macroEditingLocked} onClick={() => updateTarget("global")}>Use global target for recovered draft</button>
+          </div>}
           <div className="toolbar">
             <div className="target-control">
               <Crosshair size={17} />
@@ -1870,7 +2022,7 @@ function Workbench() {
               <button
                 className="secondary-button"
                 onClick={() => selected && persistMacro(selected).catch(showError)}
-                disabled={!selected || macroEditingLocked || stepSavePending}
+                disabled={!selected || macroEditingLocked || stepSavePending || recoveredTargetUnsafe}
               >
                 <Save size={16} />
                 Save
@@ -2043,7 +2195,7 @@ function Workbench() {
           macro={selected}
           emergencyGeneration={emergencyHotkey.generation}
           triggerKind={triggerKind}
-          readonly={macroEditingLocked}
+          readonly={macroEditingLocked || recoveredTargetUnsafe}
           onPatch={patchSelected}
           onPlaybackPatch={updatePlayback}
           onTriggerChange={updateTrigger}

@@ -13,9 +13,10 @@ can change the store, the backend protects the exact pre-upgrade file.
 Visual conditions do not add fields to version-1 or version-2 macro profiles.
 They live in `visual-conditions.json`, a strict version-1 companion store keyed
 by platform and macro ID. Each condition attaches to a stable timeline step ID.
-Macro export remains unchanged; transfer visual behavior with the separate
-condition-bundle export and explicitly import/save it against the destination
-macro. If macro import regenerates step IDs, the condition bundle opens as an
+Ordinary macro JSON export remains unchanged. A complete macro bundle transfers
+saved visual conditions with their macro profiles; the separate condition export
+is still available for explicitly importing/saving conditions against a destination
+macro. If ordinary macro import regenerates step IDs, a separately imported condition bundle opens as an
 unsaved repair draft: retarget each attachment and branch destination before
 saving. Missing or disabled attachments block playback until repaired. Only
 forward branches to enabled steps are accepted. Conditions are reevaluated on
@@ -24,8 +25,9 @@ Pausing during evaluation invalidates the match and aborts that run; it cannot
 be reused after resume. Start a new run to evaluate the current screen again.
 Unsaved condition drafts and pending capture results stay attached to their
 original platform/macro throughout the app session, including workspace switches.
-They still require an explicit Save conditions action before playback and are
-not persisted across app restarts. Preview commands carry the caller's emergency
+They still require an explicit Save conditions action before playback. Device-local
+session recovery offers an explicit Restore or Discard after a restart; restoration
+does not save conditions or authorize native work. Preview commands carry the caller's emergency
 generation; stale commands and operations interrupted by shutdown are cancelled.
 
 A condition contains one opaque RGBA reference (base64, at most 262,144 pixels),
@@ -50,6 +52,63 @@ revalidation and focus-before-input remain authoritative after recognition.
 Unsupported companion versions/entries are preserved, not coerced or overwritten.
 An affected macro is blocked rather than silently running without its conditions.
 Deleting or editing macro steps does not rewrite companion entries automatically.
+
+## Complete macro bundles
+
+The complete-bundle format is separate from ordinary macro JSON:
+
+```json
+{
+  "format": "auto-macro-clicker-bundle",
+  "bundleVersion": 1,
+  "entries": [
+    {
+      "entryId": "portable-entry-id",
+      "macro": { "schemaVersion": 1 },
+      "visualConditions": { "schemaVersion": 1 },
+      "metadata": { "tags": ["Work"], "favorite": true }
+    }
+  ]
+}
+```
+
+The abbreviated macro and condition objects above must contain their complete
+strict contracts in a real file. Every entry requires a condition plan, including
+an empty plan when there are no saved guards. Metadata is optional. Bundles are
+limited to 32 MiB, 128 entries, and 10,000 steps per macro. Unknown fields, duplicate
+JSON fields, unsupported behavior, invalid references, and missing condition
+attachments are errors. Validation covers the whole file, including entries not
+selected for import. Arbitrary unsupported stored profiles stay outside bundles;
+ordinary Export all remains their byte-preserving recovery path.
+
+Import previews expose identity/name conflicts before an explicit selection.
+Imports always create new copies: macro, step, and condition IDs are regenerated,
+and guard attachments and forward branches are remapped together. Existing
+profiles are not overwritten. Triggers become Manual, schema-v2 profiles remain
+inactive, and window targets keep their mode but require fresh selection before
+native use. Importing does not grant permissions or start native work.
+
+The backend journals the exact previous macro and companion files before
+publishing guards and then macro copies. An interrupted transaction is rolled
+back before startup loads either store. Unfinished or unreadable journals block
+mutation instead of accepting an uncertain partial import. The protected pre-v2
+backup remains independent and is not overwritten by bundle recovery. Optional
+organization is applied to this device only when selected in the UI; a renderer
+storage failure is reported as session-only organization, not a failed native
+macro/guard transaction.
+
+## Unsaved session recovery
+
+Recovery snapshots are versioned, bounded device-local renderer data, not macro
+store entries. Restore and Discard are explicit. Restored configuration, local
+Mac export-only drafts, and visual conditions remain unsaved; restoring them
+never registers triggers, restores native target authorization, or resumes an
+input session. Source revisions and saved companion plans are checked first.
+Changed or missing sources produce detached export-only recovery rather than
+overwriting the current store. Invalid, corrupt, or future recovery data is
+preserved with a visible warning; new drafts remain session-only in that case.
+Recovery storage failures likewise require keeping the session open or exporting
+drafts. Already saved timeline edits do not depend on this cache.
 
 ## Version 1
 
@@ -122,6 +181,12 @@ retains the unsupported profile's original JSON values, including nested values.
 Opening the store alone never rewrites or normalizes the file. Import validation
 remains a separate strict boundary and must reject unsupported behavior without
 mutating the store.
+
+Known foreign Windows-v1 entries are listed read-only on a Mac. Their inspector
+receives a validated canonical view (including known legacy aliases/defaults),
+while Export unchanged still returns the retained raw JSON. They are never loaded
+into the active editor or native trigger/runtime list. Complete bundle export can
+transfer them using an explicit current v1 contract without rewriting the source.
 
 The **Export all** action is the recovery path for arbitrary inactive entries. It asks the
 backend to serialize the complete ordered store rather than rebuilding an export

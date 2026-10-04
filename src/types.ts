@@ -442,6 +442,15 @@ export interface InactiveSchemaV2MacroSummary {
   readonly reason: string;
 }
 
+export interface InactiveSchemaV1MacroSummary {
+  readonly storageKey: string;
+  readonly schemaVersion: 1;
+  readonly platform: "windows";
+  readonly id: string;
+  readonly name: string;
+  readonly reason: string;
+}
+
 export type TriggerSpec =
   | { kind: "manual" }
   | { kind: "hotkey"; combo: string }

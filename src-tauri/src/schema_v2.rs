@@ -952,7 +952,7 @@ pub fn inspect_macro_import(raw: &str) -> Result<MacroImportInspection, String> 
 /// the custom target discriminator must inspect a `Value` before selecting its
 /// concrete variant. Reject duplicates recursively before that conversion so a
 /// later key can never hide an unknown or conflicting earlier discriminator.
-fn reject_duplicate_json_fields(raw: &str) -> Result<(), String> {
+pub(crate) fn reject_duplicate_json_fields(raw: &str) -> Result<(), String> {
     let mut deserializer = serde_json::Deserializer::from_str(raw);
     RejectDuplicateJsonFields
         .deserialize(&mut deserializer)

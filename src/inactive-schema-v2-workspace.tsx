@@ -24,6 +24,8 @@ import {
   startFinalCandidateMacosRecording,
 } from "./ipc";
 import { NativeStateStrip } from "./native-state-strip";
+import { useSessionRecovery } from "./session-recovery-provider";
+import { recoverySourceRevision } from "./session-recovery";
 import { VisualConditionsPanel } from "./visual-conditions-panel";
 import { MacroDiagnosticsPanel } from "./macro-diagnostics-panel";
 import {
@@ -76,6 +78,7 @@ export function InactiveSchemaV2Workspace({
   onOpenCapabilitySettings,
   onStatus,
   onError,
+  externalBusy = false,
 }: {
   summary: InactiveSchemaV2MacroSummary;
   targets: TargetWindow[];
@@ -94,7 +97,14 @@ export function InactiveSchemaV2Workspace({
   onOpenCapabilitySettings: (capability: CapabilityRequestKind) => Promise<void>;
   onStatus: (message: string) => void;
   onError: (error: unknown) => void;
+  externalBusy?: boolean;
 }) {
+  const recovery = useSessionRecovery();
+  const recoveryActiveRef = useRef(recovery.active);
+  recoveryActiveRef.current = recovery.active;
+  const appliedRecovery = useRef(new Set<string>());
+  const restoredVisualTargets = useRef(new Set<string>());
+  const [recoveryNeedsTarget, setRecoveryNeedsTarget] = useState(false);
   const [original, setOriginal] = useState<InspectedSchemaV2MacroProfile | null>(null);
   const [draft, setDraft] = useState<InspectedSchemaV2MacroProfile | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -150,6 +160,7 @@ export function InactiveSchemaV2Workspace({
     setSelectedStepId(null);
     setAdvancedKeyEdit(false);
     setDraftChanged(false);
+    setRecoveryNeedsTarget(false);
     inspectInactiveSchemaV2(summary.storageKey)
       .then((profile) => {
         if (disposed) return;
@@ -158,10 +169,12 @@ export function InactiveSchemaV2Workspace({
           !candidateProfile?.active && candidateProfile?.macroProfile?.id === profile.id
             ? candidateProfile.macroProfile
             : profile;
+        const session = recoveryActiveRef.current.get(`macos:${summary.storageKey}`);
+        const retained = session?.entry.kind === "macos" && !session.conflict && session.entry.sourceRevision === recoverySourceRevision(profile) ? session.entry.draft : restoredDraft;
         setOriginal(profile);
-        setDraft(copyProfile(restoredDraft));
-        setSelectedStepId(restoredDraft.steps[0]?.id ?? null);
-        if (restoredDraft !== profile) setDraftChanged(true);
+        setDraft(copyProfile(retained));
+        setSelectedStepId(retained.steps[0]?.id ?? null);
+        if (retained !== profile) { setDraftChanged(true); setRecoveryNeedsTarget(Boolean(session)); }
       })
       .catch((error) => {
         if (disposed) return;
@@ -173,6 +186,34 @@ export function InactiveSchemaV2Workspace({
       disposed = true;
     };
   }, [onError, summary.storageKey]);
+
+  useEffect(() => {
+    const id = `macos:${summary.storageKey}`;
+    const visualId = `visual:macos:${summary.id}`;
+    const visual = recovery.active.get(visualId);
+    if (visual?.restored && !visual.conflict && !restoredVisualTargets.current.has(visualId)) {
+      restoredVisualTargets.current.add(visualId); setSelectionId(""); setRecoveryNeedsTarget(true);
+    }
+    const item = recovery.active.get(id);
+    if (original && !item && appliedRecovery.current.delete(id)) {
+      editRevision.current += 1; selectionRevision.current += 1;
+      setDraft(copyProfile(original)); setDraftChanged(false); setSelectionId(""); setRecoveryNeedsTarget(false);
+      setEditHistory(createEditorHistory());
+      return;
+    }
+    if (!original || original.id !== summary.id || item?.entry.kind !== "macos" || !item.restored || item.conflict || appliedRecovery.current.has(id) || item.entry.sourceRevision !== recoverySourceRevision(original)) return;
+    appliedRecovery.current.add(id);
+    editRevision.current += 1; selectionRevision.current += 1;
+    setDraft(copyProfile(item.entry.draft)); setDraftChanged(true); setSelectionId("");
+    setRecoveryNeedsTarget(true); setSelectedStepId(item.entry.draft.steps[0]?.id ?? null);
+    setEditHistory(createEditorHistory());
+  }, [original, recovery.active, summary.id, summary.storageKey]);
+
+  useEffect(() => {
+    if (!original || original.id !== summary.id || !draft || !draftChanged || draft.platform !== "macos") return;
+    recovery.capture({ id: `macos:${summary.storageKey}`, kind: "macos", sourceId: summary.storageKey,
+      sourceRevision: recoverySourceRevision(original), label: original.name, draft });
+  }, [draft, original, draftChanged, summary.id, summary.storageKey, recovery.capture]);
 
   useEffect(() => {
     if (!finalCandidateGate.enabled) {
@@ -289,11 +330,13 @@ export function InactiveSchemaV2Workspace({
     capabilities.secureInput.state === "clear" &&
     capabilities.userSession.state === "active";
   const candidateRecordingReady =
+    !externalBusy && !recoveryNeedsTarget &&
     candidateEnabled &&
     finalCandidateGate.nativeRecording &&
     capabilities.recording.state === "available" &&
     candidateCommonReady;
   const candidatePlaybackReady =
+    !externalBusy && !recoveryNeedsTarget &&
     candidateEnabled &&
     finalCandidateGate.selectedWindowPlayback &&
     capabilities.inputPosting.state === "available" &&
@@ -304,7 +347,7 @@ export function InactiveSchemaV2Workspace({
     (candidateRecording?.active ?? false) && candidateRecordingOwnsDraft;
   const candidateRecordingBlocksNative =
     (candidateRecording?.active ?? false) || (candidateRecording?.draftRetained ?? false);
-  const draftEditingDisabled = !localMacProfile || candidatePending || draftEditPending ||
+  const draftEditingDisabled = externalBusy || !localMacProfile || candidatePending || draftEditPending ||
     candidateRecordingBlocksNative || selectionPending || playback.state !== "idle";
   const timingSelection = useMemo(() => new Set(timingAll
     ? draft?.steps.map((step) => step.id) ?? [] : selectedStepId ? [selectedStepId] : []),
@@ -413,6 +456,7 @@ export function InactiveSchemaV2Workspace({
   });
 
   const toggleCandidateRecording = async () => {
+    if (externalBusy || (!candidateRecordingActive && recoveryNeedsTarget)) return;
     if (!draft || draftEditLock.current || candidatePendingRef.current || selectionPendingRef.current) return;
     candidatePendingRef.current = true;
     const workspace = workspaceRevision.current;
@@ -446,6 +490,7 @@ export function InactiveSchemaV2Workspace({
   };
 
   const runCandidate = async () => {
+    if (externalBusy || recoveryNeedsTarget) return;
     if (!draft || draftEditLock.current || candidatePendingRef.current || selectionPendingRef.current) return;
     candidatePendingRef.current = true;
     setCandidatePending(true);
@@ -478,6 +523,7 @@ export function InactiveSchemaV2Workspace({
   };
 
   const selectTarget = async (nextSelectionId: string) => {
+    if (externalBusy) return;
     if (!original || !draft || !nextSelectionId || draftEditLock.current ||
         candidatePendingRef.current || selectionPendingRef.current) return;
     const revision = ++selectionRevision.current;
@@ -494,6 +540,7 @@ export function InactiveSchemaV2Workspace({
         return;
       }
       setSelectionId(outcome.selectionId);
+      setRecoveryNeedsTarget(false);
       setDraft((current) => current ? {
         ...current,
         target: { kind: "window", ...outcome.target },
@@ -513,6 +560,7 @@ export function InactiveSchemaV2Workspace({
   };
 
   const refreshTargets = async () => {
+    if (externalBusy) return;
     if (draftEditLock.current || candidatePendingRef.current || selectionPendingRef.current) return;
     const revision = ++selectionRevision.current;
     selectionPendingRef.current = revision;
@@ -588,6 +636,7 @@ export function InactiveSchemaV2Workspace({
   return (
     <>
       <section className="main-panel schema-v2-main" aria-labelledby="inactive-macro-heading">
+        {recoveryNeedsTarget && <p className="status-alert" role="status">Recovered export-only draft. Stored data is unchanged; explicitly reselect a Mac target before any native activity.</p>}
         <div className="toolbar">
           <div className="target-control">
             <Crosshair size={17} />
@@ -596,7 +645,7 @@ export function InactiveSchemaV2Workspace({
               aria-label="Mac target window"
               aria-describedby="mac-target-help"
               value={selectionId}
-              disabled={Boolean(targetDisabledReason) || selectionPending || draftEditPending}
+              disabled={externalBusy || Boolean(targetDisabledReason) || selectionPending || draftEditPending}
               onChange={(event) => selectTarget(event.target.value)}
             >
               <option value="">Reselect exact Mac window…</option>
@@ -725,12 +774,12 @@ export function InactiveSchemaV2Workspace({
             <p>{schemaV2TargetLabel(draft.target)}</p>
           </div>
           <div className="timeline-actions">
-            <button className="secondary-button" onClick={() => onExportUnchanged().catch(onError)}>
+            <button className="secondary-button" disabled={externalBusy} onClick={() => onExportUnchanged().catch(onError)}>
               <Download size={16} /> Export unchanged
             </button>
             <button
               className="secondary-button"
-              disabled={!draftChanged || draftEditPending}
+              disabled={externalBusy || !draftChanged || draftEditPending}
               aria-describedby={!draftChanged ? "draft-export-reason" : undefined}
               onClick={() => onExportDraft(draft)}
             >

@@ -60,6 +60,7 @@ pub struct InactiveSchemaV2MacroSummary {
     pub name: String,
     pub reason: String,
 }
+pub type InactiveSchemaV1MacroSummary = InactiveSchemaV2MacroSummary;
 
 impl MacroStore {
     pub fn open(path: impl Into<PathBuf>) -> Result<Self> {
@@ -117,6 +118,7 @@ impl MacroStore {
     }
 
     pub fn save(&self, mut macro_profile: MacroProfile) -> Result<MacroProfile> {
+        crate::bundle::ensure_no_pending_transaction(&self.path)?;
         validate_profile_for_host(&macro_profile, self.host_platform)?;
         macro_profile.normalize_timing();
 
@@ -147,6 +149,7 @@ impl MacroStore {
     }
 
     pub fn delete(&self, id: &str) -> Result<bool> {
+        crate::bundle::ensure_no_pending_transaction(&self.path)?;
         let mut entries = self.entries.write();
         let mut next_entries = entries.clone();
         let len_before = next_entries.len();
@@ -202,6 +205,38 @@ impl MacroStore {
             .collect()
     }
 
+    /// Known Windows v1 data is visible for recovery on foreign hosts, never
+    /// promoted into the native runnable list or rewritten by inspection.
+    pub fn list_inactive_schema_v1(&self) -> Vec<InactiveSchemaV1MacroSummary> {
+        if self.host_platform == Some(MacroPlatform::Windows) {
+            return Vec::new();
+        }
+        let entries = self.entries.read();
+        let mut occurrences = HashMap::<String, usize>::new();
+        entries.iter().filter_map(|entry| {
+            let StoredMacroEntry::Unsupported(raw) = entry else { return None; };
+            let profile = crate::bundle::validate_schema_v1(raw.get()).ok()?;
+            let digest = inactive_storage_digest(raw.get());
+            let occurrence = occurrences.entry(digest.clone()).or_default();
+            let storage_key = inactive_storage_key(*occurrence, &digest);
+            *occurrence += 1;
+            Some(InactiveSchemaV1MacroSummary { storage_key, schema_version:1, platform:MacroPlatform::Windows, id:profile.id, name:profile.name, reason:"Windows-native schema v1 data is inactive on this host; select a Windows host to edit or run it".into() })
+        }).collect()
+    }
+
+    pub fn inspect_inactive_schema_v1(&self, storage_key: &str) -> Result<MacroProfile> {
+        crate::bundle::validate_schema_v1(&self.export_inactive_schema_v1(storage_key)?)
+    }
+
+    pub fn export_inactive_schema_v1(&self, storage_key: &str) -> Result<String> {
+        if self.host_platform == Some(MacroPlatform::Windows) {
+            bail!("schema v1 inactive inspection is only available on foreign hosts");
+        }
+        let raw = self.inactive_raw(storage_key)?;
+        crate::bundle::validate_schema_v1(&raw)?;
+        Ok(raw)
+    }
+
     /// Export exactly one displayable inactive entry. The index and digest are
     /// both verified so a stale renderer key can fail safely after a store
     /// mutation instead of selecting a different raw profile.
@@ -221,6 +256,12 @@ impl MacroStore {
     }
 
     fn inactive_schema_v2_raw(&self, storage_key: &str) -> Result<String> {
+        let raw = self.inactive_raw(storage_key)?;
+        validate_schema_v2_import(&raw).map_err(anyhow::Error::msg)?;
+        Ok(raw)
+    }
+
+    fn inactive_raw(&self, storage_key: &str) -> Result<String> {
         let (occurrence, expected_digest) = parse_inactive_storage_key(storage_key)?;
         let entries = self.entries.read();
         let raw = entries
@@ -235,7 +276,6 @@ impl MacroStore {
             })
             .nth(occurrence)
             .context("inactive macro selection is stale; reload the library")?;
-        validate_schema_v2_import(raw.get()).map_err(anyhow::Error::msg)?;
         Ok(raw.get().to_owned())
     }
 
@@ -256,6 +296,7 @@ impl MacroStore {
     where
         P: FnOnce(&Path, &[StoredMacroEntry]) -> Result<()>,
     {
+        crate::bundle::ensure_no_pending_transaction(&self.path)?;
         let raw_entry: Box<RawValue> =
             serde_json::from_str(raw).context("import is not valid JSON")?;
         let summary = validate_schema_v2_import(raw_entry.get()).map_err(anyhow::Error::msg)?;
@@ -307,6 +348,7 @@ impl MacroStore {
     }
 
     pub fn restore_pre_v2_backup(&self) -> Result<SchemaV2RestoreResult> {
+        crate::bundle::ensure_no_pending_transaction(&self.path)?;
         let mut entries = self.entries.write();
         let backup_path = self.pre_v2_backup_path();
         let raw = fs::read_to_string(&backup_path).with_context(|| {
@@ -398,6 +440,64 @@ impl MacroStore {
 
     fn persist_locked(&self, entries: &[StoredMacroEntry]) -> Result<()> {
         persist_entries(&self.path, entries)
+    }
+
+    pub(crate) fn append_bundle<F: FnMut() -> Result<()>>(
+        &self,
+        raws: &[String],
+        visual: &crate::visual::VisualStore,
+        plans: &[crate::visual::Plan],
+        mut guard: F,
+    ) -> Result<()> {
+        crate::bundle::ensure_no_pending_transaction(&self.path)?;
+        let mut entries = self.entries.write();
+        let mut next = entries.clone();
+        let mut imports_v2 = false;
+        let mut ids = next
+            .iter()
+            .filter_map(stored_entry_id)
+            .collect::<std::collections::HashSet<_>>();
+        for raw in raws {
+            let parsed = parse_macro_file(&format!("[{raw}]"), self.host_platform)?;
+            let entry = parsed.into_iter().next().context("empty bundle entry")?;
+            imports_v2 |= stored_entry_is_schema_v2(&entry);
+            let id = stored_entry_id(&entry).context("missing bundle macro identity")?;
+            if !ids.insert(id) {
+                bail!("bundle macro identity collision; retry import");
+            }
+            next.push(entry);
+        }
+        let macro_bytes = serialize_entries(&next)?.into_bytes();
+        if macro_bytes.len() > crate::bundle::MAX_STORE_BYTES {
+            bail!("macro store exceeds bundle import size limit");
+        }
+        let visual_bytes = visual.stage_bundle(plans).map_err(anyhow::Error::msg)?;
+        guard()?;
+        if imports_v2 && !entries.iter().any(stored_entry_is_schema_v2) {
+            self.ensure_pre_v2_backup_locked(&entries)?;
+        } else if imports_v2 && !self.pre_v2_backup_path().is_file() {
+            bail!("schema v2 store has no protected pre-v2 backup; import refused");
+        }
+        crate::bundle::persist_transaction(
+            &self.path,
+            visual.path(),
+            &macro_bytes,
+            &visual_bytes,
+            guard,
+        )?;
+        *entries = next;
+        Ok(())
+    }
+
+    pub(crate) fn bundle_sources(&self) -> Vec<String> {
+        self.entries
+            .read()
+            .iter()
+            .filter_map(|entry| match entry {
+                StoredMacroEntry::Supported(profile) => serde_json::to_string(profile).ok(),
+                StoredMacroEntry::Unsupported(raw) => Some(raw.get().to_owned()),
+            })
+            .collect()
     }
 }
 
@@ -593,7 +693,7 @@ fn publish_backup(tmp: &Path, path: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(unix)]
-fn sync_parent_directory(path: &Path) -> Result<()> {
+pub(crate) fn sync_parent_directory(path: &Path) -> Result<()> {
     let parent = path
         .parent()
         .context("protected backup path has no parent directory")?;
@@ -604,7 +704,7 @@ fn sync_parent_directory(path: &Path) -> Result<()> {
 }
 
 #[cfg(not(unix))]
-fn sync_parent_directory(_path: &Path) -> Result<()> {
+pub(crate) fn sync_parent_directory(_path: &Path) -> Result<()> {
     Ok(())
 }
 
@@ -746,6 +846,88 @@ mod tests {
 
     fn open_macos_store(path: &Path) -> MacroStore {
         MacroStore::open_for_platform(path, Some(MacroPlatform::Macos)).unwrap()
+    }
+
+    #[test]
+    fn foreign_v1_inspection_is_exact_read_only_bounded_and_selection_verified() {
+        let path =
+            std::env::temp_dir().join(format!("amc-foreign-v1-{}.json", uuid::Uuid::new_v4()));
+        let mut profile = MacroProfile::empty("Foreign Windows v1");
+        profile.id = "foreign-v1".into();
+        let raw = serde_json::to_string_pretty(&profile).unwrap();
+        let opaque = r#"{"id":"future","schemaVersion":99,"opaque":true}"#;
+        fs::write(&path, format!("[{raw},{opaque}]")).unwrap();
+        let store = open_macos_store(&path);
+        let before = fs::read(&path).unwrap();
+        let summaries = store.list_inactive_schema_v1();
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].schema_version, 1);
+        assert_eq!(summaries[0].platform, MacroPlatform::Windows);
+        assert_eq!(
+            store
+                .export_inactive_schema_v1(&summaries[0].storage_key)
+                .unwrap(),
+            raw
+        );
+        assert!(store.list().is_empty());
+        assert_eq!(fs::read(&path).unwrap(), before);
+        let wrong = summaries[0].storage_key.replacen("0:", "1:", 1);
+        assert!(store.export_inactive_schema_v1(&wrong).is_err());
+        assert!(store
+            .export_inactive_schema_v2(&summaries[0].storage_key)
+            .is_err());
+        fs::write(&path, format!("[{opaque}]")).unwrap();
+        let reopened = open_macos_store(&path);
+        assert!(reopened
+            .export_inactive_schema_v1(&summaries[0].storage_key)
+            .is_err());
+        fs::write(&path, format!("[{raw}]")).unwrap();
+        let windows = open_windows_store(&path);
+        assert!(windows.list_inactive_schema_v1().is_empty());
+        assert!(windows
+            .export_inactive_schema_v1(&summaries[0].storage_key)
+            .is_err());
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn legacy_foreign_v1_inspection_and_bundle_export_are_canonical_without_rewriting_raw() {
+        let directory =
+            std::env::temp_dir().join(format!("amc-legacy-foreign-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("macros.json");
+        let mut value = serde_json::to_value(MacroProfile::empty("Legacy Windows")).unwrap();
+        value.as_object_mut().unwrap().remove("schemaVersion");
+        value["target"] = serde_json::json!({"kind":"window","hwnd":42,"process_id":99,"exe_name":"editor.exe","title":"Editor"});
+        value["steps"] = serde_json::json!([{"type":"wait","id":"wait","enabled":true,"delay_ms":0,"duration_ms":123}]);
+        let raw = serde_json::to_string_pretty(&value).unwrap();
+        fs::write(&path, format!("[{raw}]")).unwrap();
+        let store = open_macos_store(&path);
+        let before = fs::read(&path).unwrap();
+        let key = store.list_inactive_schema_v1()[0].storage_key.clone();
+        let inspected =
+            serde_json::to_value(store.inspect_inactive_schema_v1(&key).unwrap()).unwrap();
+        assert_eq!(inspected["schemaVersion"], 1);
+        assert_eq!(inspected["steps"][0]["durationMs"], 123);
+        assert_eq!(inspected["target"]["exeName"], "editor.exe");
+        let visual = crate::visual::VisualStore::new(directory.join("visual-conditions.json"));
+        let bundle = crate::bundle::export(
+            &store,
+            &visual,
+            vec![crate::bundle::Selection {
+                macro_id: None,
+                storage_key: Some(key.clone()),
+                metadata: None,
+            }],
+        )
+        .unwrap();
+        let bundle: Value = serde_json::from_str(&bundle).unwrap();
+        assert_eq!(bundle["entries"][0]["macro"], inspected);
+        assert_eq!(store.export_inactive_schema_v1(&key).unwrap(), raw);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert!(store.list().is_empty());
+        fs::remove_file(&path).unwrap();
+        fs::remove_dir(&directory).unwrap();
     }
 
     fn valid_schema_v2_profile() -> Value {

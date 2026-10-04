@@ -40,7 +40,7 @@ test("favorites and normalized tags persist after reload and drive library filte
   await page.getByRole("textbox", { name: "Tags", exact: true }).fill(" Work , work, Daily tasks ");
   await page.getByRole("button", { name: "Apply tags" }).click();
   await expect(page.getByRole("textbox", { name: "Tags", exact: true })).toHaveValue("Work, Daily tasks");
-  await expect(page.getByText(/Favorites and tags stay on this device; they are not included in exports/)).toBeVisible();
+  await expect(page.getByText(/Ordinary macro JSON omits organization; complete bundles can optionally include it/)).toBeVisible();
   await page.getByRole("checkbox", { name: "Favorites only" }).check();
   await expect(page.locator(".macro-item")).toHaveCount(1);
   await expect(page.locator(".macro-item")).toContainText("Alpha routine");
