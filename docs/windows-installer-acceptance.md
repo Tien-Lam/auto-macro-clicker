@@ -17,7 +17,7 @@ Use this reusable checklist for packaging changes and release candidates. Pull r
 - [ ] The hosted `Windows Installer Smoke` workflow passed for this candidate.
 - [ ] Auto Macro Clicker is not already running or installed in the test profile.
 - [ ] Install the exact candidate without `Run as administrator` and confirm installation completes without an unexpected elevation prompt.
-- [ ] Launch from the installed shortcut and confirm the main window is responsive.
+- [ ] Launch from the installed shortcut and confirm the main window is responsive and no associated console window opens.
 - [ ] Create a macro, close the app, reopen it, and confirm the macro remains.
 - [ ] Start the app a second time and confirm it reuses the existing instance.
 - [ ] Uninstall and confirm the application files, registration, and shortcuts are removed.

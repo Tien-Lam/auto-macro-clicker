@@ -114,6 +114,19 @@ jobs:
       - name: Rust unit and integration tests
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --test integration
 
+      - name: Windows GUI executable subsystem (no launch)
+        shell: pwsh
+        run: |
+          ./scripts/test-windows-pe.ps1
+          # Only the main target disables debug assertions; reuse cached debug dependencies.
+          cargo rustc --locked --manifest-path src-tauri/Cargo.toml --bin auto-macro-clicker -- -C debug-assertions=no
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          . ./scripts/lib/windows-pe.ps1
+          $executablePath = 'src-tauri/target/debug/auto-macro-clicker.exe'
+          $subsystem = Get-WindowsExecutableSubsystem -Path $executablePath
+          if ($subsystem -ne 2) { throw "Expected Windows GUI subsystem 2, got $subsystem" }
+          Get-FileHash -LiteralPath $executablePath -Algorithm SHA256
+
   rust-macos:
     name: Rust macOS compatibility
     runs-on: macos-15

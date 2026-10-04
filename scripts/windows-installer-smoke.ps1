@@ -36,6 +36,8 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+. (Join-Path $PSScriptRoot 'lib/windows-pe.ps1')
+
 $productName = 'Auto Macro Clicker'
 $identifier = 'com.automacroclicker.desktop'
 $installer = (Resolve-Path -LiteralPath $InstallerPath).Path
@@ -51,6 +53,7 @@ $uninstaller = $null
 $ownedShortcuts = @()
 $checks = [Collections.Generic.List[object]]::new()
 $failure = $null
+$appSubsystem = $null
 
 function Add-Check {
     param(
@@ -213,6 +216,9 @@ try {
         $uninstaller = Get-UninstallerPath -Registration $registration
         Add-Check 'Uninstaller created' (Test-Path -LiteralPath $uninstaller -PathType Leaf) "Uninstaller: $uninstaller"
 
+        $appSubsystem = Get-WindowsExecutableSubsystem -Path $appExecutable
+        Add-Check 'Application GUI subsystem' ($appSubsystem -eq 2) "PE subsystem: $appSubsystem; expected IMAGE_SUBSYSTEM_WINDOWS_GUI (2), not a console executable."
+
         $ownedShortcuts = @(Get-ProductShortcuts)
         Add-Check 'Product shortcut created' ($ownedShortcuts.Count -gt 0) "Found $($ownedShortcuts.Count) product shortcut(s)."
 
@@ -281,6 +287,7 @@ try {
         }
         installedApplication = [ordered]@{
             installDirectory = $installDirectory
+            peSubsystem = $appSubsystem
             sha256 = if (Get-Variable appHash -Scope Script -ErrorAction SilentlyContinue) { $appHash } else { $null }
             authenticodeStatus = if (Get-Variable appSignature -Scope Script -ErrorAction SilentlyContinue) { [string]$appSignature.Status } else { $null }
             signer = if ((Get-Variable appSignature -Scope Script -ErrorAction SilentlyContinue) -and $null -ne $appSignature.SignerCertificate) { $appSignature.SignerCertificate.Subject } else { $null }

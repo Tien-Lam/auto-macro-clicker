@@ -59,7 +59,7 @@ The generated `test-results/macos-platform-qa/matrix.json` records automated/sim
 - [ ] Record a short keyboard sequence and replay it globally.
 - [ ] Record and replay extended keys such as right Ctrl and arrow/navigation keys, confirming left/right and navigation behavior is preserved.
 - [ ] Record a short mouse click sequence and replay it globally.
-- [ ] Stop a recording with Stop Rec and confirm the control click and pointer movement over Auto Macro Clicker are absent from the saved timeline.
+- [ ] Record keyboard, short/rapid pointer movement, button, and wheel input over Auto Macro Clicker as well as a disposable external app; confirm supported inputs are present regardless of app focus or injected-event flags. Stop Rec control interactions may appear in the timeline; Discard must still discard the entire draft. Replay only into a disposable destination after reviewing the captured control steps.
 - [ ] Start recording one macro and confirm macro selection, create/import/delete, target, timeline, trigger, and inspector edits remain disabled until recording is finalized or discarded; confirm the captured steps save only to the macro that started recording.
 - [ ] Select a normal Notepad window target and confirm playback focuses it before input.
 - [ ] Change the selected window's title without replacing the process and confirm playback remains allowed.
