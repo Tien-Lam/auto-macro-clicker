@@ -33,9 +33,38 @@ See [Testing](docs/TESTING.md) for focused checks and the interactive native-inp
 - Stop recording or playback globally with `Ctrl+Alt+Esc`.
 - Store macros locally as JSON under the app data directory.
 - Edit every step type, insert manual or newly recorded steps, re-record a selected range, move contiguous ranges, bulk delete, and filter long timelines.
+- Undo and redo timeline changes, duplicate or copy/paste input steps within the app, and preview bulk timing adjustments.
+- Duplicate macros with their saved visual conditions and a manual (unbound) trigger.
+- Inspect advisory pre-run diagnostics and scheduled duration estimates without sending input.
+- Organize the local library with tags, favorites, multi-word search, and sorting.
 - Switch between persistent light, dark, and OLED themes.
 - Keep one app instance per desktop user so local macro writes cannot race.
 - Release held replay input and stop recording hooks during normal application shutdown.
+
+### Editing tools
+
+Undo/redo uses `Ctrl/Cmd+Z` and `Ctrl/Cmd+Shift+Z` outside text fields. History is
+session-only, capped at 50 changes and 8 MiB of encoded snapshots; it resets on
+macro selection changes, store reloads, and replacement imports. A failed save
+does not consume history. Undo restores input steps, not targets, triggers,
+permissions, or native recording/playback state.
+
+The input clipboard is app-local and includes only input steps, not visual
+conditions. Pasted steps get fresh identifiers. Paste uses the insertion cursor,
+then the end of the selection, then the end of the timeline. Whole-macro
+duplication keeps saved visual conditions; unsaved condition drafts are not
+copied. Review the target and coordinates before running a duplicate.
+
+Bulk timing previews can scale, cap, or set selected delays and wait durations,
+including disabled steps. Wait actions use their duration only; recorded input
+delays do not affect fixed-timing playback. Diagnostics are advisory, not proof
+of native access, target readiness, input delivery, or safe playback.
+
+Tags and favorites stay in this device's renderer storage and are not included
+in macro exports. Invalid or newer organization data is preserved; the UI warns
+when organization changes are session-only. On a Mac, local schema-v2 draft
+editing remains export-only and does not activate or rewrite stored profiles;
+foreign-platform profiles remain read-only.
 
 ## Windows boundaries
 
