@@ -28,6 +28,7 @@ import { useSessionRecovery } from "./session-recovery-provider";
 import { recoverySourceRevision } from "./session-recovery";
 import { VisualConditionsPanel } from "./visual-conditions-panel";
 import { MacroDiagnosticsPanel } from "./macro-diagnostics-panel";
+import { MacroPreviewPanel } from "./macro-preview-panel";
 import {
   nativeSafetyStates,
   schemaV2StepPresentation,
@@ -867,6 +868,7 @@ export function InactiveSchemaV2Workspace({
           <span>{draft.steps.length} steps</span>
         </div>
         <MacroDiagnosticsPanel macro={draft} onSelectStep={setSelectedStepId} />
+        <MacroPreviewPanel macro={draft} onSelectStep={setSelectedStepId} resetToken={emergencyGeneration} />
         <dl className="inspection-list">
           <div><dt>Platform</dt><dd>{draft.platform}</dd></div>
           <div><dt>Schema</dt><dd>Version {draft.schemaVersion}</dd></div>

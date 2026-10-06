@@ -373,6 +373,11 @@ export async function listen<T>(
 }
 
 async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
+  // Opt-in browser-test evidence only; this module is never used in production.
+  if (mockQuery.has("mockCommandAudit")) {
+    const previous = JSON.parse(sessionStorage.getItem("mockCommandAudit") ?? "[]") as string[];
+    sessionStorage.setItem("mockCommandAudit", JSON.stringify([...previous.slice(-999), command]));
+  }
   if (
     mockEmergencyStopUnavailableEnabled() &&
     (command === "start_recording" || command === "play_macro")

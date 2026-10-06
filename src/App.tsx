@@ -52,6 +52,7 @@ import { SessionRecoveryPanel, SessionRecoveryProvider, useSessionRecovery } fro
 import { editorConfiguration, recoverySourceRevision } from "./session-recovery";
 import { TimelineEditingTools } from "./timeline-editing-tools";
 import { MacroDiagnosticsPanel } from "./macro-diagnostics-panel";
+import { MacroPreviewPanel } from "./macro-preview-panel";
 import { LibraryControls, LibraryMetadataEditor } from "./library-controls";
 import { libraryEntryKey, organizeLibrary, useLibraryOrganization } from "./library-organization";
 import { createEditorHistory, pushEditorHistory, peekUndo, peekRedo, commitUndo, commitRedo } from "./editor-history";
@@ -1831,7 +1832,7 @@ function Workbench() {
 
       <main className="workspace">
         {selectedInactive?.schemaVersion === 1 ? (
-          <InactiveSchemaV1Workspace summary={selectedInactive} disabled={bundleBusy} onExport={exportSelected} onError={showError} />
+          <InactiveSchemaV1Workspace summary={selectedInactive} disabled={bundleBusy} onExport={exportSelected} onError={showError} emergencyGeneration={emergencyHotkey.generation} />
         ) : selectedInactive ? (
           <InactiveSchemaV2Workspace
             externalBusy={bundleBusy}
@@ -2618,6 +2619,7 @@ function Inspector({
         <span>{macro.steps.length} steps</span>
       </div>
       <MacroDiagnosticsPanel macro={macro} onSelectStep={onSelectDiagnosticStep} />
+      <MacroPreviewPanel macro={macro} onSelectStep={onSelectDiagnosticStep} resetToken={emergencyGeneration} />
 
       <label className="field">
         <span>Name</span>
