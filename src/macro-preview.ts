@@ -1,0 +1,258 @@
+import { heldInputAction, type DiagnosticMacro } from "./macro-diagnostics";
+import { stepDetail, stepTitle, validateInputStep } from "./macro-utils";
+import type { InputStep, SchemaV2InputStep } from "./types";
+import { parseVisualPlan, validateVisualAttachments } from "./visual-conditions";
+import type { VisualOutcome, VisualPlan, VisualRule } from "./visual-conditions";
+
+export const PREVIEW_MAX_STEPS = 10_000;
+export const PREVIEW_MAX_EVENTS = 2_000;
+export const PREVIEW_MAX_RUNS = 50;
+export const PREVIEW_MAX_FINDINGS = 100;
+export const PREVIEW_HELD_LABEL_LIMIT = 32;
+export type HypotheticalOutcome = "match" | "mismatch" | "captureFailure";
+export type PreviewStatus = "complete" | "conditionStop" | "awaitingOutcome" | "captureFailure" | "heldGuardRefusal" | "durationLimit" | "truncated";
+export type PreviewEventKind = "startDelay" | "stepDelay" | "condition" | "action" | "wait" | "repeatDelay" | "runEnd";
+export interface PreviewEvent {
+  kind: PreviewEventKind;
+  run: number;
+  stepId?: string;
+  stepIndex?: number;
+  ruleId?: string;
+  description: string;
+  /** Exact scheduled milliseconds, not measured elapsed or native delivery time. */
+  startMs: string;
+  endMs: string;
+  held: string[];
+  heldCount: number;
+}
+export interface PreviewFinding {
+  code: "unreachable" | "unmatchedRelease" | "repeatedHold" | "heldAtRunEnd" | "heldAtTerminal" | "heldGuardRefusal";
+  message: string;
+  stepId?: string;
+  stepIndex?: number;
+  run?: number;
+}
+export interface MacroPreview {
+  status: PreviewStatus;
+  reason: string;
+  events: PreviewEvent[];
+  findings: PreviewFinding[];
+  omittedFindings: number;
+  elapsedMs: string;
+  activeMs: string;
+  configuredRuns: number;
+  completedRuns: number;
+  held: string[];
+  heldCount: number;
+  /** Only fully completed scenarios classify unvisited actions. */
+  scenarioUnvisitedStepIds: string[];
+}
+type Step = InputStep | SchemaV2InputStep;
+const mouseButtons = new Set(["left", "right", "middle", "x1", "x2"]);
+const validMs = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+const validU16 = (value: unknown) => validMs(value) && value <= 65_535;
+
+export function previewStepDescription(step: Step): string {
+  if (step.type === "keyDown" || step.type === "keyUp") {
+    const label = "key" in step ? step.key.label : step.label;
+    return `${label.slice(0, 128)} ${step.type === "keyDown" ? "down" : "up"}`;
+  }
+  if (step.type === "wait") return `Wait ${step.durationMs} ms`;
+  if ("position" in step) {
+    const location = `${step.position.x}, ${step.position.y} Quartz global points (stored topology; not mapped to this desktop)`;
+    if (step.type === "pointerMove") return `Move pointer to ${location}`;
+    if (step.type === "scroll") return `Scroll ${step.scroll.axis} ${step.scroll.delta} ${step.scroll.unit} at ${location}`;
+    return `${step.button} button ${step.type === "buttonDown" ? "down" : "up"} at ${location}`;
+  }
+  return `${stepTitle(step as InputStep)}: ${stepDetail(step as InputStep)} (Windows desktop pixels)`;
+}
+
+function validatePreviewInput(macro: DiagnosticMacro, rawPlan: VisualPlan, choices: Readonly<Record<string, HypotheticalOutcome>>, maxRuns: number) {
+  const v2 = "platform" in macro;
+  if (macro.schemaVersion !== (v2 ? 2 : 1) || (v2 && !["windows", "macos"].includes(macro.platform))) throw new Error("Unsupported preview macro schema or platform.");
+  if (!Array.isArray(macro.steps) || macro.steps.length > PREVIEW_MAX_STEPS) throw new Error(`Preview supports at most ${PREVIEW_MAX_STEPS} steps.`);
+  if (!Number.isInteger(maxRuns) || maxRuns < 1 || maxRuns > PREVIEW_MAX_RUNS) throw new Error(`Preview run budget must be from 1 to ${PREVIEW_MAX_RUNS}.`);
+  const config = macro.playback;
+  const count = config.repeatCount ?? 1;
+  if (!Number.isInteger(count) || count < (v2 ? 1 : 0) || count > 4_294_967_295 ||
+      !validMs(config.initialDelayMs) || !validMs(config.repeatDelayMs) || !validMs(config.fixedStepDelayMs) ||
+      !["recorded", "fixed"].includes(config.timingMode) ||
+      (config.durationMs != null && (!validMs(config.durationMs) || (v2 && config.durationMs === 0)))) throw new Error("Correct invalid playback timing before building a preview.");
+  const ids = new Set<string>();
+  const allSteps: readonly Step[] = macro.steps;
+  for (const step of allSteps) {
+    if (typeof step.id !== "string" || !step.id.trim() || step.id.length > 128 || ids.has(step.id) || typeof step.enabled !== "boolean" || !validMs(step.delayMs)) throw new Error("Preview requires unique step identities and valid enabled/delay fields.");
+    ids.add(step.id);
+    const types = v2 ? (macro.platform === "macos" ? ["keyDown", "keyUp", "pointerMove", "buttonDown", "buttonUp", "scroll", "wait"] : ["keyDown", "keyUp", "wait"]) : ["keyDown", "keyUp", "mouseMove", "mouseDown", "mouseUp", "wheel", "wait"];
+    if (!types.includes(step.type)) throw new Error("Unsupported input behavior in preview.");
+    if (!v2) {
+      const error = validateInputStep(step as InputStep);
+      if (error) throw new Error(error);
+    }
+    if (step.type === "wait" && !validMs(step.durationMs)) throw new Error("Invalid preview wait duration.");
+    if (step.type === "keyDown" || step.type === "keyUp") {
+      if (v2 !== ("key" in step)) throw new Error("Preview key does not match its schema.");
+      const key = "key" in step ? step.key : step;
+      if (typeof key.label !== "string" || !key.label.trim() || key.label.length > 128) throw new Error("Invalid preview key label.");
+      if (v2 && "platform" in key && key.platform !== macro.platform) throw new Error("Preview key belongs to another platform.");
+      if ("keyCode" in key) {
+        if (!v2 || macro.platform !== "macos" || key.platform !== "macos" || !validU16(key.keyCode)) throw new Error("Invalid macOS preview key.");
+      } else if (!validU16(key.vk) || !validU16(key.scanCode) || typeof key.extended !== "boolean" || ("platform" in key && key.platform !== "windows")) throw new Error("Invalid Windows preview key.");
+    }
+    if ("button" in step && !mouseButtons.has(step.button)) throw new Error("Unsupported preview mouse button.");
+    if ("position" in step) {
+      if (step.position.space !== "macosQuartzGlobalPoints" || !Number.isFinite(step.position.x) || !Number.isFinite(step.position.y)) throw new Error("Invalid preview pointer position.");
+      if (step.type === "scroll" && (!Number.isFinite(step.scroll.delta) || !["vertical", "horizontal"].includes(step.scroll.axis) || !["line", "pixel"].includes(step.scroll.unit))) throw new Error("Invalid preview scroll.");
+    }
+  }
+  const plan = parseVisualPlan(rawPlan);
+  if (plan.key.macroId !== macro.id || plan.key.platform !== (v2 ? macro.platform : "windows")) throw new Error("Preview visual plan belongs to another macro or platform.");
+  validateVisualAttachments(plan, [...macro.steps]);
+  const rules = new Set(plan.rules.filter(rule => rule.enabled).map(rule => rule.id));
+  for (const [id, choice] of Object.entries(choices)) {
+    if (!rules.has(id) || !["match", "mismatch", "captureFailure"].includes(choice)) throw new Error("Unsupported or stale hypothetical visual outcome.");
+  }
+  return { plan, count: Math.max(1, count) };
+}
+
+/** Potential graph reachability only: no outcomes, native readiness, or pixels are inferred. */
+function unreachableActions(steps: readonly { step: Step; index: number }[], rules: Map<string, VisualRule>): PreviewFinding[] {
+  const positions = new Map(steps.map(({ step }, index) => [step.id, index]));
+  const entered = new Set<number>();
+  const actions = new Set<number>();
+  const queue = steps.length ? [0] : [];
+  for (let cursor = 0; cursor < queue.length; cursor++) {
+    const index = queue[cursor];
+    if (index >= steps.length || entered.has(index)) continue;
+    entered.add(index);
+    const rule = rules.get(steps[index].step.id);
+    if (!rule) { actions.add(index); queue.push(index + 1); continue; }
+    for (const outcome of [rule.onMatch, rule.onMismatch]) {
+      if (outcome.kind === "continue") actions.add(index);
+      if (outcome.kind === "continue" || outcome.kind === "skip") queue.push(index + 1);
+      if (outcome.kind === "jump") queue.push(positions.get(outcome.stepId)!);
+    }
+  }
+  return steps.flatMap(({ step, index }, position) => actions.has(position) ? [] : [{
+    code: "unreachable" as const, stepId: step.id, stepIndex: index,
+    message: "Action cannot be reached by any configured match/mismatch branch (ignoring timing limits and native failures). Its condition may still be evaluated.",
+  }]);
+}
+
+/** Pure, bounded advisory model. No IPC, storage writes, timers, capture, or input dispatch. */
+export function simulateMacroPreview(macro: DiagnosticMacro, rawPlan: VisualPlan, choices: Readonly<Record<string, HypotheticalOutcome>> = {}, maxRuns = PREVIEW_MAX_RUNS): MacroPreview {
+  const { plan, count } = validatePreviewInput(macro, rawPlan, choices, maxRuns);
+  const steps = macro.steps.map((step, index) => ({ step, index })).filter(({ step }) => step.enabled);
+  const positions = new Map(steps.map(({ step }, index) => [step.id, index]));
+  const rules = new Map(plan.rules.filter(rule => rule.enabled).map(rule => [rule.beforeStepId, rule]));
+  const findings: PreviewFinding[] = [];
+  let omittedFindings = 0;
+  const finding = (item: PreviewFinding) => { if (findings.length < PREVIEW_MAX_FINDINGS) findings.push(item); else omittedFindings++; };
+  unreachableActions(steps, rules).forEach(finding);
+  const events: PreviewEvent[] = [];
+  const held = new Map<string, { identity: string; label: string }>();
+  const heldLabels = () => { const labels: string[] = []; for (const entry of held.values()) { labels.push(entry.label); if (labels.length === PREVIEW_HELD_LABEL_LIMIT) break; } return labels; };
+  const visited = new Set<string>();
+  const config = macro.playback;
+  const limit = config.durationMs ? BigInt(config.durationMs) : null;
+  let elapsed = 0n;
+  let active = 0n;
+  let completedRuns = 0;
+  let run = 1;
+  const emit = (kind: PreviewEventKind, description: string, start: bigint, at?: { step: Step; index: number }, ruleId?: string) => {
+    events.push({ kind, description, run, startMs: String(start), endMs: String(elapsed), held: heldLabels(), heldCount: held.size,
+      ...(at ? { stepId: at.step.id, stepIndex: at.index } : {}), ...(ruleId ? { ruleId } : {}) });
+  };
+  const finish = (status: PreviewStatus, reason: string): MacroPreview => {
+    if (held.size) finding({ code: "heldAtTerminal", run, message: `${held.size} hypothetical held input(s) remain at this preview boundary. Native cleanup would be required; no release was sent or verified.` });
+    return { status, reason, events, findings, omittedFindings, elapsedMs: String(elapsed), activeMs: String(active), configuredRuns: count, completedRuns,
+      held: heldLabels(), heldCount: held.size, scenarioUnvisitedStepIds: status === "complete" || status === "conditionStop" ? steps.filter(({ step }) => !visited.has(step.id)).map(({ step }) => step.id) : [] };
+  };
+  const budget = () => events.length >= PREVIEW_MAX_EVENTS;
+  const wait = (duration: number, kind: PreviewEventKind, description: string, at?: { step: Step; index: number }) => {
+    const requested = BigInt(duration);
+    const start = elapsed;
+    const remaining = limit === null ? requested : limit - active;
+    const spent = requested > remaining ? remaining : requested;
+    active += spent; elapsed += spent;
+    if (duration > 0) emit(kind, description + (spent < requested ? " (interrupted by stop-after cap)" : ""), start, at);
+    return limit !== null && active >= limit;
+  };
+  if (config.initialDelayMs) {
+    elapsed = BigInt(config.initialDelayMs);
+    emit("startDelay", `Start delay ${config.initialDelayMs} ms (outside active-time cap)`, 0n);
+  }
+  for (run = 1; run <= Math.min(count, maxRuns); run++) {
+    let cursor = 0;
+    while (cursor < steps.length) {
+      if (budget()) return finish("truncated", `Preview event budget reached (${PREVIEW_MAX_EVENTS}); this is not the end of the macro.`);
+      if (limit !== null && active >= limit) return finish("durationLimit", "Scheduled active-time stop-after cap reached; native processing overhead is not modeled.");
+      const at = steps[cursor];
+      const step = at.step;
+      const delay = step.type === "wait" ? 0 : config.timingMode === "fixed" ? config.fixedStepDelayMs : step.delayMs;
+      if (wait(delay, "stepDelay", `Wait before step ${at.index + 1}: ${delay} ms`, at)) return finish("durationLimit", "Scheduled active-time cap interrupted the wait before this action.");
+      if (budget()) return finish("truncated", "Preview event budget reached before the next condition/action; later behavior is unknown.");
+      const rule = rules.get(step.id);
+      if (rule) {
+        if (held.size) {
+          emit("condition", "Condition refused: a hypothetical synthetic key or button is held", elapsed, at, rule.id);
+          finding({ code: "heldGuardRefusal", run, stepId: step.id, stepIndex: at.index, message: "Native visual evaluation refuses held synthetic input before capture or branching. This scenario stops here." });
+          return finish("heldGuardRefusal", "Visual evaluation would be refused while synthetic input is held.");
+        }
+        const choice = Object.prototype.hasOwnProperty.call(choices, rule.id) ? choices[rule.id] : undefined;
+        if (!choice) {
+          emit("condition", "Awaiting an explicitly hypothetical visual outcome; no pixels were checked", elapsed, at, rule.id);
+          return finish("awaitingOutcome", "Choose a hypothetical outcome for this condition and rebuild the scenario.");
+        }
+        if (choice === "captureFailure") {
+          emit("condition", "Hypothetical capture failure: no match/mismatch outcome is taken", elapsed, at, rule.id);
+          return finish("captureFailure", "A capture failure stops the scenario; it is not a mismatch.");
+        }
+        const outcome: VisualOutcome = choice === "match" ? rule.onMatch : rule.onMismatch;
+        emit("condition", `Hypothetical ${choice}: ${outcome.kind}${outcome.kind === "jump" ? ` to step ${steps[positions.get(outcome.stepId)!].index + 1}` : ""}`, elapsed, at, rule.id);
+        if (outcome.kind === "stop") return finish("conditionStop", "Hypothetical visual outcome stops the macro before its attached action.");
+        if (outcome.kind === "skip") { cursor++; continue; }
+        if (outcome.kind === "jump") { cursor = positions.get(outcome.stepId)!; continue; }
+        if (budget()) return finish("truncated", "Preview event budget reached before the attached action; later behavior is unknown.");
+      }
+      visited.add(step.id);
+      if (step.type === "wait") {
+        if (wait(step.durationMs, "wait", `Explicit wait ${step.durationMs} ms`, at)) return finish("durationLimit", "Scheduled active-time cap interrupted an explicit wait.");
+        if (!step.durationMs) emit("wait", "Explicit wait 0 ms", elapsed, at);
+      } else {
+        const action = heldInputAction(step);
+        if (action) {
+          if (action.down) {
+            const heldIdentity = macro.schemaVersion === 1 && step.type === "keyDown" ? JSON.stringify([action.identity, action.label]) : action.identity;
+            let repeated = false;
+            for (const entry of held.values()) {
+              if (entry.identity === action.identity) { repeated = true; break; }
+            }
+            if (repeated) finding({ code: "repeatedHold", run, stepId: step.id, stepIndex: at.index, message: `${action.label.slice(0, 128)} goes down again before release${step.type === "keyDown" ? " (may be intentional key repeat)" : ""}.${macro.schemaVersion === 1 && !held.has(heldIdentity) ? " Windows tracking retains separate label entries; a single up removes only one." : ""}` });
+            // Match Windows v1's full HeldInput::Key equality, including label.
+            // KeyUp removes only the first physical-identity match, as in Rust.
+            if (!held.has(heldIdentity)) held.set(heldIdentity, { identity: action.identity, label: action.label.slice(0, 128) });
+          } else {
+            let match: string | undefined;
+            for (const [identity, entry] of held) {
+              if (entry.identity === action.identity) { match = identity; break; }
+            }
+            if (match !== undefined) held.delete(match);
+            else finding({ code: "unmatchedRelease", run, stepId: step.id, stepIndex: at.index, message: `${action.label.slice(0, 128)} goes up without a matching earlier down in this scenario.` });
+          }
+        }
+        emit("action", previewStepDescription(step), elapsed, at);
+      }
+      cursor++;
+    }
+    if (budget()) return finish("truncated", "Preview event budget reached before run completion; later behavior is unknown.");
+    completedRuns++;
+    emit("runEnd", `Run ${run} completed in this hypothetical scenario; held input carries across repeats`, elapsed);
+    if (held.size) finding({ code: "heldAtRunEnd", run, message: `${held.size} hypothetical input(s) remain held at the end of run ${run}; they are not automatically released between repeats.` });
+    if (run === count) return finish("complete", "Configured scenario completed. No native input, capture, focus, cleanup, or readiness was tested.");
+    if (run === maxRuns) return finish("truncated", `Preview run budget reached (${maxRuns} of ${count}); this is not the end of the macro.`);
+    if (budget()) return finish("truncated", "Preview event budget reached before the next repeat delay.");
+    if (wait(config.repeatDelayMs, "repeatDelay", `Between-run delay ${config.repeatDelayMs} ms`)) return finish("durationLimit", "Scheduled active-time cap interrupted the between-run delay.");
+  }
+  return finish("complete", "Empty scenario completed; no native behavior was tested.");
+}

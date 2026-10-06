@@ -31,6 +31,13 @@ and startup recovery. Renderer mocks verify the UI workflow, not filesystem
 durability; native persistence guarantees belong in Rust fault tests. Neither
 feature's automated tests authorize native input or satisfy live acceptance rows.
 
+Macro preview unit tests compare scheduled ordering, explicit visual hypotheses,
+forward branches, duration caps, and held-input bookkeeping with native policy.
+Browser tests verify input-free stepping, saved/draft source separation, stale
+trace invalidation, bounded displays, inactive-profile inspection, and keyboard/
+axe checks in all themes at minimum size. An opt-in renderer mock command audit
+checks that preview actions issue no IPC; it is not native delivery evidence.
+
 The existing Windows quality job tests the PE subsystem reader with inert header
 fixtures, then builds only the app's main target with debug assertions disabled
 while reusing its cached debug dependencies. Reading the resulting executable

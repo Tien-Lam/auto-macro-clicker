@@ -1617,3 +1617,12 @@ textarea:focus-visible,
 .macro-bundle-panel .toggle input { flex-shrink: 0; accent-color: var(--accent); }
 .foreign-v1-step { display: flex; gap: 12px; padding: 12px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .foreign-v1-step p { color: var(--text-muted); font-size: 12px; }
+.macro-preview { min-width: 0; }
+.macro-preview summary { min-height: 24px; padding-block: 4px; }
+.macro-preview p, .macro-preview dd, .macro-preview label, .preview-trace button { overflow-wrap: anywhere; }
+.preview-event { border: 1px solid var(--line); border-radius: .5rem; padding: 10px; margin-block: 10px; }
+.preview-event h3 { font-size: 13px; margin: 0 0 8px; }
+.preview-navigation button, .preview-trace button { white-space: normal; text-align: left; }
+.preview-trace ol { padding-left: 24px; }
+.preview-trace li { margin-block: 6px; }
+.preview-trace li button { max-width: 100%; }

@@ -36,6 +36,7 @@ See [Testing](docs/TESTING.md) for focused checks and the interactive native-inp
 - Undo and redo timeline changes, duplicate or copy/paste input steps within the app, and preview bulk timing adjustments.
 - Duplicate macros with their saved visual conditions and a manual (unbound) trigger.
 - Inspect advisory pre-run diagnostics and scheduled duration estimates without sending input.
+- Step through input-free macro previews with hypothetical visual branches and branch/held-input diagnostics.
 - Organize the local library with tags, favorites, multi-word search, and sorting.
 - Recover unsaved editor and visual-condition drafts explicitly after a restart.
 - Transfer macro profiles and their saved visual conditions together in a complete bundle, with an import preview and new-copy identities.
@@ -61,6 +62,16 @@ Bulk timing previews can scale, cap, or set selected delays and wait durations,
 including disabled steps. Wait actions use their duration only; recorded input
 delays do not affect fixed-timing playback. Diagnostics are advisory, not proof
 of native access, target readiness, input delivery, or safe playback.
+
+Macro preview simulates current editor input with either saved visual conditions
+or the explicitly selected current condition draft. Choose hypothetical match,
+mismatch, or capture-failure outcomes; unspecified conditions pause the scenario.
+Step through scheduled waits, pointer/key actions, and held inputs without capture,
+focus, input dispatch, permission prompts, or saves. Runs, events, diagnostics,
+and held-input displays are bounded; truncation is not completion. Changing the
+source, scenario, editor input, or emergency-stop generation clears stale previews.
+This advisory model does not validate desktop coordinates, native readiness,
+input delivery, or cleanup. Foreign and inactive profiles remain inactive.
 
 Tags and favorites stay in this device's renderer storage. Ordinary macro JSON
 exports do not include them; complete bundles can optionally include organization.

@@ -1,12 +1,14 @@
 import { useEffect, useState } from "react";
 import { inspectInactiveSchemaV1 } from "./ipc";
 import { stepDetail, stepTitle, targetLabel } from "./macro-utils";
+import { MacroPreviewPanel } from "./macro-preview-panel";
 import type { InactiveSchemaV1MacroSummary, MacroProfile } from "./types";
 
 /** Foreign Windows profiles are inspected only, never loaded into the active editor. */
-export function InactiveSchemaV1Workspace({ summary, disabled, onExport, onError }: {
+export function InactiveSchemaV1Workspace({ summary, disabled, onExport, onError, emergencyGeneration }: {
   summary: InactiveSchemaV1MacroSummary; disabled: boolean;
   onExport: () => Promise<void>; onError: (error: unknown) => void;
+  emergencyGeneration: number;
 }) {
   const [profile, setProfile] = useState<MacroProfile | null>(null);
   const [error, setError] = useState("");
@@ -33,6 +35,7 @@ export function InactiveSchemaV1Workspace({ summary, disabled, onExport, onError
     </section>
     <aside className="inspector" aria-label="Read-only Windows profile">
       <div className="inspector-heading"><h3>Read-only profile</h3></div>
+      {profile && <MacroPreviewPanel macro={profile} resetToken={emergencyGeneration} />}
       {profile && <><p className="playback-help">{targetLabel(profile.target)}</p><label className="field"><span>Windows profile notes</span><textarea readOnly value={profile.notes} /></label></>}
     </aside>
   </>;

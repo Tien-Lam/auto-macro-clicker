@@ -29,7 +29,7 @@ const MAX_SAFE_MS = BigInt(Number.MAX_SAFE_INTEGER);
 const validMs = (value: number): boolean => Number.isSafeInteger(value) && value >= 0;
 const safeNumber = (value: bigint): number | null => value <= MAX_SAFE_MS ? Number(value) : null;
 
-function heldAction(step: AnyStep): { identity: string; label: string; down: boolean } | null {
+export function heldInputAction(step: AnyStep): { identity: string; label: string; down: boolean } | null {
   if (step.type === "keyDown" || step.type === "keyUp") {
     if ("key" in step) {
       const key = step.key;
@@ -109,7 +109,7 @@ export function analyzeMacroDiagnostics(macro: DiagnosticMacro): MacroDiagnostic
     } else {
       perRun += BigInt(wait);
     }
-    const action = heldAction(step);
+    const action = heldInputAction(step);
     if (!action) return;
     if (action.down) {
       if (held.has(action.identity)) {
