@@ -18,6 +18,16 @@ GitHub now tracks this repository's work. This directory preserves imported Line
 - [Complete Macro Bundles](projects/P-TIE-22.md)
 - [Session Recovery](projects/P-TIE-21.md)
 
+## Historical milestone records
+
+Five historical milestones remain referenced by 70 issues even though the current project milestone list is empty. Individual UUID lookups recovered their descriptions, progress and target dates; the records and GitHub membership are preserved below. Together with the project-listed milestones, this repository retains all 14 source milestone records.
+
+- [V1 Foundation](milestones/14a6cc11-4a67-43b6-ab7f-5dac336aad07.md)
+- [V1 Acceptance & Hardening](milestones/e7af5395-bc67-4ef2-a3c7-0b499c095bf7.md)
+- [Post-V1 Reliability](milestones/ff478167-f433-403e-ac53-2f1b2cc14535.md)
+- [V1.2](milestones/7b22865a-40dd-4af1-9f4d-fc7df567129e.md)
+- [V1.1 Editing, Polish & Delivery](milestones/cfa320c3-d07c-451c-bbcc-ba43e6b3e44e.md)
+
 ## Pull requests and review history
 
 [Linked pull requests](pull-requests.md) retain the Linear review cross-reference and discussions.
