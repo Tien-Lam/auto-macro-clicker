@@ -115,3 +115,7 @@ condition exports remain available.
 - [Windows packaging and release](docs/WINDOWS_DISTRIBUTION.md)
 - [Staged macOS packaging and release validation](docs/MACOS_DISTRIBUTION.md)
 - [Security policy](SECURITY.md)
+
+## Work tracking
+
+[GitHub Issues](https://github.com/Tien-Lam/auto-macro-clicker/issues) · [Project board](https://github.com/users/Tien-Lam/projects/4) · [Contribution workflow](docs/GITHUB_WORKFLOW.md) · [Migrated specifications and history](docs/linear-migration/README.md)
