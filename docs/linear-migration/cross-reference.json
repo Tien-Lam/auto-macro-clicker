@@ -1,0 +1,990 @@
+{
+  "migratedOn": "2026-10-08",
+  "project": "https://github.com/users/Tien-Lam/projects/4",
+  "issues": {
+    "TIE-5": {
+      "linearUuid": "88f641b2-caa2-4143-ba2a-f551636d803d",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/68",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:03:42.119Z"
+    },
+    "TIE-6": {
+      "linearUuid": "2286e66a-b965-43a0-b7e0-7faa5ca40065",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/69",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:03:42.258Z"
+    },
+    "TIE-7": {
+      "linearUuid": "0af8a303-3056-4b60-affc-8ce6c3227f4d",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/70",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:03:42.593Z"
+    },
+    "TIE-8": {
+      "linearUuid": "a597d2f0-df71-4d95-9f7b-3f13fe34a21b",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/71",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:03:42.744Z"
+    },
+    "TIE-9": {
+      "linearUuid": "e386b5f7-938f-4427-8f4a-990fe8f12609",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/72",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:03:42.869Z"
+    },
+    "TIE-10": {
+      "linearUuid": "18dd57d8-1913-47d5-8bac-57255d64a5e9",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/73",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:03:43.010Z"
+    },
+    "TIE-11": {
+      "linearUuid": "3936b8da-d57d-4f8c-a5d1-4bd9243eabc3",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/74",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:03:58.631Z"
+    },
+    "TIE-12": {
+      "linearUuid": "9e672771-d6a4-49ee-b54f-ffe5e89b0814",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/75",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:03:58.091Z"
+    },
+    "TIE-13": {
+      "linearUuid": "77b7af18-e090-4823-be81-50a717e3a48c",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/76",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:03:45.500Z"
+    },
+    "TIE-14": {
+      "linearUuid": "6ba5e627-790b-4653-8a0c-f79df5e0d6a1",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/77",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:03:49.206Z"
+    },
+    "TIE-15": {
+      "linearUuid": "ea58366f-5eec-4394-aa2f-46f450067f63",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/78",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:03:50.854Z"
+    },
+    "TIE-16": {
+      "linearUuid": "a2e3ab9c-19db-47b0-b1c7-44969cdba8d8",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/79",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:03:51.397Z"
+    },
+    "TIE-17": {
+      "linearUuid": "7730e314-128e-4576-9fbc-ff7f040cec5a",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/80",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:03:43.299Z"
+    },
+    "TIE-18": {
+      "linearUuid": "08014895-d1bc-4d93-a485-a8dbe2efd05e",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/81",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:03:43.153Z"
+    },
+    "TIE-19": {
+      "linearUuid": "aca9e4ac-e929-4734-8221-9a5fde4bb399",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/82",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:03:44.224Z"
+    },
+    "TIE-20": {
+      "linearUuid": "0734619a-ca8c-42fc-b736-ff04071f947f",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/83",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:03:52.050Z"
+    },
+    "TIE-21": {
+      "linearUuid": "4a80c8ba-eebf-40ff-88f6-228b1c7773a8",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/84",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:03:49.431Z"
+    },
+    "TIE-22": {
+      "linearUuid": "a2ba3f10-a65a-44b6-afab-3548bd11d97a",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/85",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:03:51.741Z"
+    },
+    "TIE-23": {
+      "linearUuid": "5bb78393-2a53-4f50-a6ab-808c5022a413",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/86",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:04:00.760Z"
+    },
+    "TIE-24": {
+      "linearUuid": "3e04f021-fc50-417c-90e2-e1c279eafda9",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/87",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:03:51.167Z"
+    },
+    "TIE-25": {
+      "linearUuid": "4e89f273-058f-49cb-b66f-0fa8daf8521c",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/88",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:03:52.643Z"
+    },
+    "TIE-26": {
+      "linearUuid": "08241a49-fc58-4f4e-b3c5-67f1af896078",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/89",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:04:00.373Z"
+    },
+    "TIE-27": {
+      "linearUuid": "5219dc7d-01c3-4cbd-90f1-09028ff53596",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/90",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:03:52.932Z"
+    },
+    "TIE-28": {
+      "linearUuid": "dc64a68b-3bc8-403f-9d76-b13c86e93ff8",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/91",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:03:56.308Z"
+    },
+    "TIE-29": {
+      "linearUuid": "b75a59eb-a874-4300-8e7a-b377cef13d1b",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/92",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:03:53.878Z"
+    },
+    "TIE-30": {
+      "linearUuid": "a42eb19f-61f7-4233-8b01-621e5dadecc6",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/93",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:03:55.864Z"
+    },
+    "TIE-31": {
+      "linearUuid": "b0f4b5b0-7d3a-4e0e-8ba8-b533179ef1ea",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/94",
+      "originalStatus": "In Review",
+      "archivedAt": null
+    },
+    "TIE-32": {
+      "linearUuid": "25527068-d803-4a5f-a09f-21733b0a1d7c",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/95",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-33": {
+      "linearUuid": "e43e6c05-1b44-4449-9e56-f62442d71131",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/96",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:03:56.425Z"
+    },
+    "TIE-34": {
+      "linearUuid": "25a55272-0ccc-42e4-a7a8-43a6f26241c2",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/97",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:03:56.040Z"
+    },
+    "TIE-35": {
+      "linearUuid": "6134dc29-ed59-48e7-8476-b6b972f89049",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/98",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:04:02.668Z"
+    },
+    "TIE-36": {
+      "linearUuid": "a7a205e2-1656-4aec-aa77-be39157981fd",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/99",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:04:02.750Z"
+    },
+    "TIE-37": {
+      "linearUuid": "dd9f7f7d-c4f8-4465-be61-28c69d1a605f",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/100",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:03:56.143Z"
+    },
+    "TIE-38": {
+      "linearUuid": "d54b6991-56db-46dc-a73e-eb4189138fdc",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/101",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:04:02.234Z"
+    },
+    "TIE-39": {
+      "linearUuid": "2e2b8b5b-1ca3-45c1-a87c-d770c39fc5a1",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/102",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:03:56.682Z"
+    },
+    "TIE-40": {
+      "linearUuid": "0dfe552c-006c-473d-809a-28dd00596877",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/103",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:03:56.864Z"
+    },
+    "TIE-41": {
+      "linearUuid": "ff524ba7-4fb8-43eb-b40f-f74b304100ff",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/104",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:03:56.227Z"
+    },
+    "TIE-43": {
+      "linearUuid": "8f6ab0dd-818b-4afb-bc78-ebd08b4c8475",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/105",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:03:56.567Z"
+    },
+    "TIE-44": {
+      "linearUuid": "aaccc4fe-9917-4892-a613-c5ba35ac848a",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/106",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:04:02.576Z"
+    },
+    "TIE-46": {
+      "linearUuid": "75487db8-e869-4bf6-a6bb-660d2fc60f5b",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/107",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:03:56.763Z"
+    },
+    "TIE-48": {
+      "linearUuid": "0ff5a9f6-5f68-4645-9918-aa670870922a",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/108",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:03:43.648Z"
+    },
+    "TIE-49": {
+      "linearUuid": "5c4fedcc-9eed-4738-a615-db4039a4bdc1",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/109",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:03:56.968Z"
+    },
+    "TIE-50": {
+      "linearUuid": "0f6bced9-f2f4-40ba-9c7c-98eea935075b",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/110",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:03:59.905Z"
+    },
+    "TIE-51": {
+      "linearUuid": "f4786082-5909-4dbe-a22b-c3f0c9530bbf",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/111",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:04:01.255Z"
+    },
+    "TIE-52": {
+      "linearUuid": "0fd3c078-0f71-4a81-bed4-511afc89355e",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/112",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:03:43.863Z"
+    },
+    "TIE-53": {
+      "linearUuid": "a3c72de2-f71a-498e-8e70-665c8fa315b1",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/113",
+      "originalStatus": "Canceled",
+      "archivedAt": "2026-08-18T05:04:01.793Z"
+    },
+    "TIE-54": {
+      "linearUuid": "d7886331-ef0f-4180-874a-37738db528a7",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/114",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:03:44.022Z"
+    },
+    "TIE-66": {
+      "linearUuid": "2265d173-ff56-48a1-ad65-c0e79bb05deb",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/115",
+      "originalStatus": "Canceled",
+      "archivedAt": "2026-08-18T05:03:45.847Z"
+    },
+    "TIE-77": {
+      "linearUuid": "bb3e8763-56e4-4db0-9556-c95ab2c14f57",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/116",
+      "originalStatus": "Canceled",
+      "archivedAt": "2026-08-18T05:03:44.440Z"
+    },
+    "TIE-78": {
+      "linearUuid": "3bf969ea-413b-421e-a56c-34c6ce342679",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/117",
+      "originalStatus": "Canceled",
+      "archivedAt": "2026-08-18T05:03:58.012Z"
+    },
+    "TIE-79": {
+      "linearUuid": "bb92509b-d824-4d23-a69b-e4ac19046337",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/118",
+      "originalStatus": "Canceled",
+      "archivedAt": "2026-08-18T05:03:57.932Z"
+    },
+    "TIE-80": {
+      "linearUuid": "3743ec62-839a-4194-9467-c9f363ac251c",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/119",
+      "originalStatus": "Canceled",
+      "archivedAt": "2026-08-18T05:03:57.854Z"
+    },
+    "TIE-81": {
+      "linearUuid": "3f2c1db3-c7db-4b48-a56e-d0ac94d285e6",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/120",
+      "originalStatus": "Canceled",
+      "archivedAt": "2026-08-18T05:03:57.774Z"
+    },
+    "TIE-82": {
+      "linearUuid": "ff532208-e4d5-495f-98d3-de0083e1b7ab",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/121",
+      "originalStatus": "Canceled",
+      "archivedAt": "2026-08-18T05:03:48.535Z"
+    },
+    "TIE-83": {
+      "linearUuid": "347302ef-c34f-419b-9240-375c61fbb7fc",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/122",
+      "originalStatus": "Canceled",
+      "archivedAt": "2026-08-18T05:03:44.555Z"
+    },
+    "TIE-84": {
+      "linearUuid": "6ecbae2f-65da-46d6-b511-9e5bcee1d9da",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/123",
+      "originalStatus": "Canceled",
+      "archivedAt": "2026-08-18T05:03:48.618Z"
+    },
+    "TIE-88": {
+      "linearUuid": "11fe578b-f029-420b-9dc9-29c2e1b77ec9",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/124",
+      "originalStatus": "Canceled",
+      "archivedAt": "2026-08-18T05:03:48.712Z"
+    },
+    "TIE-89": {
+      "linearUuid": "13af26fa-fda9-4d58-8ca4-eecddec7c73b",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/125",
+      "originalStatus": "Canceled",
+      "archivedAt": "2026-08-18T05:03:57.675Z"
+    },
+    "TIE-90": {
+      "linearUuid": "abb0260c-839e-4cbb-ba98-79f114a5704e",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/126",
+      "originalStatus": "Canceled",
+      "archivedAt": "2026-08-18T05:03:57.585Z"
+    },
+    "TIE-91": {
+      "linearUuid": "cd1187e5-bf9d-45fa-80fa-b30011ba2601",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/127",
+      "originalStatus": "Canceled",
+      "archivedAt": "2026-08-18T05:03:44.680Z"
+    },
+    "TIE-92": {
+      "linearUuid": "ce593870-d3dd-4deb-8000-2a54d948cfbf",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/128",
+      "originalStatus": "Canceled",
+      "archivedAt": "2026-08-18T05:03:57.408Z"
+    },
+    "TIE-99": {
+      "linearUuid": "ae3d8bff-c9c5-4b31-bdf8-964a39c5814b",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/129",
+      "originalStatus": "Canceled",
+      "archivedAt": "2026-08-18T05:03:57.502Z"
+    },
+    "TIE-100": {
+      "linearUuid": "1287ea2a-e75b-4f1c-8897-dbe7aa967d13",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/130",
+      "originalStatus": "Canceled",
+      "archivedAt": "2026-08-18T05:03:44.931Z"
+    },
+    "TIE-101": {
+      "linearUuid": "2bbd011e-d93b-461d-baf8-6c9810bc8f94",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/131",
+      "originalStatus": "Canceled",
+      "archivedAt": "2026-08-18T05:03:57.325Z"
+    },
+    "TIE-102": {
+      "linearUuid": "4f70f195-b6be-425e-95c2-7144d3704cf0",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/132",
+      "originalStatus": "Canceled",
+      "archivedAt": "2026-08-18T05:03:44.792Z"
+    },
+    "TIE-103": {
+      "linearUuid": "31732790-b827-49bc-9381-a5863f58c4ad",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/133",
+      "originalStatus": "Canceled",
+      "archivedAt": "2026-08-18T05:03:57.233Z"
+    },
+    "TIE-104": {
+      "linearUuid": "2f9ecaa1-ab37-4eb6-926f-e9a05b8c60ea",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/134",
+      "originalStatus": "Canceled",
+      "archivedAt": "2026-08-18T05:03:48.833Z"
+    },
+    "TIE-108": {
+      "linearUuid": "93d1e0ca-a717-4335-8309-1131b7e02233",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/135",
+      "originalStatus": "Canceled",
+      "archivedAt": "2026-08-18T05:03:48.927Z"
+    },
+    "TIE-109": {
+      "linearUuid": "97e5c6ff-c38a-4d5f-93ee-47ed0c43e876",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/136",
+      "originalStatus": "Canceled",
+      "archivedAt": "2026-08-18T05:03:49.027Z"
+    },
+    "TIE-110": {
+      "linearUuid": "2622d33d-3286-4ce6-8871-01aeab7ec3df",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/137",
+      "originalStatus": "Canceled",
+      "archivedAt": "2026-08-18T05:03:45.344Z"
+    },
+    "TIE-111": {
+      "linearUuid": "41c68bd4-7da8-451f-9a8b-6f6a7ecfe0a6",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/138",
+      "originalStatus": "Canceled",
+      "archivedAt": "2026-08-18T05:03:49.108Z"
+    },
+    "TIE-112": {
+      "linearUuid": "19ee3d59-adc1-481d-8c42-be5c04a01226",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/139",
+      "originalStatus": "Canceled",
+      "archivedAt": "2026-08-18T05:03:57.152Z"
+    },
+    "TIE-113": {
+      "linearUuid": "7a887d5e-2bfa-4e40-8ae6-291a08a7c6a9",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/140",
+      "originalStatus": "Canceled",
+      "archivedAt": "2026-08-18T05:03:45.091Z"
+    },
+    "TIE-114": {
+      "linearUuid": "2c0a3d10-0762-45d0-8380-3343a8dc1ac9",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/141",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:03:43.463Z"
+    },
+    "TIE-115": {
+      "linearUuid": "786c423a-3739-4aa4-bfaa-a45c128cc3e6",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/142",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:04:02.370Z"
+    },
+    "TIE-116": {
+      "linearUuid": "c96fa711-957a-4b51-a81b-011622fac680",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/143",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:04:02.838Z"
+    },
+    "TIE-117": {
+      "linearUuid": "3d9b36cc-13c5-4b7b-9bcb-a9a2feed13d0",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/144",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:04:02.477Z"
+    },
+    "TIE-118": {
+      "linearUuid": "a096cf46-cece-46cd-bd92-77107833e03c",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/145",
+      "originalStatus": "Canceled",
+      "archivedAt": "2026-08-18T05:04:00.281Z"
+    },
+    "TIE-119": {
+      "linearUuid": "5c796638-b5b7-4907-8654-d9f04d56f748",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/146",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-120": {
+      "linearUuid": "d8529d9e-95a4-41de-8e9a-b5ee091365b8",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/147",
+      "originalStatus": "In Review",
+      "archivedAt": null
+    },
+    "TIE-121": {
+      "linearUuid": "1c582410-17a5-4499-94bd-23108407e805",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/148",
+      "originalStatus": "Done",
+      "archivedAt": "2026-08-18T05:04:02.917Z"
+    },
+    "TIE-122": {
+      "linearUuid": "0cd42f3d-c213-4d86-9c5d-7a64f16ac009",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/149",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-123": {
+      "linearUuid": "1d106602-fe25-4cfe-8467-709f2636af16",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/150",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-124": {
+      "linearUuid": "c7f165ca-c7ef-49a8-a1a8-a118aeeacae8",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/151",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-125": {
+      "linearUuid": "5d161feb-3e26-4b9e-958a-a54c3d23d782",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/152",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-126": {
+      "linearUuid": "995ca858-3abb-4548-9af2-aa12dbb600f4",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/153",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-127": {
+      "linearUuid": "4581ef01-32ee-4e55-9d16-6f0c8c971f4c",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/154",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-128": {
+      "linearUuid": "c52b5577-8541-489a-8b19-c0dfedc65031",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/155",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-129": {
+      "linearUuid": "d24541fa-ae7e-4710-ae6f-308028c1bafc",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/156",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-130": {
+      "linearUuid": "2e8d919f-6b20-49a8-99d6-4dfda37a7951",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/157",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-131": {
+      "linearUuid": "39cff7b1-9803-42ca-97cc-2a34e175103e",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/158",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-132": {
+      "linearUuid": "af52a51e-b2f3-45c2-9cd0-2bc219c2f234",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/159",
+      "originalStatus": "Backlog",
+      "archivedAt": null
+    },
+    "TIE-133": {
+      "linearUuid": "fd305ef5-a96f-45bf-b433-88d5e963a399",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/160",
+      "originalStatus": "Backlog",
+      "archivedAt": null
+    },
+    "TIE-134": {
+      "linearUuid": "174c51f2-7f93-4b0f-8104-4b9a9842ae8a",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/161",
+      "originalStatus": "Backlog",
+      "archivedAt": null
+    },
+    "TIE-135": {
+      "linearUuid": "2b0f9778-8f2d-4294-9659-dda75853d8d0",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/162",
+      "originalStatus": "Backlog",
+      "archivedAt": null
+    },
+    "TIE-136": {
+      "linearUuid": "aabd31f9-f722-4c00-b2ca-78f3e4cae141",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/163",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-137": {
+      "linearUuid": "ec7a10d1-6aa7-4a1e-9432-8ffa258c1070",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/164",
+      "originalStatus": "Backlog",
+      "archivedAt": null
+    },
+    "TIE-138": {
+      "linearUuid": "7c4d1db3-ed51-487b-a397-be88fd81a494",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/165",
+      "originalStatus": "Backlog",
+      "archivedAt": null
+    },
+    "TIE-139": {
+      "linearUuid": "978f5b96-9e1e-48df-acb5-2a5674ef7ba3",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/166",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-140": {
+      "linearUuid": "2388bc05-8936-4e6a-a363-55e686d10f6d",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/167",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-141": {
+      "linearUuid": "5f572cca-dc76-436a-9127-bf5abec635b6",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/168",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-142": {
+      "linearUuid": "5411da0a-274b-48f0-b41f-381086b2632a",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/169",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-143": {
+      "linearUuid": "4694cf2f-24b9-4359-ac9d-d985bd0eb170",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/170",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-144": {
+      "linearUuid": "75794323-f448-4a20-b2bc-e91cf3ce1e79",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/171",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-145": {
+      "linearUuid": "70d3a771-58b3-428d-929f-2065aef0cc05",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/172",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-146": {
+      "linearUuid": "8958a378-910e-4a57-baf4-474f611fb2ab",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/173",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-147": {
+      "linearUuid": "53f9e1af-87f9-4a8c-b057-2c5b8731cd92",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/174",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-148": {
+      "linearUuid": "febf3f4f-8e9b-45a9-b0de-542ff0b743ce",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/175",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-149": {
+      "linearUuid": "af707288-7353-47c1-8c67-6996741d63df",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/176",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-150": {
+      "linearUuid": "1458e168-73e8-40b6-8644-63f657bcde18",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/177",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-151": {
+      "linearUuid": "166f5fa3-f586-42e2-a094-1c087e6ee2d5",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/178",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-152": {
+      "linearUuid": "08aa8a0b-ed3c-46dc-abda-368b81064a43",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/179",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-153": {
+      "linearUuid": "95ee2d2c-4227-4fb4-95bb-51b99e387723",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/180",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-154": {
+      "linearUuid": "56fdb38c-1714-4c1c-9d8b-c6691fb0bc7a",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/181",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-155": {
+      "linearUuid": "558a77ee-3839-43a5-af47-b54d8037fc73",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/182",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-156": {
+      "linearUuid": "14c17325-7dee-49ba-8988-a46785b1b5a9",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/183",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-157": {
+      "linearUuid": "53b4dcec-6d1c-45c6-b85c-d08bd1e2a17d",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/184",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-158": {
+      "linearUuid": "5f8a38a8-fd31-4b54-952d-b84ac6f9b9f8",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/185",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-159": {
+      "linearUuid": "bb7b7022-1d6d-474f-bc76-b383a250a398",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/186",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-160": {
+      "linearUuid": "49096f81-471d-4022-90b0-270878c1875c",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/187",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-161": {
+      "linearUuid": "78d3cbc9-fecd-466f-92fa-618cebb48848",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/188",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-162": {
+      "linearUuid": "05737f2e-bb9b-448e-95ce-b2ac81541b77",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/189",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-163": {
+      "linearUuid": "acfca822-fb62-42a6-8d20-05d2e207b12d",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/190",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-164": {
+      "linearUuid": "d7ee5e05-9ee7-4a04-859d-88b3647b6e4f",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/191",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-165": {
+      "linearUuid": "54f1ae3a-1f65-4011-8924-49bc403a310a",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/192",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-166": {
+      "linearUuid": "ba51ecef-b9eb-4bfa-a5f2-2be5360b49f2",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/193",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-167": {
+      "linearUuid": "afcf2f97-8783-4800-9305-ad156521cb1d",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/194",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-168": {
+      "linearUuid": "42a8ae5d-f6f5-4fe3-a6be-724d0d5add5e",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/195",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-169": {
+      "linearUuid": "2e67ed83-fe9b-43f1-a1a5-8b514bec9762",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/196",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-170": {
+      "linearUuid": "a83b82b9-8596-4654-9c53-9dcb380e3235",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/197",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-171": {
+      "linearUuid": "32fb4c8b-8f55-4870-889e-517d339070ba",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/198",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-172": {
+      "linearUuid": "82d165cf-2749-4cdf-bd91-068995b20b7d",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/199",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-173": {
+      "linearUuid": "d8a05b80-8774-4c03-9711-5bac9192e94b",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/200",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-174": {
+      "linearUuid": "71faf718-0fda-4fbb-ba14-96dc38fe3aab",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/201",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-175": {
+      "linearUuid": "e2465210-732a-47c3-b99c-dee66230dfff",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/202",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-176": {
+      "linearUuid": "13b4eda3-3848-48c0-a3de-0bdf05a05465",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/203",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-177": {
+      "linearUuid": "e5a0e95f-e35c-46fa-9bcc-f3a7934b45f2",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/204",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-178": {
+      "linearUuid": "9a8bfa22-4a6f-4830-8d8b-6ea1b48c834d",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/205",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-179": {
+      "linearUuid": "749109ad-862b-41db-9f1f-522542a60eb9",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/206",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-180": {
+      "linearUuid": "68185a06-60ea-4911-bd61-5499b7170fbb",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/207",
+      "originalStatus": "Todo",
+      "archivedAt": null
+    },
+    "TIE-181": {
+      "linearUuid": "ac84c1aa-cd36-4f29-bb7f-a4e6d77289a0",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/208",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-182": {
+      "linearUuid": "9b618e09-3479-43f9-bf7a-232a103228ec",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/209",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-183": {
+      "linearUuid": "5d2fa3a0-452e-4350-96a1-d3e173dc36cf",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/210",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-184": {
+      "linearUuid": "79d95e8d-b146-4c7d-9e70-6a73a438572c",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/211",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-185": {
+      "linearUuid": "c1dc444e-ca61-473f-b2d1-731ebb905807",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/212",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-186": {
+      "linearUuid": "6292dfe4-81d3-4f1a-8e01-2a980e0d3615",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/213",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-187": {
+      "linearUuid": "099c0d05-923c-4ac0-b4b5-48f58ed8d515",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/214",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-188": {
+      "linearUuid": "26335959-0627-4fb3-81b7-508184cfdf1e",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/215",
+      "originalStatus": "Backlog",
+      "archivedAt": null
+    },
+    "TIE-189": {
+      "linearUuid": "83a68b2f-11ff-4ecb-bcc7-82706aae2189",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/216",
+      "originalStatus": "Backlog",
+      "archivedAt": null
+    },
+    "TIE-190": {
+      "linearUuid": "6a8b9e11-cfd2-4be8-ad2c-c7acec215c7c",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/217",
+      "originalStatus": "Backlog",
+      "archivedAt": null
+    },
+    "TIE-191": {
+      "linearUuid": "ac0181f0-8e6e-44b2-8571-e370795d2abc",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/218",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-260": {
+      "linearUuid": "55c71953-1347-4a79-8152-3e0fdbecebea",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/219",
+      "originalStatus": "Backlog",
+      "archivedAt": null
+    },
+    "TIE-261": {
+      "linearUuid": "2bd320e8-073c-4617-b5c6-71981c752139",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/220",
+      "originalStatus": "Todo",
+      "archivedAt": null
+    },
+    "TIE-262": {
+      "linearUuid": "96b727ff-6d00-4c76-bbdb-bb1a775edfca",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/221",
+      "originalStatus": "Todo",
+      "archivedAt": null
+    },
+    "TIE-263": {
+      "linearUuid": "b34efc4b-3bc9-4be8-8a0c-c387b4324b2a",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/222",
+      "originalStatus": "In Progress",
+      "archivedAt": null
+    },
+    "TIE-264": {
+      "linearUuid": "dbd28a65-daa1-4f03-ae01-cdf2831dcd60",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/223",
+      "originalStatus": "Todo",
+      "archivedAt": null
+    },
+    "TIE-265": {
+      "linearUuid": "af8b98fe-ba16-4b04-afdf-ff78214cb56a",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/224",
+      "originalStatus": "Backlog",
+      "archivedAt": null
+    },
+    "TIE-266": {
+      "linearUuid": "9fbb9c44-ec5c-4922-8c71-a6e447cd3876",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/225",
+      "originalStatus": "Todo",
+      "archivedAt": null
+    },
+    "TIE-267": {
+      "linearUuid": "76bafbcd-37a7-449b-a421-5a4c4d4bab8e",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/226",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-268": {
+      "linearUuid": "b3a64e33-a8b3-45ac-883f-18d41e5ded89",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/227",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-274": {
+      "linearUuid": "39d67f56-e08e-48fe-a977-70da9191768b",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/228",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-366": {
+      "linearUuid": "fb175f15-f66f-4db2-bfa7-019530cb580c",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/229",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-367": {
+      "linearUuid": "8bf30ff7-fdf9-4479-8ae8-8eb116f23966",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/230",
+      "originalStatus": "Done",
+      "archivedAt": null
+    },
+    "TIE-378": {
+      "linearUuid": "da411a86-6c9a-419f-99ef-e3f20122f3d8",
+      "url": "https://github.com/Tien-Lam/auto-macro-clicker/issues/231",
+      "originalStatus": "Done",
+      "archivedAt": null
+    }
+  }
+}

@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 2,
+  "suite": "macos-phase3-target-safety",
+  "createdAtUnixMs": 1788504448160,
+  "sourceCommit": "09eaf749908551df8a0a62976c0370bb208c3715",
+  "sourceTreeClean": true,
+  "matrixSha256": "998dedcc270c569e335370caf79a254c08e3609c23181a5680ee7f1af0ce11b6",
+  "runnerExecutableSha256": "d180e1226fd99683a4b96ad9f579e2306e8ff4f4627bb7c3fc928fbf926ba5d1",
+  "caseId": "stale-process-identity",
+  "requirement": "staleProcessIdentity",
+  "evidenceMode": "signedGui",
+  "hostedCi": false,
+  "productionDispatchEnabled": false,
+  "harnessCommand": "stale-identity",
+  "expectedVerdict": "refused",
+  "variant": null,
+  "machineReadableHelperEvidence": true,
+  "harnessCommandPassed": true,
+  "artifacts": [
+    {
+      "relativePath": "native/harness.jsonl",
+      "sha256": "2a942a1f294f4a8c7e9cff317a602ece434650ea86ce9a0a88e7b20aa3c187ed"
+    },
+    {
+      "relativePath": "native/harness.jsonl.ready.json",
+      "sha256": "fb2a9599a992dc003245fb2f9e6685dc0f4059b13507de48743f1b7da5f3253f"
+    },
+    {
+      "relativePath": "native/stop",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "relativePath": "native/target.jsonl",
+      "sha256": "1820e311da5766e326c1ef1fa8cb43d3a2809afbad3fb98e7b275ae1e4cd7385"
+    },
+    {
+      "relativePath": "native/wrapper-validation.plist",
+      "sha256": "5bbb1cd425a22663abdd2dabe5f16d543cb564cf3a48f4667e0455ac3a9e6b53"
+    }
+  ],
+  "host": {
+    "productName": "macOS",
+    "productVersion": "26.6.2",
+    "buildVersion": "25G83",
+    "processArchitecture": "arm64",
+    "appleSiliconCapable": true
+  }
+}

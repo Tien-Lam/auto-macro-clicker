@@ -55,16 +55,9 @@ Keep the three-pane desktop workbench: library, timeline, and inspector. Reuse s
 
 UI changes must preserve keyboard operation and WCAG 2.2 AA checks. Run `bun run test:a11y` for focused accessibility work and consult [the accessibility guide](docs/ACCESSIBILITY.md) for manual-review boundaries.
 
-## Linear workflow
+## GitHub workflow
 
-Linear is the source of truth for product planning, ownership, priority, and delivery status. GitHub is the source of truth for code review, commits, checks, and releases. Do not duplicate a backlog, roadmap, or transient project status in repository documentation.
-
-- For issue-scoped work, use the connected Linear integration to read the issue and its current comments before changing code. Confirm the team/project and use the workspace's actual statuses rather than guessing their names.
-- Treat the issue description and acceptance criteria as scope. Record durable scope changes, decisions, and blockers on the issue when the task authorizes Linear updates.
-- Include the Linear issue identifier in the branch name and pull request title or body. Link the pull request back to the issue when carrying work through delivery.
-- When asked to manage the full issue lifecycle, move it to the workspace's active status when implementation starts, to review when a pull request is ready, and to done only after merge and required validation. Do not change status, priority, assignee, cycle, or scope when the request is code-only.
-- If no matching issue exists, do not invent or create one unless asked. Continue with explicitly requested repository work and report the missing linkage.
-- Keep internal Linear URLs, project views, backlog tables, and workflow instructions out of the README and other user-facing GitHub documentation.
+GitHub Issues and Projects own planning, priority, ownership, decisions and delivery status. Follow [the GitHub workflow](docs/GITHUB_WORKFLOW.md). Read the issue and comments before code changes; preserve native sub-issues, blocked-by prerequisites and final manual phases. Include the owning GitHub issue in the branch and PR. Record scope changes, blockers, review and acceptance evidence on that issue. Close as completed only after matching acceptance, required validation and merge. Historical TIE IDs resolve through [the migration index](docs/linear-migration/README.md).
 
 ## Documentation discipline
 
