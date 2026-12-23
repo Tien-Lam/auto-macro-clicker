@@ -7,6 +7,13 @@ import type {
   TriggerMode,
   TriggerSpec,
 } from "./types";
+import {
+  importCombinedStep,
+  isCombinedStep,
+  keyPressLabel,
+  typedTextSummary,
+  validateCombinedStep,
+} from "./combined-steps";
 import { parseShortcut } from "./shortcut";
 import { parseTriggerMode, parseTriggerSchedule, scheduleLabel, triggerModeLabel } from "./trigger-options";
 
@@ -77,6 +84,12 @@ export function createInputStep(type: InputStepType): InputStep {
       return { ...common, type, delta: 120, x: 0, y: 0 };
     case "wait":
       return { ...common, type, durationMs: 500 };
+    case "typeText":
+      return { ...common, type, text: "" };
+    case "click":
+      return { ...common, type, button: "left", clicks: 1, x: 0, y: 0 };
+    case "keyPress":
+      return { ...common, type, vk: 13, scanCode: 28, extended: false, label: "Enter", modifiers: [] };
   }
 }
 
@@ -174,6 +187,7 @@ export function validateInputStep(step: InputStep): string | null {
   if (step.type !== "wait" && (!Number.isSafeInteger(step.delayMs) || step.delayMs < 0)) {
     return "Wait before step must be a non-negative whole number.";
   }
+  if (isCombinedStep(step)) return validateCombinedStep(step);
   if ((step.type === "keyDown" || step.type === "keyUp") && !step.label.trim()) {
     return "Key label is required.";
   }
@@ -472,6 +486,14 @@ function normalizeStep(value: unknown, index: number): InputStep {
         type: "wait",
         durationMs: boundedInteger(aliased(value, "durationMs", "duration_ms"), 500, 0, U64_JSON_MAX),
       };
+    case "typeText":
+    case "click":
+    case "keyPress":
+      try {
+        return importCombinedStep({ ...value, type: value.type });
+      } catch (error) {
+        throw new Error(`Import failed: step ${index + 1} ${error instanceof Error ? error.message : String(error)}`);
+      }
     default:
       throw new Error(`Import failed: step ${index + 1} has unsupported type '${value.type}'.`);
   }
@@ -589,6 +611,12 @@ export function stepTitle(step: InputStep): string {
       return step.delta > 0 ? "Wheel up" : "Wheel down";
     case "wait":
       return "Wait";
+    case "typeText":
+      return "Type text";
+    case "click":
+      return `${capitalize(step.button)} ${step.clicks === 2 ? "double click" : "click"}`;
+    case "keyPress":
+      return `Press ${keyPressLabel(step)}`;
   }
 }
 
@@ -596,16 +624,20 @@ export function stepDetail(step: InputStep): string {
   switch (step.type) {
     case "keyDown":
     case "keyUp":
+    case "keyPress":
       return `VK ${step.vk} / scan ${step.scanCode}`;
     case "mouseMove":
       return `${step.x}, ${step.y}`;
     case "mouseDown":
     case "mouseUp":
+    case "click":
       return `${step.x}, ${step.y}`;
     case "wheel":
       return `${step.delta} at ${step.x}, ${step.y}`;
     case "wait":
       return `${step.durationMs} ms`;
+    case "typeText":
+      return typedTextSummary(step.text);
   }
 }
 

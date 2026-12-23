@@ -133,6 +133,10 @@ separately. The unit tier additionally verifies the checked-in PNG/ICO headers,
 dimensions, and NSIS bundle references. An actual installer build and lifecycle
 remain the responsibility of the disposable hosted installer smoke workflow.
 
+`schema-v1-combined-steps.json` is shared by the Rust store test and the
+TypeScript step tests, which must accept and refuse the same typing, click and
+key press steps.
+
 ## Interactive Windows harness
 
 The ignored harness in `src-tauri/tests/windows_native_input.rs` creates disposable Win32 windows and sends real keyboard/mouse input. Run it only in an interactive Windows session where brief focus and pointer changes are acceptable.
@@ -145,7 +149,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --features native-test-harness -
 Remove-Item Env:\AMC_NATIVE_INTEGRATION
 ```
 
-The harness covers replay routing, cancellation, held-input cleanup, and foreground-loss protection. It supplements normal Rust integration tests; it is never enabled by `bun run test` or hosted CI.
+The harness covers replay routing, typed text, clicks and key presses, cancellation, held-input cleanup, and foreground-loss protection. It supplements normal Rust integration tests; it is never enabled by `bun run test` or hosted CI.
 
 Do not treat those ignored tests as evidence that recording hooks, global
 emergency registration, or end-user stop timing passed on a particular machine.

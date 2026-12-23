@@ -34,6 +34,7 @@ See [Testing](docs/TESTING.md) for focused checks and the interactive native-inp
 - Stop recording or playback globally with `Ctrl+Alt+Esc`.
 - Store macros locally as JSON under the app data directory.
 - Edit every step type, insert manual or newly recorded steps, re-record a selected range, move contiguous ranges, bulk delete, and filter long timelines.
+- Add single steps that type text in any language, click once or twice, or press a key with modifiers.
 - Undo and redo timeline changes, duplicate or copy/paste input steps within the app, and preview bulk timing adjustments.
 - Duplicate macros with their saved visual conditions and a manual (unbound) trigger.
 - Inspect advisory pre-run diagnostics and scheduled duration estimates without sending input.
@@ -59,6 +60,14 @@ conditions. Pasted steps get fresh identifiers. Paste uses the insertion cursor,
 then the end of the selection, then the end of the timeline. Whole-macro
 duplication keeps saved visual conditions; unsaved condition drafts are not
 copied. Review the target and coordinates before running a duplicate.
+
+A **Type text** step types its characters whatever the keyboard layout is, with an
+wait after each one: 50 ms unless you set another. Shorter waits are faster, but
+some apps, such as Notepad, then lose or repeat characters. A new line presses Enter and a tab presses Tab. The
+text is stored and exported as readable text, so do not use it for passwords.
+Some games and remote desktops ignore typed characters; use key steps there. A
+**Key press** step cannot be set to `Ctrl+Alt+Esc`, which stays reserved. The
+selected window is checked again before every character, key and click.
 
 Bulk timing previews can scale, cap, or set selected delays and wait durations,
 including disabled steps. Wait actions use their duration only; recorded input
@@ -110,7 +119,8 @@ condition exports remain available.
 - A macro that sends its own hotkey does not start itself again, and keys that a macro sends never work as a start and stop or hold hotkey. A plain start hotkey can still be sent by another macro. If you press a hotkey within half a second of a macro sending the same key, the press can be ignored. A held run ends early if the macro sends the key you hold.
 - A scheduled start that finds the app busy, or that is late because the computer slept, is skipped and shown, not queued. After an emergency stop nothing scheduled runs until you allow it again, also after a restart. A schedule in an imported macro file is not turned on.
 - Supported gamepad button names are trimmed and canonicalized before registration, so imported casing or surrounding whitespace cannot create a binding that validates but never fires.
-- Elevated-window guarantees, image recognition, scripting, cloud sync, and virtual gamepad replay are not supported.
+- Visual conditions look for a captured picture at its original size and rotation, on visible pixels only. Reading text, scaled or rotated pictures, and clicking on a match are not supported.
+- Elevated-window guarantees, scripting, cloud sync, and virtual gamepad replay are not supported.
 
 ## Documentation
 

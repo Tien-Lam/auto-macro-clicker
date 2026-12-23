@@ -477,6 +477,7 @@ export interface PlaybackConfig {
 }
 
 export type MouseButton = "left" | "right" | "middle" | "x1" | "x2";
+export type KeyModifier = "ctrl" | "shift" | "alt" | "win";
 
 export type InputStep =
   | {
@@ -521,6 +522,36 @@ export type InputStep =
       enabled: boolean;
       delayMs: number;
       durationMs: number;
+    }
+  | {
+      type: "typeText";
+      id: string;
+      enabled: boolean;
+      delayMs: number;
+      text: string;
+      /** Wait after each character. Left out for the default wait. */
+      charDelayMs?: number;
+    }
+  | {
+      type: "click";
+      id: string;
+      enabled: boolean;
+      delayMs: number;
+      button: MouseButton;
+      clicks: 1 | 2;
+      x: number;
+      y: number;
+    }
+  | {
+      type: "keyPress";
+      id: string;
+      enabled: boolean;
+      delayMs: number;
+      vk: number;
+      scanCode: number;
+      extended: boolean;
+      label: string;
+      modifiers: KeyModifier[];
     };
 
 export interface MacroProfile {
