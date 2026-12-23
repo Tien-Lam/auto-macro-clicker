@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { clickEnd, withMatchPosition, withWait, type VisualWait } from "../../src/condition-action";
+import { detectorKinds } from "../../src/detectors";
 import { createEmptyMacro, createInputStep } from "../../src/macro-utils";
 import { parseMacroBundleForMock, remapBundleEntry } from "../../src/macro-bundle";
 import { simulateMacroPreview } from "../../src/macro-preview";
@@ -42,6 +43,8 @@ describe("waiting and the matched place", () => {
       { matchPosition: centre, detector: { kind: "chance", percent: 50 } }, { matchPosition: centre, onMatch: stop }, { matchPosition: centre, onMismatch: go },
       { matchPosition: centre, wait: { ...wait, onTimeout: go } }, { matchPosition: centre, wait: { ...wait, until: "noMatch" }, onMatch: stop, onMismatch: go },
     ]) expect(() => plan({ ...rule, ...change }), JSON.stringify(change)).toThrow();
+    const area = { x: 0, y: 0, width: 9, height: 2 };
+    for (const kind of ["pixel", "bar"] as const) expect(() => plan({ ...rule, matchPosition: centre, detector: detectorKinds[kind].create!(area) }), kind).not.toThrow();
     expect(() => plan(withMatchPosition(rule, centre), "macos")).toThrow(/Windows only/);
     expect(() => plan(withWait(rule, wait), "macos")).not.toThrow();
   });

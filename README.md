@@ -41,6 +41,7 @@ See [Testing](docs/TESTING.md) for focused checks and the interactive native-inp
 - Organize the local library with tags, favorites, multi-word search, and sorting.
 - Recover unsaved editor and visual-condition drafts explicitly after a restart.
 - Continue, skip, branch or stop at random, with a chance you set, as a condition on a step.
+- Check for a color at a point or anywhere in an area, or how full a health or progress bar is, as a condition on a step.
 - Wait until a condition matches, or no longer matches, with a time limit and its own time-out outcome.
 - Click, move or scroll where a condition found its match, with an optional offset.
 - Transfer macro profiles and their saved visual conditions together in a complete bundle, with an import preview and new-copy identities.
@@ -118,7 +119,7 @@ condition exports remain available.
 - If one macro hotkey is occupied, other valid hotkeys remain registered and the failed combo is reported in the UI.
 - Persisted unavailable hotkeys do not block unrelated edits or recording; each failed binding can be corrected incrementally, while a new or changed unavailable combo is rejected before commit.
 - Supported gamepad button names are trimmed and canonicalized before registration, so imported casing or surrounding whitespace cannot create a binding that validates but never fires.
-- Visual conditions look for a captured picture at its original size and rotation, on visible pixels only. Reading text, scaled or rotated pictures, and clicking on a match are not supported.
+- Visual conditions look for a captured picture at its original size and rotation, on visible pixels only. Reading text and scaled or rotated pictures are not supported. Using the place of a match is Windows only.
 - Elevated-window guarantees, scripting, cloud sync, and virtual gamepad replay are not supported.
 
 ## Documentation

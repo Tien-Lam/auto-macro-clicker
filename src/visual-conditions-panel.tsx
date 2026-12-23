@@ -81,10 +81,10 @@ export function VisualConditionsPanel({ macroKey, steps, target, disabled, emerg
     </select></label>}
     {!rule && detectorKinds[newKind].create && <button type="button" className="secondary-button" disabled={locked} onClick={() => void perform(async () => {
       const create = detectorKinds[newKind].create; if (!create) return;
-      addCondition(create()); updateDraft({ status: "Condition added. Save conditions to use it during playback." });
+      addCondition(create(area)); updateDraft({ status: "Condition added. Save conditions to use it during playback." });
     })}>Add condition</button>}
     {detectorKinds[kind].usesScreen && <fieldset disabled={locked} className="visual-fields">
-      <legend>Reference capture area</legend>
+      <legend>{kind === "image" ? "Reference capture area" : "Capture area"}</legend>
       <div className="two-column">{(["x", "y", "width", "height"] as const).map((field) => <label className="field" key={field}><span>{field === "x" || field === "y" ? `Capture ${field.toUpperCase()}` : `Capture ${field}`}</span><input type="number" min={field === "width" || field === "height" ? 1 : undefined} value={area[field]} onChange={(event) => updateDraft({ area: { ...area, [field]: Number(event.target.value) }, dirty: true })} /></label>)}</div>
       {platform === "macos" && <button className="secondary-button" type="button" onClick={() => void perform(async () => {
         const granted = await invoke<boolean>("visual_capture_permission", { request: true }); updateDraft({ status: granted ? "Screen-capture permission granted." : "Screen Recording access is not granted. Enable it in macOS settings and restart if requested." });
