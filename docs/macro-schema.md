@@ -43,10 +43,32 @@ object instead, whose `kind` decides its other fields:
 
 An entry, condition export, bundle entry or unsaved recovery draft that uses only
 image rules is still written as version 1, so 1.1.0 can read it. Anything else is written as version 2,
-which 1.1.0 refuses and keeps unchanged. A recovery snapshot is read as a whole,
+which 1.1.0 refuses and keeps unchanged. The same goes for a rule with one of the
+optional fields below. A recovery snapshot is read as a whole,
 so one version 2 draft makes 1.1.0 refuse, and keep, the entire snapshot. Both versions are read. Mixed fields and
 unknown kinds are refused. A check that cannot tell, such as unreadable text, stops
 the run with an error. It never selects the match or mismatch outcome.
+
+Two optional fields say what a rule does with its answer. They are left out when unset:
+
+| Field | Contents | Meaning |
+| --- | --- | --- |
+| `wait` | `until` (`match` or `noMatch`), `timeoutMs`, `intervalMs`, `onTimeout` | check again until the wanted answer |
+| `matchPosition` | `offsetX`, `offsetY` (−32767 to 32767) | use the centre of the match plus this offset for the attached action |
+
+A wait checks at once, then `intervalMs` (50 or more) after each check ends, and one
+last time when `timeoutMs` (at most 24 hours) is reached. `onTimeout` is an outcome of
+its own. The outcome that a wait never takes, `onMismatch` for `match` and `onMatch` for
+`noMatch`, must be `stop`. A check that cannot tell does not end a wait, because the thing
+to read may not be there yet, but a wait whose last check could not tell stops the run
+with an error. A capture failure, pausing, stopping, the emergency stop and the macro's
+time limit all end a wait and the run.
+
+`matchPosition` needs a kind that reports a place, an attached pointer move, button press
+or wheel step, and the Windows platform. Only a match may continue, so any other
+outcome that continues is refused, as is waiting for `noMatch`. After such a button
+press, every pointer action uses the same place until that button is released. The
+target window and the place are checked immediately before each action.
 
 An image rule contains one opaque RGBA reference (base64, at most 262,144 pixels),
 a similarity threshold from 1–100 and a search scope. Every rule has match and

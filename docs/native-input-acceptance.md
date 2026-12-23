@@ -34,6 +34,13 @@ request it. Test continue, skip, stop, and forward branches, including repeat,
 pause, and emergency stop during capture. Capture errors must never take mismatch
 behavior; a condition reached while input is held must fail and release it.
 
+Run a macro that waits for a picture and clicks it with an offset. Show the picture
+after a few seconds at a new place, and confirm that the press and release both land
+there. Repeat with negative display coordinates, with the match covered by another
+window, and with an offset outside the target; the last two must send no input. During
+a long wait, confirm that Stop, Pause, `Ctrl+Alt+Esc` and the stop-after limit each end
+the run promptly, and that the time-out outcome runs when nothing appears.
+
 These live checks are separate from deterministic matching, storage, scheduler,
 and mocked browser tests. An automated pass does not establish native-capture
 acceptance or change the existing Mac native-input build gate.

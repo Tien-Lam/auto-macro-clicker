@@ -1,4 +1,5 @@
 mod bundle;
+mod condition_action;
 mod detectors;
 #[cfg(windows)]
 mod emergency_keys;
@@ -1509,6 +1510,7 @@ fn play_macro(
             .map(|s| s.id())
             .collect::<Vec<_>>(),
     )?;
+    plan.validate_match_positions(&profile.steps)?;
     let visual = visual::VisualExecution {
         plan,
         capture: visual_capture::Capture {

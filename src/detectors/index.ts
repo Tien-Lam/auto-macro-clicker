@@ -15,6 +15,8 @@ type KindInfo = {
   label: string;
   /** Whether the check looks at the screen, so a capture can fail. */
   usesScreen: boolean;
+  /** Whether every match has a place, so that a mouse action can use it. */
+  reportsPlace: boolean;
   /** The settings of a new condition. Null when it needs a captured picture first. */
   create: (() => Detector) | null;
   /** Shown after Test when the check matched or did not match. */
@@ -22,8 +24,8 @@ type KindInfo = {
   notMatched: string;
 };
 export const detectorKinds: Record<DetectorKind, KindInfo> = {
-  image: { label: "Picture on screen", usesScreen: true, create: null, matched: "Match found", notMatched: "No match at this threshold" },
-  chance: { label: "Random chance", usesScreen: false, create: () => ({ kind: "chance", percent: 50 }), matched: "This try matched", notMatched: "This try did not match" },
+  image: { label: "Picture on screen", usesScreen: true, reportsPlace: true, create: null, matched: "Match found", notMatched: "No match at this threshold" },
+  chance: { label: "Random chance", usesScreen: false, reportsPlace: false, create: () => ({ kind: "chance", percent: 50 }), matched: "This try matched", notMatched: "This try did not match" },
 };
 export const detectorKindList = Object.keys(detectorKinds) as DetectorKind[];
 

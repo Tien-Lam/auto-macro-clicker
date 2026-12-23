@@ -40,6 +40,8 @@ See [Testing](docs/TESTING.md) for focused checks and the interactive native-inp
 - Organize the local library with tags, favorites, multi-word search, and sorting.
 - Recover unsaved editor and visual-condition drafts explicitly after a restart.
 - Continue, skip, branch or stop at random, with a chance you set, as a condition on a step.
+- Wait until a condition matches, or no longer matches, with a time limit and its own time-out outcome.
+- Click, move or scroll where a condition found its match, with an optional offset.
 - Transfer macro profiles and their saved visual conditions together in a complete bundle, with an import preview and new-copy identities.
 - Switch between persistent light, dark, and OLED themes.
 - Keep one app instance per desktop user so local macro writes cannot race.
@@ -66,7 +68,7 @@ of native access, target readiness, input delivery, or safe playback.
 
 Macro preview simulates current editor input with either saved visual conditions
 or the explicitly selected current condition draft. Choose hypothetical match,
-mismatch, or capture-failure outcomes; unspecified conditions pause the scenario.
+mismatch, time-out, or capture-failure outcomes; unspecified conditions pause the scenario.
 Step through scheduled waits, pointer/key actions, and held inputs without capture,
 focus, input dispatch, permission prompts, or saves. Runs, events, diagnostics,
 and held-input displays are bounded; truncation is not completion. Changing the
