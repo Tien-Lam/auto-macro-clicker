@@ -869,6 +869,12 @@ h2 {
   padding-right: 4px;
 }
 
+.row-chunk {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+}
+
 .timeline-row {
   display: grid;
   flex: 0 0 auto;
@@ -1423,7 +1429,7 @@ textarea:focus-visible,
   *::before,
   *::after {
     scroll-behavior: auto !important;
-    transition-duration: 0.01ms !important;
+    transition: none !important;
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
   }
@@ -1561,11 +1567,9 @@ textarea:focus-visible,
     gap: 6px;
   }
 
-  .timeline-row .compact-field:nth-of-type(3) {
-    display: none;
-  }
-
-  .timeline-row > .delay-field {
+  /* A step has either a delay or a duration, so both use the same column. */
+  .timeline-row > .delay-field,
+  .timeline-row > .duration-field {
     grid-column: 5;
   }
 

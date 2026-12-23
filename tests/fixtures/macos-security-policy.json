@@ -123,6 +123,38 @@
       "kind": "unmaintained",
       "targetReachable": true,
       "disposition": "Reachable through Tauri's urlpattern parser; no patched release exists, so the exact transitive version is monitored and any vulnerability remains blocking."
+    },
+    {
+      "id": "RUSTSEC-2026-0370",
+      "package": "zvariant",
+      "version": "5.13.0",
+      "kind": "unmaintained",
+      "targetReachable": false,
+      "disposition": "Linux D-Bus dependency retained in the cross-platform lockfile; absent from the macOS and Windows graphs. Merged upstream into zbus 6."
+    },
+    {
+      "id": "RUSTSEC-2026-0371",
+      "package": "zbus_names",
+      "version": "4.3.3",
+      "kind": "unmaintained",
+      "targetReachable": false,
+      "disposition": "Linux D-Bus dependency retained in the cross-platform lockfile; absent from the macOS and Windows graphs. Merged upstream into zbus 6."
+    },
+    {
+      "id": "RUSTSEC-2026-0372",
+      "package": "zvariant_derive",
+      "version": "5.13.0",
+      "kind": "unmaintained",
+      "targetReachable": false,
+      "disposition": "Linux D-Bus dependency retained in the cross-platform lockfile; absent from the macOS and Windows graphs. Merged upstream into zbus 6."
+    },
+    {
+      "id": "RUSTSEC-2026-0543",
+      "package": "chrono",
+      "version": "0.4.46",
+      "kind": "unmaintained",
+      "targetReachable": true,
+      "disposition": "Direct dependency used only for UTC timestamps and RFC 3339 parsing. No vulnerability is reported; replacement is tracked separately, and any vulnerability remains blocking."
     }
   ],
   "allowedSystemLibraryPrefixes": [

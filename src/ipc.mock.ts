@@ -643,6 +643,17 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       await validateSchemaV2ImportForMock(entry.raw);
       return JSON.parse(entry.raw) as InspectedSchemaV2MacroProfile as T;
     }
+    case "split_macro_import": {
+      const { value } = parseJsonWithMetadata(args?.raw as string);
+      if (!Array.isArray(value)) throw new Error("import must contain a list of macro profiles");
+      return value.map((entry, index) => ({
+        name: isMockRecord(entry) && typeof entry.name === "string" && entry.name.trim()
+          ? entry.name
+          : `Entry ${index + 1}`,
+        raw: JSON.stringify(entry),
+        unreadable: !isMockRecord(entry) || (entry.schemaVersion !== 2 && !isCompleteMockV1Profile(entry)),
+      })) as T;
+    }
     case "inspect_macro_import": {
       const raw = args?.raw as string;
       let value: unknown;
@@ -766,8 +777,11 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       mockMacros = mockMacros.filter((item) => item.id !== id);
       const removed = mockMacros.length !== before;
       persistMockMacros();
-      if (removed) emitMockTriggerStatuses();
-      return removed as T;
+      if (removed) {
+        emitMockTriggerStatuses();
+        if (!mockPreV2Macros?.some((item) => item.id === id)) localStorage.removeItem(`amc-visual:windows:${id}`);
+      }
+      return { removed, warning: null } as T;
     }
     case "start_recording": {
       const capability = recordingAvailability(mockPlatformCapabilities());
@@ -1755,6 +1769,14 @@ function sameHotkey(left: string, right: string): boolean {
 
 function hotkeyFingerprint(combo: string): string {
   return shortcutIdentity(combo, "windows");
+}
+
+/** Mirrors the fields `MacroProfile` in `model.rs` requires and allows. */
+function isCompleteMockV1Profile(entry: Record<string, unknown>): boolean {
+  const required = ["id", "name", "target", "trigger", "playback", "steps", "notes", "createdAt", "updatedAt"];
+  return required.every((field) => entry[field] !== undefined) &&
+    Array.isArray(entry.steps) &&
+    Object.keys(entry).every((field) => field === "schemaVersion" || required.includes(field));
 }
 
 function isMockRecord(value: unknown): value is Record<string, unknown> {

@@ -489,6 +489,16 @@ impl VisualStore {
         crate::storage::atomic_write(&self.path, &bytes).map_err(|e| e.to_string())
     }
 
+    /// Remove the conditions of a deleted macro. An entry this version cannot
+    /// read is left alone.
+    pub fn remove(&self, key: MacroKey) -> Result<(), String> {
+        let plan = self.get(key.clone())?;
+        if plan.rules.is_empty() {
+            return Ok(());
+        }
+        self.save(Plan::empty(key))
+    }
+
     pub(crate) fn path(&self) -> &std::path::Path {
         &self.path
     }
@@ -605,7 +615,37 @@ mod tests {
             ..key
         };
         assert!(store.get(key.clone()).is_err());
-        assert!(store.save(Plan::empty(key)).is_err());
+        assert!(store.save(Plan::empty(key.clone())).is_err());
+        assert!(store.remove(key).is_err());
+        assert!(fs::read_to_string(&path).unwrap().contains("macos:future"));
+        fs::remove_file(path).unwrap();
+    }
+    #[test]
+    fn removes_only_the_deleted_macros_conditions() {
+        let path = std::env::temp_dir().join(format!("visual-{}.json", uuid::Uuid::new_v4()));
+        let store = VisualStore::new(path.clone());
+        let key = |id: &str| MacroKey {
+            platform: MacroPlatform::Windows,
+            macro_id: id.into(),
+        };
+        for id in ["deleted", "kept"] {
+            let mut plan = Plan::empty(key(id));
+            plan.rules.push(Rule {
+                id: "rule".into(),
+                before_step_id: "a".into(),
+                enabled: true,
+                scope: Scope::Screen {},
+                reference: Reference::from_raster(raster(1, &[[1, 2, 3, 255]])).unwrap(),
+                threshold_percent: 95,
+                on_match: Outcome::Continue {},
+                on_mismatch: Outcome::Stop {},
+            });
+            store.save(plan).unwrap();
+        }
+        store.remove(key("deleted")).unwrap();
+        store.remove(key("never-had-conditions")).unwrap();
+        assert!(store.get(key("deleted")).unwrap().rules.is_empty());
+        assert_eq!(store.get(key("kept")).unwrap().rules.len(), 1);
         fs::remove_file(path).unwrap();
     }
 }

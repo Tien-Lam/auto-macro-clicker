@@ -91,6 +91,23 @@ export function inspectMacroImport(raw: string): Promise<MacroImportInspection> 
   return invoke("inspect_macro_import", { raw });
 }
 
+export interface MacroImportEntry {
+  name: string;
+  raw: string;
+  /** Holds schema v1 data this version would have to drop. */
+  unreadable: boolean;
+}
+
+export interface DeleteMacroResult {
+  removed: boolean;
+  warning: string | null;
+}
+
+/** Split an "Export all" list into its entries without re-encoding them. */
+export function splitMacroImport(raw: string): Promise<MacroImportEntry[]> {
+  return invoke("split_macro_import", { raw });
+}
+
 export async function getPlatformCapabilities(
   fallbackRevision = 0,
 ): Promise<PlatformCapabilitySnapshot> {

@@ -434,6 +434,35 @@ impl MacroStore {
         atomic_create_new(&backup_path, &bytes)
     }
 
+    /// Whether restoring the protected backup could bring this macro back. A
+    /// backup that cannot be read counts as a yes, so callers keep its data.
+    pub fn pre_v2_backup_may_contain(&self, id: &str) -> bool {
+        let backup_path = self.pre_v2_backup_path();
+        if !backup_path.exists() {
+            return false;
+        }
+        fs::read_to_string(&backup_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Vec<serde_json::Value>>(&raw).ok())
+            .is_none_or(|entries| {
+                entries
+                    .iter()
+                    .any(|entry| entry.get("id").and_then(serde_json::Value::as_str) == Some(id))
+            })
+    }
+
+    /// Whether the store would keep this schema v1 entry inactive because it
+    /// holds data this version does not know. Schema v2 has its own checks.
+    pub fn is_unreadable_v1_entry(&self, raw: &str) -> bool {
+        match parse_macro_file_contents(&format!("[{raw}]"), self.host_platform) {
+            Ok(entries) => entries.iter().any(|entry| {
+                matches!(entry, StoredMacroEntry::Unsupported(_))
+                    && !stored_entry_is_schema_v2(entry)
+            }),
+            Err(_) => true,
+        }
+    }
+
     fn pre_v2_backup_path(&self) -> PathBuf {
         self.path.with_extension("pre-v2.json")
     }
@@ -1734,6 +1763,46 @@ mod tests {
         assert_eq!(reopened.list()[0].id, original.id);
 
         let _ = fs::remove_file(backup_path);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn backup_membership_covers_deleted_macros_and_unreadable_backups() {
+        let path = std::env::temp_dir().join(format!(
+            "auto_macro_clicker_v2_membership_{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let backup_path = path.with_extension("pre-v2.json");
+        let store = open_windows_store(&path);
+        let original = store.save(MacroProfile::empty("Guarded")).unwrap();
+        assert!(!store.pre_v2_backup_may_contain(&original.id));
+        store
+            .import_schema_v2(&serde_json::to_string(&valid_windows_schema_v2_profile()).unwrap())
+            .unwrap();
+        assert!(store.delete(&original.id).unwrap());
+
+        assert!(store.pre_v2_backup_may_contain(&original.id));
+        assert!(!store.pre_v2_backup_may_contain("another-macro"));
+        fs::write(&backup_path, b"damaged").unwrap();
+        assert!(store.pre_v2_backup_may_contain("another-macro"));
+
+        let _ = fs::remove_file(backup_path);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn list_import_entries_with_unknown_data_are_unreadable() {
+        let path = std::env::temp_dir().join(format!(
+            "auto_macro_clicker_unreadable_{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let store = open_windows_store(&path);
+        let mut entry = serde_json::to_value(MacroProfile::empty("Known")).unwrap();
+        assert!(!store.is_unreadable_v1_entry(&entry.to_string()));
+        entry["playback"]["futureMode"] = serde_json::json!("fast");
+        assert!(store.is_unreadable_v1_entry(&entry.to_string()));
+        assert!(store.is_unreadable_v1_entry("{}"));
+        assert!(!store.is_unreadable_v1_entry(&valid_windows_schema_v2_profile().to_string()));
         let _ = fs::remove_file(path);
     }
 
