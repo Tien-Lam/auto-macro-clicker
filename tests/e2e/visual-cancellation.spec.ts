@@ -9,7 +9,7 @@ test("visual commands reject stale emergency generations before capture or match
     const target = { platform: "windows", target: { kind: "global" } };
     const rect = { x: 0, y: 0, width: 1, height: 1 };
     const reference = { width: 1, height: 1, rgbaBase64: btoa(String.fromCharCode(100, 100, 100, 255)) };
-    const rule = { id: "rule", beforeStepId: "step", enabled: true, scope: { kind: "location", rect }, reference, thresholdPercent: 100, onMatch: { kind: "continue" }, onMismatch: { kind: "stop" } };
+    const rule = { id: "rule", beforeStepId: "step", enabled: true, detector: { kind: "image", scope: { kind: "location", rect }, reference, thresholdPercent: 100 }, onMatch: { kind: "continue" }, onMismatch: { kind: "stop" } };
     const errors: string[] = [];
     for (const [command, payload] of [
       ["capture_visual_reference", { rect }],

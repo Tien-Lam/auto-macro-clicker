@@ -218,7 +218,7 @@ export function simulateMacroPreview(macro: DiagnosticMacro, rawPlan: VisualPlan
         }
         const choice = Object.prototype.hasOwnProperty.call(choices, rule.id) ? choices[rule.id] : undefined;
         if (!choice) {
-          emit("condition", "Awaiting an explicitly hypothetical visual outcome; no pixels were checked", elapsed, at, rule.id);
+          emit("condition", "Awaiting an explicitly hypothetical visual outcome; nothing was checked", elapsed, at, rule.id);
           return finish("awaitingOutcome", "Choose a hypothetical outcome for this condition and rebuild the scenario.");
         }
         if (choice === "captureFailure") {

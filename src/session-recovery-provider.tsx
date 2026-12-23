@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { inspectInactiveSchemaV2, invoke } from "./ipc";
 import { parseVisualPlan } from "./visual-conditions";
 import type { MacroProfile } from "./types";
-import { RECOVERY_KEY, encodeRecoverySnapshot, parseRecoverySnapshot, recoverySourceRevision, validateRecoveryEntry } from "./session-recovery";
+import { RECOVERY_KEY, encodeRecoverySnapshot, parseRecoverySnapshot, recoverySourceRevision, storedRecoveryDraft, validateRecoveryEntry } from "./session-recovery";
 import type { ActiveRecovery, RecoveryEntry } from "./session-recovery";
 
 type RecoverySession = {
@@ -173,7 +173,7 @@ export function useSessionRecovery() {
   return session;
 }
 function exportDraft(entry: RecoveryEntry) {
-  const url = URL.createObjectURL(new Blob([JSON.stringify(entry.draft, null, 2)], { type: "application/json" }));
+  const url = URL.createObjectURL(new Blob([JSON.stringify(storedRecoveryDraft(entry.draft), null, 2)], { type: "application/json" }));
   const anchor = document.createElement("a"); anchor.href = url; anchor.download = "recovered-unsaved-draft.json"; anchor.click(); URL.revokeObjectURL(url);
 }
 export function SessionRecoveryPanel({ disabled }: { disabled: boolean }) {

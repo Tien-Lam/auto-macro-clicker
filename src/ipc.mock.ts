@@ -1,5 +1,6 @@
 import type { EventCallback, UnlistenFn } from "@tauri-apps/api/event";
-import {parseVisualPlan,validateVisualAttachments} from "./visual-conditions";
+import {parseVisualPlan,storedVisualPlan,validateVisualAttachments} from "./visual-conditions";
+import type {Detection} from "./detectors";
 import type {VisualKey,VisualReference,VisualRule} from "./visual-conditions";
 import {
   createEmptyMacro,
@@ -431,7 +432,7 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
     case "export_macro_bundle": {
       const selections = args?.selections as MacroBundleSelection[];
       if (!Array.isArray(selections) || !selections.length) throw new Error("Select macros to export.");
-      const entries: MacroBundleEntry[] = selections.map((selection, index) => {
+      const entries = selections.map((selection, index) => {
         if ((!selection.macroId) === (!selection.storageKey)) throw new Error("Choose exactly one bundle source identity.");
         const active = selection.macroId ? mockMacros.find((macro) => macro.id === selection.macroId) : null;
         const inactive = selection.storageKey ? [...mockInactiveSchemaV2, ...mockInactiveSchemaV1].find((macro) => macro.storageKey === selection.storageKey) : null;
@@ -440,10 +441,10 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
         const platform = macro.schemaVersion === 1 ? "windows" : (macro as InspectedSchemaV2MacroProfile).platform;
         const key = { platform, macroId: macro.id } as VisualKey;
         const raw = localStorage.getItem(`amc-visual:${platform}:${macro.id}`);
-        const plan = raw ? parseVisualPlan(JSON.parse(raw)) : { schemaVersion: 1 as const, key, rules: [] };
+        const plan = storedVisualPlan(raw ? parseVisualPlan(JSON.parse(raw)) : { schemaVersion: 2, key, rules: [] });
         return { entryId: `entry-${index + 1}`, macro, visualConditions: plan, ...(selection.metadata ? { metadata: validateBundleMetadata(selection.metadata) } : {}) };
       });
-      const bundle: MacroBundle = { format: "auto-macro-clicker-bundle", bundleVersion: 1, entries };
+      const bundle = { format: "auto-macro-clicker-bundle", bundleVersion: 1, entries };
       const raw = JSON.stringify(bundle, null, 2); await parseMacroBundleForMock(raw);
       return raw as T;
     }
@@ -479,7 +480,7 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
         for (const copy of copies) {
           const key = `amc-visual:${copy.visualConditions.key.platform}:${copy.macro.id}`;
           if (localStorage.getItem(key) !== null) throw new Error("Bundle generated identity collision.");
-          localStorage.setItem(key, JSON.stringify(copy.visualConditions)); keys.push(key);
+          localStorage.setItem(key, JSON.stringify(storedVisualPlan(copy.visualConditions))); keys.push(key);
         }
         if (copies.some((copy) => copy.macro.schemaVersion === 2) && !mockStoreUsesV2) {
           mockPreV2Macros = structuredClone(mockMacros); mockBackupAvailable = true;
@@ -509,14 +510,14 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
     case "get_visual_conditions": {
       const key=args?.key as VisualKey;
       const raw=localStorage.getItem(`amc-visual:${key.platform}:${key.macroId}`);
-      return (raw?parseVisualPlan(JSON.parse(raw)):{schemaVersion:1,key,rules:[]}) as T;
+      return storedVisualPlan(raw?parseVisualPlan(JSON.parse(raw)):{schemaVersion:2,key,rules:[]}) as T;
     }
     case "save_visual_conditions": {
       if(mockPlayback.state!=="idle" || mockRecordingMacroId || mockFinalCandidateRecording.active) throw new Error("Stop recording and playback first");
       const plan=parseVisualPlan(args?.plan);
       const storageKey=`amc-visual:${plan.key.platform}:${plan.key.macroId}`;
       const previous=localStorage.getItem(storageKey);if(previous)parseVisualPlan(JSON.parse(previous));
-      localStorage.setItem(storageKey,JSON.stringify(plan)); return undefined as T;
+      localStorage.setItem(storageKey,JSON.stringify(storedVisualPlan(plan))); return undefined as T;
     }
     case "visual_capture_permission":
       return !mockQuery.has("mockScreenCaptureDenied") as T;
@@ -531,12 +532,13 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
     }
     case "test_visual_condition": {
       assertCurrentEmergencyGeneration(args);
+      const {detector}=parseVisualPlan({schemaVersion:2,key:{platform:"windows",macroId:"preview"},rules:[args?.rule as VisualRule]}).rules[0];
+      if(detector.kind==="chance") return (detector.percent>=50?{result:"matched",place:null,similarityPercent:null,reading:null}:{result:"notMatched",reading:null}) satisfies Detection as T;
       if(mockQuery.has("mockScreenCaptureDenied")) throw new Error("Screen Recording permission is required; no condition outcome was taken");
       if(mockQuery.has("mockScreenCaptureFailure")) throw new Error("Screen capture failed; no condition outcome was taken");
-      const rule=args?.rule as VisualRule;parseVisualPlan({schemaVersion:1,key:{platform:"windows",macroId:"preview"},rules:[rule]});
       const similarityPercent=mockQuery.has("mockVisualMismatch")?80:100;
-      const matched=similarityPercent>=rule.thresholdPercent;
-      return {matched,similarityPercent:matched?similarityPercent:null,x:matched?0:null,y:matched?0:null} as T;
+      const {width,height}=detector.reference;
+      return (similarityPercent>=detector.thresholdPercent?{result:"matched",place:{x:0,y:0,width,height},similarityPercent,reading:null}:{result:"notMatched",reading:null}) satisfies Detection as T;
     }
     case "final_candidate_gate_state":
       return {
