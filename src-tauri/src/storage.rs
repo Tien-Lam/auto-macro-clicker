@@ -8,7 +8,6 @@ use std::{
 };
 
 use anyhow::{bail, Context, Result};
-use chrono::Utc;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -18,6 +17,7 @@ use crate::model::{MacroProfile, CURRENT_MACRO_SCHEMA_VERSION, UNVERSIONED_LEGAC
 use crate::schema_v2::{
     validate_schema_v2_import, MacroPlatform, SchemaV2ImportSummary, SchemaV2MacroProfile,
 };
+use crate::timestamp::UtcTimestamp;
 
 #[derive(Clone, Serialize)]
 #[serde(untagged)]
@@ -124,7 +124,7 @@ impl MacroStore {
 
         let mut entries = self.entries.write();
         let mut next_entries = entries.clone();
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
 
         if let Some(existing) = next_entries.iter_mut().find_map(|entry| match entry {
             StoredMacroEntry::Supported(profile) if profile.id == macro_profile.id => {
@@ -2095,6 +2095,53 @@ mod tests {
         }
 
         let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn store_written_by_1_1_0_keeps_every_timestamp_when_rewritten() {
+        let path = std::env::temp_dir().join(format!(
+            "macro-timestamp-store-{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let fixture =
+            include_str!("../tests/fixtures/schema-v1-store-1.1.0.json").replace("\r\n", "\n");
+        let fixture = fixture.trim_end();
+        fs::write(&path, fixture).unwrap();
+
+        let store = open_windows_store(&path);
+        assert_eq!(store.list().len(), 5);
+        assert_eq!(store.export_json().unwrap(), fixture);
+
+        let mut added = MacroProfile::empty("Added later");
+        added.id = "added-later".into();
+        store.save(added).unwrap();
+        assert!(store.delete("added-later").unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), fixture);
+
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn preserves_v1_profile_with_loose_timestamp_without_hiding_valid_profiles() {
+        let path = std::env::temp_dir().join(format!(
+            "macro-loose-timestamp-{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let mut loose = serde_json::to_value(MacroProfile::empty("Loose")).unwrap();
+        loose["createdAt"] = serde_json::json!("2026-08-19 00:00:00 UTC");
+        let valid = serde_json::to_value(MacroProfile::empty("Valid")).unwrap();
+        fs::write(&path, serde_json::json!([loose, valid]).to_string()).unwrap();
+
+        let store = open_windows_store(&path);
+        let loaded = store.list();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].name, "Valid");
+
+        store.save(loaded[0].clone()).unwrap();
+        let stored: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(stored[0], loose);
+
+        fs::remove_file(path).unwrap();
     }
 
     #[test]

@@ -3,11 +3,11 @@ use crate::{
     model::{MacroProfile, TargetSpec, TriggerSpec},
     schema_v2::{self, MacroPlatform, SchemaV2MacroProfile},
     storage::{self, MacroStore},
+    timestamp::UtcTimestamp,
     visual::{MacroKey, Outcome, Plan, VisualStore},
 };
 use anyhow::{bail, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{value::RawValue, Value};
 use sha2::{Digest, Sha256};
@@ -545,6 +545,31 @@ mod tests {
         recover(&temp.0).unwrap();
     }
     #[test]
+    fn bundle_exported_by_1_1_0_validates_and_keeps_its_timestamps() {
+        let raw = include_str!("../tests/fixtures/bundle-1.1.0.json");
+        let bundle = validate(raw).unwrap();
+        assert_eq!(bundle.entries.len(), 5);
+        for entry in &bundle.entries {
+            let profile: MacroProfile = serde_json::from_str(entry.profile.get()).unwrap();
+            assert_eq!(
+                serde_json::to_string(&profile).unwrap(),
+                entry.profile.get()
+            );
+        }
+
+        let temp = Temp::new();
+        let path = temp.0.join("macros.json");
+        let store = MacroStore::open(&path).unwrap();
+        let visual = VisualStore::new(temp.0.join("visual-conditions.json"));
+        let entry_id = bundle.entries[0].entry_id.clone();
+        let digest = preview(&store, raw).unwrap().digest;
+        import(&store, &visual, raw, vec![entry_id], &digest).unwrap();
+        let stored: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+        let imported_at = stored[0]["createdAt"].as_str().unwrap();
+        assert!(UtcTimestamp::parse_rfc3339(imported_at).is_some());
+        assert_eq!(stored[0]["updatedAt"], imported_at);
+    }
+    #[test]
     fn v2_copies_stay_inactive_backed_up_and_lose_retained_macos_authority() {
         let temp = Temp::new();
         let store = MacroStore::open(temp.0.join("macros.json")).unwrap();
@@ -582,6 +607,8 @@ mod tests {
         let key = result.imported[0].storage_key.as_ref().unwrap();
         let copied: Value =
             serde_json::from_str(&store.export_inactive_schema_v2(key).unwrap()).unwrap();
+        let imported_at = copied["createdAt"].as_str().unwrap();
+        assert!(imported_at.ends_with("+00:00"), "{imported_at}");
         assert_eq!(copied["target"]["windowId"], 42);
         assert!(copied["target"]["userSessionId"]
             .as_str()
@@ -990,7 +1017,7 @@ pub(crate) fn import_guarded<F: FnMut() -> Result<()>>(
         profile["id"] = new_id.clone().into();
         profile["name"] = name.clone().into();
         profile["trigger"] = serde_json::json!({"kind":"manual"});
-        let now = Utc::now().to_rfc3339();
+        let now = UtcTimestamp::now().to_rfc3339_with_offset();
         profile["createdAt"] = now.clone().into();
         profile["updatedAt"] = now.into();
         if profile["target"]["kind"] == "window" {

@@ -154,7 +154,7 @@
       "version": "0.4.46",
       "kind": "unmaintained",
       "targetReachable": true,
-      "disposition": "Direct dependency used only for UTC timestamps and RFC 3339 parsing. No vulnerability is reported; replacement is tracked separately, and any vulnerability remains blocking."
+      "disposition": "Listed in the resolved graph only through an optional feature of serde_with, a build-time dependency of Tauri, that no package enables, so it is never compiled. The app no longer depends on it, and any vulnerability remains blocking."
     }
   ],
   "allowedSystemLibraryPrefixes": [

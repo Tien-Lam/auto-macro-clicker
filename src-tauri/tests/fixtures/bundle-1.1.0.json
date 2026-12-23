@@ -1,0 +1,66 @@
+{
+  "format": "auto-macro-clicker-bundle",
+  "bundleVersion": 1,
+  "entries": [
+    {
+      "entryId": "4dd18202-d303-40f9-9b19-a27a3fa388f6",
+      "macro": {"schemaVersion":1,"id":"timestamp-precision-0","name":"Timestamp precision 0","target":{"kind":"global"},"trigger":{"kind":"manual"},"playback":{"repeatCount":1,"durationMs":null,"initialDelayMs":0,"repeatDelayMs":0,"timingMode":"recorded","fixedStepDelayMs":40},"steps":[],"notes":"","createdAt":"2026-08-19T00:00:00Z","updatedAt":"2026-08-19T00:00:01Z"},
+      "visualConditions": {
+        "schemaVersion": 1,
+        "key": {
+          "platform": "windows",
+          "macroId": "timestamp-precision-0"
+        },
+        "rules": []
+      }
+    },
+    {
+      "entryId": "428d5c32-a4bc-4e69-af2a-f6a75ec9ff0d",
+      "macro": {"schemaVersion":1,"id":"timestamp-precision-3","name":"Timestamp precision 3","target":{"kind":"global"},"trigger":{"kind":"manual"},"playback":{"repeatCount":1,"durationMs":null,"initialDelayMs":0,"repeatDelayMs":0,"timingMode":"recorded","fixedStepDelayMs":40},"steps":[],"notes":"","createdAt":"2026-08-19T01:02:03.120Z","updatedAt":"2026-08-19T01:02:03.500Z"},
+      "visualConditions": {
+        "schemaVersion": 1,
+        "key": {
+          "platform": "windows",
+          "macroId": "timestamp-precision-3"
+        },
+        "rules": []
+      }
+    },
+    {
+      "entryId": "17dabe93-e3c3-41f8-9e6d-14d26fdc1bda",
+      "macro": {"schemaVersion":1,"id":"timestamp-precision-6","name":"Timestamp precision 6","target":{"kind":"global"},"trigger":{"kind":"manual"},"playback":{"repeatCount":1,"durationMs":null,"initialDelayMs":0,"repeatDelayMs":0,"timingMode":"recorded","fixedStepDelayMs":40},"steps":[],"notes":"","createdAt":"2026-08-19T04:05:06.123450Z","updatedAt":"2026-08-19T04:05:06.123456Z"},
+      "visualConditions": {
+        "schemaVersion": 1,
+        "key": {
+          "platform": "windows",
+          "macroId": "timestamp-precision-6"
+        },
+        "rules": []
+      }
+    },
+    {
+      "entryId": "2c2b5b11-c190-4d28-96af-8856e14342dc",
+      "macro": {"schemaVersion":1,"id":"timestamp-precision-9","name":"Timestamp precision 9","target":{"kind":"global"},"trigger":{"kind":"manual"},"playback":{"repeatCount":1,"durationMs":null,"initialDelayMs":0,"repeatDelayMs":0,"timingMode":"recorded","fixedStepDelayMs":40},"steps":[],"notes":"","createdAt":"2026-08-19T07:08:09.123456700Z","updatedAt":"2026-08-19T07:08:09.123456789Z"},
+      "visualConditions": {
+        "schemaVersion": 1,
+        "key": {
+          "platform": "windows",
+          "macroId": "timestamp-precision-9"
+        },
+        "rules": []
+      }
+    },
+    {
+      "entryId": "be8f61b3-aa0e-4825-8a51-feff598afc2f",
+      "macro": {"schemaVersion":1,"id":"saved-by-the-app","name":"Saved by the app","target":{"kind":"global"},"trigger":{"kind":"manual"},"playback":{"repeatCount":1,"durationMs":null,"initialDelayMs":0,"repeatDelayMs":0,"timingMode":"recorded","fixedStepDelayMs":40},"steps":[],"notes":"","createdAt":"2026-12-23T13:18:30.715628189Z","updatedAt":"2026-12-23T13:18:30.715641163Z"},
+      "visualConditions": {
+        "schemaVersion": 1,
+        "key": {
+          "platform": "windows",
+          "macroId": "saved-by-the-app"
+        },
+        "rules": []
+      }
+    }
+  ]
+}
