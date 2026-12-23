@@ -17,6 +17,7 @@ pub mod timestamp;
 mod triggers;
 mod visual;
 mod visual_capture;
+mod visual_match;
 use crate::schema_v2::MacroPlatform;
 
 use std::{
