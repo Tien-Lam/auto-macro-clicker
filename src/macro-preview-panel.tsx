@@ -13,6 +13,7 @@ const statusLabels: Record<PreviewStatus, string> = {
   awaitingOutcome: "Awaiting hypothetical outcome",
   captureFailure: "Hypothetical capture failure",
   heldGuardRefusal: "Hypothetical held-input refusal",
+  variableError: "Playback would stop with an error",
   durationLimit: "Scheduled stop-after cap",
   truncated: "Preview truncated — not complete",
 };
@@ -69,7 +70,7 @@ export function MacroPreviewPanel({ macro, onSelectStep, resetToken = 0 }: {
     {!plan && <p role={draft.error ? "alert" : "status"} className={draft.error ? "field-error" : "inline-help"}>{draft.error ? `Preview unavailable: ${draft.error}. No guard-free fallback is used.` : "Loading the visual plan before preview…"}</p>}
     {draft.busy && <p className="inline-help">Wait for the existing visual operation to finish before building a preview.</p>}
     {rules.length > 0 && <fieldset className="visual-fields" disabled={unavailable}><legend>Hypothetical visual outcomes</legend>
-      <p className="playback-help">Choices apply every time that condition is reached, including repeats. Unspecified pauses the preview; it never assumes a real pixel match.</p>
+      <p className="playback-help">Choices apply every time that condition is reached, including repeats. Unspecified pauses the preview; it never assumes a real pixel match. A condition on a variable is worked out from the steps, and uses its choice here only when the value comes from the screen.</p>
       {rules.map((rule, index) => <label className="field" key={rule.id}><span>Hypothetical outcome for condition {index + 1} (before step {macro.steps.findIndex(step => step.id === rule.beforeStepId) + 1})</span>
         <select value={Object.prototype.hasOwnProperty.call(choices, rule.id) ? choices[rule.id] : ""} onChange={event => {
           const next = { ...choices, [rule.id]: event.target.value as HypotheticalOutcome };

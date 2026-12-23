@@ -4,6 +4,7 @@ import { BarDetectorEditor } from "./bar-editor";
 import { ChanceDetectorEditor } from "./chance-editor";
 import { ImageDetectorEditor } from "./image-editor";
 import { PixelDetectorEditor } from "./pixel-editor";
+import { VariableDetectorEditor } from "./variable-editor";
 
 /** `area` is the screen area currently entered in the conditions panel. */
 export function DetectorEditor({ detector, area, onChange }: { detector: Detector; area: VisualRect; onChange: (detector: Detector) => void }) {
@@ -11,6 +12,7 @@ export function DetectorEditor({ detector, area, onChange }: { detector: Detecto
     case "image": return <ImageDetectorEditor detector={detector} area={area} onChange={onChange} />;
     case "chance": return <ChanceDetectorEditor detector={detector} onChange={onChange} />;
     case "pixel": return <PixelDetectorEditor detector={detector} area={area} onChange={onChange} />;
+    case "variable": return <VariableDetectorEditor detector={detector} onChange={onChange} />;
     case "bar": return <BarDetectorEditor detector={detector} area={area} onChange={onChange} />;
   }
 }

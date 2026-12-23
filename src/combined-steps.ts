@@ -1,7 +1,9 @@
+import { FLOW_STEP_FIELDS, isFlowStep, validateFlowStep, type FlowStep } from "./flow-steps";
 import type { InputStep, KeyModifier, MouseButton } from "./types";
 
-/** Steps that make several inputs: typing text, a full click and a key press. */
-export type CombinedStep = Extract<InputStep, { type: "typeText" | "click" | "keyPress" }>;
+/** The steps added after 1.1.0: those that make several inputs (typing text, a full click
+ * and a key press), and those that make none (loops and variables). */
+export type CombinedStep = Extract<InputStep, { type: "typeText" | "click" | "keyPress" }> | FlowStep;
 
 export const MAX_TYPED_CHARACTERS = 10_000;
 /** Mirrors the native default. Shorter waits lost characters in Notepad. */
@@ -12,6 +14,7 @@ const FIELDS: Record<CombinedStep["type"], readonly string[]> = {
   typeText: ["text"],
   click: ["button", "clicks", "x", "y"],
   keyPress: ["vk", "scanCode", "extended", "label", "modifiers"],
+  ...FLOW_STEP_FIELDS,
 };
 /** The virtual keys that stand for a modifier: either side, then the left key. */
 const MODIFIER_KEYS: Record<KeyModifier, { vks: number[]; scanCode: number; extended: boolean }> = {
@@ -35,6 +38,7 @@ const wholeNumber = (value: unknown, min: number, max: number): boolean =>
 
 /** Mirrors the native checks. It does not trust the field types, so imports can use it too. */
 export function validateCombinedStep(step: CombinedStep): string | null {
+  if (isFlowStep(step)) return validateFlowStep(step);
   if (step.type === "typeText") {
     if (typeof step.text !== "string" || !step.text) return "Enter the text to type.";
     if ([...step.text].length > MAX_TYPED_CHARACTERS) {

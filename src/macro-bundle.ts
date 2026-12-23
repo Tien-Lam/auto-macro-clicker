@@ -1,6 +1,7 @@
 import type { LibraryEntryMetadata } from "./library-organization";
 import { normalizeLibraryTags } from "./library-organization";
 import { combinedStepFields, isCombinedStep } from "./combined-steps";
+import { loopProblem } from "./flow-steps";
 import { validateInputStep } from "./macro-utils";
 import { parseJsonWithMetadata, validateIntegerLexemes, validateSchemaV2ImportForMock } from "./schema-v2-import-validation";
 import type { InputStep, InspectedSchemaV2MacroProfile, MacroProfile } from "./types";
@@ -81,6 +82,8 @@ async function validateV1Macro(value: Record<string, unknown>) {
       ? { type: step.type, id: step.id, enabled: step.enabled, delayMs: step.delayMs, key: { platform: "windows", vk: step.vk, scanCode: step.scanCode, extended: step.extended, label: step.label } }
       : { type: "wait", id: step.id, enabled: step.enabled, delayMs: 0, durationMs: step.type === "wait" ? step.durationMs : step.delayMs });
   }
+  const problem = loopProblem(value.steps as unknown as InputStep[]);
+  if (problem) throw new Error(problem);
   // The same strict validator checks common contracts without normalizing away unknown behavior.
   if (target.kind === "window") {
     exact(target, ["kind", "hwnd", "processId", "exeName", "title"], ["exePath", "processStartedAt"]);
@@ -107,7 +110,7 @@ export async function parseMacroBundleForMock(raw: string): Promise<MacroBundle>
     const index = bundle.entries.indexOf(item);
     const lexemes = parsed.numberLexemes.filter((number) => number.path[0] === "entries" && number.path[1] === index && number.path[2] === "macro")
       .map((number) => ({ ...number, path: number.path.slice(3) }));
-    if (macro.schemaVersion === 1 && lexemes.some((number) => !/^-?(?:0|[1-9]\d*)$/.test(number.raw))) throw new Error("Bundle integer fields require integer JSON syntax.");
+    if (macro.schemaVersion === 1 && lexemes.some((number) => !/^steps\/\d+\/change\/(?:value|amount)$/.test(number.path.join("/")) && !/^-?(?:0|[1-9]\d*)$/.test(number.raw))) throw new Error("Bundle integer fields require integer JSON syntax.");
     if (macro.schemaVersion === 2) validateIntegerLexemes(lexemes);
     if (typeof macro.name !== "string" || !macro.name.trim() || new TextEncoder().encode(macro.name).byteLength > 512 ||
       typeof macro.notes !== "string" || new TextEncoder().encode(macro.notes).byteLength > 65_536) throw new Error("Bundle macro text exceeds limits.");

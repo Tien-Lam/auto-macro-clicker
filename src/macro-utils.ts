@@ -13,6 +13,7 @@ import {
   typedTextSummary,
   validateCombinedStep,
 } from "./combined-steps";
+import { flowStepDetail, flowStepTitle, loopProblem } from "./flow-steps";
 import { parseShortcut } from "./shortcut";
 
 export const CURRENT_MACRO_SCHEMA_VERSION = 1;
@@ -88,6 +89,12 @@ export function createInputStep(type: InputStepType): InputStep {
       return { ...common, type, button: "left", clicks: 1, x: 0, y: 0 };
     case "keyPress":
       return { ...common, type, vk: 13, scanCode: 28, extended: false, label: "Enter", modifiers: [] };
+    case "loopStart":
+      return { ...common, type, count: 2 };
+    case "loopEnd":
+      return { ...common, type };
+    case "setVariable":
+      return { ...common, type, name: "counter", change: { kind: "add", amount: 1 } };
   }
 }
 
@@ -401,7 +408,10 @@ function normalizeSteps(value: unknown): InputStep[] {
     return [];
   }
 
-  return value.map((step, index) => normalizeStep(step, index));
+  const steps = value.map((step, index) => normalizeStep(step, index));
+  const problem = loopProblem(steps);
+  if (problem) throw new Error(`Import failed: ${problem}`);
+  return steps;
 }
 
 function normalizeStep(value: unknown, index: number): InputStep {
@@ -470,6 +480,9 @@ function normalizeStep(value: unknown, index: number): InputStep {
     case "typeText":
     case "click":
     case "keyPress":
+    case "loopStart":
+    case "loopEnd":
+    case "setVariable":
       try {
         return importCombinedStep({ ...value, type: value.type });
       } catch (error) {
@@ -598,6 +611,10 @@ export function stepTitle(step: InputStep): string {
       return `${capitalize(step.button)} ${step.clicks === 2 ? "double click" : "click"}`;
     case "keyPress":
       return `Press ${keyPressLabel(step)}`;
+    case "loopStart":
+    case "loopEnd":
+    case "setVariable":
+      return flowStepTitle(step);
   }
 }
 
@@ -619,6 +636,10 @@ export function stepDetail(step: InputStep): string {
       return `${step.durationMs} ms`;
     case "typeText":
       return typedTextSummary(step.text);
+    case "loopStart":
+    case "loopEnd":
+    case "setVariable":
+      return flowStepDetail(step);
   }
 }
 

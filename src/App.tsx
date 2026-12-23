@@ -18,16 +18,18 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Repeat,
   Save,
   Search,
   Square,
   Sun,
   Trash2,
   Upload,
+  Variable,
   X,
 } from "lucide-react";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { SetStateAction } from "react";
+import type { CSSProperties, SetStateAction } from "react";
 import {
   exportInactiveSchemaV2,
   exportInactiveSchemaV1,
@@ -92,6 +94,7 @@ import {
 import type { InputStepType } from "./macro-utils";
 import { CombinedStepFields } from "./combined-step-fields";
 import { isCombinedStep } from "./combined-steps";
+import { createLoopEnd, isFlowStep, loopPlaces, loopProblem, syncLoopEnabled, withLoopPartners, wrapInLoop, type LoopPlace } from "./flow-steps";
 import type {
   CapabilityRequestKind,
   EmergencyStopHotkeyStatus,
@@ -1342,9 +1345,9 @@ function Workbench() {
 
   const updateStep = (stepId: string, patch: Partial<InputStep>) => {
     if (!selected || stepMutationPending.current || macroEditingLocked) return;
-    const steps = selected.steps.map((step) =>
+    const steps = syncLoopEnabled(selected.steps.map((step) =>
         step.id === stepId ? ({ ...step, ...patch } as InputStep) : step,
-    );
+    ), stepId);
     setTimelineHistory((history) => pushEditorHistory(history, selected.steps, steps, "Edit step"));
     patchSelected((macro) => ({ ...macro, steps }));
   };
@@ -1447,8 +1450,8 @@ function Workbench() {
       return;
     }
     const steps = stepEditor.mode === "insert"
-      ? insertInputSteps(selected.steps, stepEditor.index, [stepDraft])
-      : selected.steps.map((step) => step.id === stepEditor.stepId ? stepDraft : step);
+      ? insertInputSteps(selected.steps, stepEditor.index, [stepDraft, ...(stepDraft.type === "loopStart" ? [createLoopEnd()] : [])])
+      : syncLoopEnabled(selected.steps.map((step) => step.id === stepEditor.stepId ? stepDraft : step), stepDraft.id);
     if (await commitSteps(steps, stepEditor.mode === "insert" ? "Step inserted" : "Step saved")) {
       setSelectedStepIds(new Set([stepDraft.id]));
       closeStepEditor();
@@ -1478,9 +1481,18 @@ function Workbench() {
     }
   };
 
-  const deleteSteps = async (ids: ReadonlySet<string>) => {
-    if (!selected || ids.size === 0) return;
-    const label = ids.size === 1 ? "this step" : `${ids.size} selected steps`;
+  const repeatSelection = async () => {
+    if (!selected) return;
+    try {
+      const start = createInputStep("loopStart");
+      if (await commitSteps(wrapInLoop(selected.steps, selectedStepIndexes(selected.steps, selectedStepIds), start), "Loop added")) openStepEditor(start);
+    } catch (error) { showError(error); }
+  };
+
+  const deleteSteps = async (chosen: ReadonlySet<string>) => {
+    if (!selected || chosen.size === 0) return;
+    const ids = withLoopPartners(selected.steps, chosen);
+    const label = ids.size > chosen.size ? "the selection with both ends of its loop (the steps inside stay)" : ids.size === 1 ? "this step" : `${ids.size} selected steps`;
     if (!window.confirm(`Delete ${label}? This saves immediately; Undo can restore it in this editing session.`)) return;
     const next = selected.steps.filter((step) => !ids.has(step.id));
     if (await commitSteps(next, ids.size === 1 ? "Step deleted" : `${ids.size} steps deleted`)) {
@@ -1499,6 +1511,11 @@ function Workbench() {
     const indexes = selectedStepIndexes(selected.steps, selectedStepIds);
     if (indexes.length === 0 || !indexesAreContiguous(indexes)) {
       setStepEditorError("Select one contiguous range to re-record.");
+      return;
+    }
+    const range = new Set(indexes);
+    if (loopProblem(selected.steps.filter((_, index) => !range.has(index)))) {
+      setStepEditorError("The selection contains only one end of a loop. Select the whole loop, or only steps inside it.");
       return;
     }
     recordOrRequestAccess({
@@ -1634,6 +1651,7 @@ function Workbench() {
   };
 
   const timelineSteps = recording ? recordedPreview : selected?.steps ?? [];
+  const stepLoops = useMemo(() => loopPlaces(timelineSteps), [timelineSteps]);
   const visibleStepEntries = timelineSteps
     .map((step, index) => ({ step, index }))
     .filter(({ step }) => recording || stepMatchesFilter(step, stepQuery));
@@ -2233,7 +2251,7 @@ function Workbench() {
           <div className="timeline" tabIndex={0} aria-label="Macro timeline">
             {!recording && selected && <TimelineEditingTools key={selected.id} steps={selected.steps} selectedIds={selectedStepIds}
               disabled={timelineEditingLocked || Boolean(stepEditor)} canUndo={Boolean(peekUndo(timelineHistory))} canRedo={Boolean(peekRedo(timelineHistory))} canPaste={inputClipboard.length > 0}
-              onUndo={undoTimeline} onRedo={redoTimeline} onCopy={copyInput} onPaste={() => void pasteInput()} onDuplicate={() => void duplicateInput()}
+              onUndo={undoTimeline} onRedo={redoTimeline} onCopy={copyInput} onPaste={() => void pasteInput()} onDuplicate={() => void duplicateInput()} onRepeat={() => void repeatSelection()}
               onApplyTiming={(steps) => commitSteps(steps, "Bulk timing applied")} />}
             <WindowedRows items={visibleStepEntries} scrollRootSelector=".timeline" renderRow={({ step, index }) => (
               <Fragment key={step.id}>
@@ -2250,6 +2268,7 @@ function Workbench() {
                 <TimelineRow
                   step={step}
                   index={index}
+                  loop={stepLoops[index]}
                   readonly={timelineEditingLocked}
                   selected={selectedStepIds.has(step.id)}
                   onSelect={(checked) => toggleStepSelection(step.id, checked)}
@@ -2404,6 +2423,7 @@ function StepInsertionCursor({
 function TimelineRow({
   step,
   index,
+  loop,
   readonly,
   selected,
   onSelect,
@@ -2413,6 +2433,7 @@ function TimelineRow({
 }: {
   step: InputStep;
   index: number;
+  loop?: LoopPlace;
   readonly: boolean;
   selected: boolean;
   onSelect: (selected: boolean) => void;
@@ -2422,6 +2443,8 @@ function TimelineRow({
 }) {
   const icon = step.type.startsWith("key") || step.type === "typeText" ? (
     <Keyboard size={18} />
+  ) : isFlowStep(step) ? (
+    step.type === "setVariable" ? <Variable size={18} /> : <Repeat size={18} />
   ) : step.type === "wait" ? (
     <Clock3 size={18} />
   ) : (
@@ -2441,9 +2464,9 @@ function TimelineRow({
       </label>
       <span className="step-index">{index + 1}</span>
       <span className="step-icon">{icon}</span>
-      <div className="step-copy">
+      <div className="step-copy" style={loop?.depth ? { "--loop-depth": Math.min(loop.depth, 4) } as CSSProperties : undefined}>
         <strong>{stepTitle(step)}</strong>
-        <span>{stepDetail(step)}</span>
+        <span>{step.type === "loopEnd" && loop?.partner !== undefined ? `Goes back to step ${loop.partner + 1}` : stepDetail(step)}</span>
       </div>
       {step.type !== "wait" && (
         <label className="compact-field delay-field">
@@ -2564,6 +2587,8 @@ function StepEditor({
               <option value="typeText">Type text</option>
               <option value="click">Click</option>
               <option value="keyPress">Key press</option>
+              <option value="loopStart">Repeat steps (loop)</option>
+              <option value="setVariable">Set or change a variable</option>
               <option value="keyDown">Key down</option>
               <option value="keyUp">Key up</option>
               <option value="mouseMove">Mouse move</option>

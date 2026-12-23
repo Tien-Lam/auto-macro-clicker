@@ -1,6 +1,7 @@
 import { detectorKinds } from "./detectors";
 import { exact, integer } from "./detectors/checks";
-import { parseOutcome, type VisualKey, type VisualOutcome, type VisualRule } from "./visual-conditions";
+import { variableNameProblem } from "./flow-steps";
+import { parseOutcome, usesLoopOrVariable, type VisualKey, type VisualOutcome, type VisualRule } from "./visual-conditions";
 
 /** Check again and again until the answer is the wanted one. */
 export type VisualWait = { until: "match" | "noMatch"; timeoutMs: number; intervalMs: number; onTimeout: VisualOutcome };
@@ -37,6 +38,13 @@ export function mapConditionOutcomes(rule: VisualRule, map: (outcome: VisualOutc
 
 /** Refuses combinations that would be ignored or that have no place to use. Same rules as the backend. */
 export function validateConditionAction(rule: VisualRule, platform: VisualKey["platform"]) {
+  if (platform !== "windows" && usesLoopOrVariable(rule)) throw new Error("Loops and variables are available on Windows only");
+  if (rule.storeAs !== undefined) {
+    const problem = variableNameProblem(rule.storeAs);
+    if (problem) throw new Error(problem);
+    if (!detectorKinds[rule.detector.kind].reads) throw new Error("This kind of condition reads nothing that a variable can keep");
+  }
+  if (rule.wait && rule.detector.kind === "variable") throw new Error("A variable cannot change while the macro waits for it");
   if (rule.wait && rule[rule.wait.until === "match" ? "onMismatch" : "onMatch"].kind !== "stop") throw new Error("The outcome that a wait never takes must be stop");
   if (!rule.matchPosition) return;
   if (platform !== "windows") throw new Error("Using the matched place is available on Windows only");

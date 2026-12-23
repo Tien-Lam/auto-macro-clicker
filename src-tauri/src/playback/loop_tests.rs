@@ -490,6 +490,77 @@ fn a_click_that_was_skipped_in_one_pass_is_decided_again_in_the_next() {
 }
 
 #[test]
+fn a_moved_press_loses_its_place_when_an_earlier_step_of_the_next_pass_releases_it() {
+    struct Moves(RefCell<Vec<(String, (i32, i32))>>);
+    impl PlaybackMechanics for Moves {
+        fn has_visual_condition(&self, step: &InputStep) -> bool {
+            step.id() == "down"
+        }
+        fn visual_outcome(
+            &self,
+            step: &InputStep,
+            _: bool,
+            _: &mut Variables,
+            _: &dyn Fn() -> bool,
+        ) -> Result<crate::condition_action::Decision, String> {
+            let mut decision: crate::condition_action::Decision =
+                crate::visual::Outcome::Continue {}.into();
+            decision.position = (step.id() == "down").then_some((70, 80));
+            Ok(decision)
+        }
+        fn focus(&self, _: &crate::model::TargetSpec) -> Result<(), String> {
+            Ok(())
+        }
+        fn dispatch(
+            &self,
+            _: &crate::model::TargetSpec,
+            step: &InputStep,
+            _: &dyn Fn() -> bool,
+        ) -> Result<bool, DispatchError> {
+            let input = (step.id().to_string(), step.position().unwrap());
+            self.0.borrow_mut().push(input);
+            Ok(true)
+        }
+        fn release(&self, _: &InputStep) -> Result<(), String> {
+            Ok(())
+        }
+    }
+    let mouse = |id, kind, x| step(id, json!({"type": kind, "button": "left", "x": x, "y": x}));
+    let mut profile = MacroProfile::empty("moved");
+    profile.steps = vec![
+        step("start", json!({"type": "loopStart", "count": 2})),
+        mouse("release", "mouseUp", 1),
+        step("move", json!({"type": "mouseMove", "x": 2, "y": 2})),
+        mouse("down", "mouseDown", 3),
+        step("end", json!({"type": "loopEnd"})),
+        mouse("last", "mouseUp", 4),
+    ];
+    let mechanics = Moves(RefCell::default());
+    run_profile_with_mechanics(
+        profile,
+        PlaybackCancel::new(),
+        Arc::default(),
+        &mechanics,
+        |_| Ok(()),
+    )
+    .unwrap();
+    let place = (70, 80);
+    let expected = [
+        ("release", (1, 1)),
+        ("move", (2, 2)),
+        ("down", place),
+        ("release", place),
+        ("move", (2, 2)),
+        ("down", place),
+        ("last", place),
+    ];
+    assert_eq!(
+        mechanics.0.into_inner(),
+        expected.map(|(id, at)| (id.to_string(), at))
+    );
+}
+
+#[test]
 fn fixed_timing_does_not_slow_loops_and_variables() {
     let mut run = Run::new(steps("20( n+1 )"), vec![]);
     run.profile.playback.timing_mode = TimingMode::Fixed;

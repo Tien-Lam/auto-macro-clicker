@@ -787,8 +787,16 @@ fn run_profile_inner<M: PlaybackMechanics>(
                         return Ok(());
                     }
                     // A skipped press is decided again in the next pass. A moved
-                    // one that is still held keeps its place until its release.
-                    click = click.filter(|click| click.place.is_some());
+                    // one that is still held keeps its place until its release,
+                    // which can now also be an earlier step of the loop.
+                    click = click
+                        .filter(|click| {
+                            click.place.is_some()
+                                && held_inputs
+                                    .iter()
+                                    .any(|input| matches!(input, HeldInput::Mouse { .. }))
+                        })
+                        .map(|click| ActiveClick { end: None, ..click });
                     cursor = first;
                     continue;
                 }
