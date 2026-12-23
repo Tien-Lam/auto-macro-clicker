@@ -566,7 +566,6 @@ mod tests {
         import(&store, &visual, raw, vec![entry_id], &digest).unwrap();
         let stored: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
         let imported_at = stored[0]["createdAt"].as_str().unwrap();
-        assert!(imported_at.ends_with("+00:00"), "{imported_at}");
         assert!(UtcTimestamp::parse_rfc3339(imported_at).is_some());
         assert_eq!(stored[0]["updatedAt"], imported_at);
     }
@@ -608,6 +607,8 @@ mod tests {
         let key = result.imported[0].storage_key.as_ref().unwrap();
         let copied: Value =
             serde_json::from_str(&store.export_inactive_schema_v2(key).unwrap()).unwrap();
+        let imported_at = copied["createdAt"].as_str().unwrap();
+        assert!(imported_at.ends_with("+00:00"), "{imported_at}");
         assert_eq!(copied["target"]["windowId"], 42);
         assert!(copied["target"]["userSessionId"]
             .as_str()
