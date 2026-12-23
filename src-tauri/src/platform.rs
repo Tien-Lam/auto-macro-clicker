@@ -498,6 +498,11 @@ pub fn focus_target(target: &TargetSpec) -> Result<(), String> {
     focus_target_with(&legacy_backend(), target)
 }
 
+#[cfg(windows)]
+pub(crate) fn verify_target_in_front(target: &TargetSpec) -> Result<(), String> {
+    selected::verify_target_in_front(target)
+}
+
 pub fn before_play_step(target: &TargetSpec, step: &InputStep) -> Result<(), String> {
     before_play_step_with(&legacy_backend(), target, step)
 }
@@ -524,6 +529,8 @@ pub(crate) fn validate_platform_payload(payload: &SchemaV2PlatformPayload) -> Re
     any(feature = "native-test-harness", feature = "macos-final-candidate")
 ))]
 pub(crate) use selected::current_display_topology_for_native_test;
+#[cfg(all(test, windows))]
+pub(crate) use selected::with_background_target;
 #[cfg(all(windows, feature = "native-test-harness"))]
 pub(crate) use selected::process_identity_for_native_test;
 #[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
