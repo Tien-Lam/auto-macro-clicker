@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { createEmptyMacro, createInputStep } from "../../src/macro-utils";
 import { simulateMacroPreview, PREVIEW_MAX_EVENTS, PREVIEW_MAX_FINDINGS, PREVIEW_HELD_LABEL_LIMIT, previewStepDescription } from "../../src/macro-preview";
+import type { Detector } from "../../src/detectors";
 import type { HypotheticalOutcome } from "../../src/macro-preview";
 import { schemaV2JsonSafeU64, schemaV2U32 } from "../../src/types";
 import type { InputStep, InspectedSchemaV2MacroProfile, MacroProfile } from "../../src/types";
@@ -17,11 +18,13 @@ function wait(id: string, durationMs: number): InputStep {
   return { ...step("wait", id), type: "wait", durationMs };
 }
 function plan(profile: { id: string }, rules: VisualRule[] = []): VisualPlan {
-  return { schemaVersion: 1, key: { platform: "windows", macroId: profile.id }, rules };
+  return { schemaVersion: 2, key: { platform: "windows", macroId: profile.id }, rules };
+}
+function image(rgbaBase64: string): Detector {
+  return { kind: "image", scope: { kind: "screen" }, reference: { width: 1, height: 1, rgbaBase64 }, thresholdPercent: 100 };
 }
 function rule(beforeStepId: string, change: Partial<VisualRule> = {}): VisualRule {
-  return { id: "guard", beforeStepId, enabled: true, scope: { kind: "screen" },
-    reference: { width: 1, height: 1, rgbaBase64: "AQID/w==" }, thresholdPercent: 100,
+  return { id: "guard", beforeStepId, enabled: true, detector: image("AQID/w=="),
     onMatch: { kind: "continue" }, onMismatch: { kind: "stop" }, ...change };
 }
 
@@ -237,7 +240,7 @@ describe("input-free macro preview", () => {
     expect(() => simulateMacroPreview(profile, plan({ id: "other" }))).toThrow(/another/);
     expect(() => simulateMacroPreview(profile, plan(profile), { unknown: "match" })).toThrow(/stale/);
     expect(() => simulateMacroPreview(profile, plan(profile, [rule("first")]), { guard: "unknown" as HypotheticalOutcome })).toThrow(/Unsupported/);
-    expect(() => simulateMacroPreview(profile, plan(profile, [rule("first", { reference: { width: 1, height: 1, rgbaBase64: "AAAAAA==" } })]))).toThrow(/opaque/);
+    expect(() => simulateMacroPreview(profile, plan(profile, [rule("first", { detector: image("AAAAAA==") })]))).toThrow(/opaque/);
     for (const id of ["first", "missing", "disabled"]) expect(() => simulateMacroPreview(profile, plan(profile, [rule("first", { onMatch: { kind: "jump", stepId: id } })]))).toThrow(/later/);
     expect(() => simulateMacroPreview(profile, plan(profile, [rule("disabled")]))).toThrow(/disabled/);
   });
@@ -245,7 +248,7 @@ describe("input-free macro preview", () => {
   it("supports Mac inspected profiles without mapping pointer coordinates or native activation", () => {
     const stored = JSON.parse(readFileSync("src-tauri/tests/fixtures/schema-v2-macos-profile.json", "utf8")) as InspectedSchemaV2MacroProfile;
     const profile = { ...stored, playback: { ...stored.playback, repeatCount: schemaV2U32(1), durationMs: null, initialDelayMs: schemaV2JsonSafeU64(0), repeatDelayMs: schemaV2JsonSafeU64(0), fixedStepDelayMs: schemaV2JsonSafeU64(40) } };
-    const conditions: VisualPlan = { schemaVersion: 1, key: { platform: "macos", macroId: profile.id }, rules: [] };
+    const conditions: VisualPlan = { schemaVersion: 2, key: { platform: "macos", macroId: profile.id }, rules: [] };
     const result = simulateMacroPreview(profile, conditions);
     expect(result.status).toBe("complete");
     expect(result.events.some(event => event.description.includes("Quartz global points"))).toBe(true);

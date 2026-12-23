@@ -1,6 +1,7 @@
 //! Versioned companion behavior: existing macro schemas and raw foreign entries
 //! are never rewritten by visual-condition edits.
 use crate::{
+    detectors::{image::ImageDetector, Detection, Detector},
     model::TargetSpec,
     schema_v2::{MacroPlatform, SchemaV2TargetSpec},
 };
@@ -101,6 +102,14 @@ pub(crate) enum Scope {
     Window {},
     Screen {},
 }
+impl Scope {
+    pub fn validate(&self) -> Result<(), String> {
+        match self {
+            Self::Location { rect } | Self::Region { rect } => rect.validate().map(|_| ()),
+            Self::Window {} | Self::Screen {} => Ok(()),
+        }
+    }
+}
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(
     tag = "kind",
@@ -120,11 +129,18 @@ pub(crate) struct Rule {
     pub id: String,
     pub before_step_id: String,
     pub enabled: bool,
-    pub scope: Scope,
-    pub reference: Reference,
-    pub threshold_percent: u8,
+    pub detector: Detector,
     pub on_match: Outcome,
     pub on_mismatch: Outcome,
+}
+impl Rule {
+    fn outcome_of(&self, detection: Detection) -> Result<Outcome, String> {
+        match detection {
+            Detection::Matched { .. } => Ok(self.on_match.clone()),
+            Detection::NotMatched { .. } => Ok(self.on_mismatch.clone()),
+            Detection::Unreadable { reason } => Err(reason),
+        }
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -141,24 +157,150 @@ impl MacroKey {
     }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(try_from = "StoredPlan", into = "StoredPlan")]
 pub(crate) struct Plan {
-    pub schema_version: u32,
     pub key: MacroKey,
     pub rules: Vec<Rule>,
 }
+
+/// The saved and exported form. Version 1 is what 1.1.0 reads: every rule is an
+/// image rule with its fields beside `id`. Version 2 puts the fields of each
+/// kind under `detector`. A plan is written as version 1 whenever that can hold it.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StoredPlan {
+    schema_version: u32,
+    key: MacroKey,
+    rules: Vec<StoredRule>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StoredRule {
+    id: String,
+    before_step_id: String,
+    enabled: bool,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    detector: Option<Detector>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    scope: Option<Scope>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    reference: Option<Reference>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    threshold_percent: Option<u8>,
+    on_match: Outcome,
+    on_mismatch: Outcome,
+}
+/// A field may be left out, but an explicit null is refused.
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
+}
+impl TryFrom<StoredPlan> for Plan {
+    type Error = String;
+    fn try_from(stored: StoredPlan) -> Result<Self, String> {
+        let rules = stored
+            .rules
+            .into_iter()
+            .map(|rule| {
+                let detector = match (
+                    stored.schema_version,
+                    rule.detector,
+                    rule.scope,
+                    rule.reference,
+                    rule.threshold_percent,
+                ) {
+                    (1, None, Some(scope), Some(reference), Some(threshold_percent)) => {
+                        Detector::Image(ImageDetector {
+                            scope,
+                            reference,
+                            threshold_percent,
+                        })
+                    }
+                    (2, Some(detector), None, None, None) => detector,
+                    _ => return Err("condition fields do not match their version".to_string()),
+                };
+                Ok(Rule {
+                    id: rule.id,
+                    before_step_id: rule.before_step_id,
+                    enabled: rule.enabled,
+                    detector,
+                    on_match: rule.on_match,
+                    on_mismatch: rule.on_mismatch,
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        if !(1..=2).contains(&stored.schema_version) {
+            return Err("unsupported visual-condition version".into());
+        }
+        Ok(Self {
+            key: stored.key,
+            rules,
+        })
+    }
+}
+impl From<Plan> for StoredPlan {
+    fn from(plan: Plan) -> Self {
+        let version_1 = plan
+            .rules
+            .iter()
+            .all(|rule| matches!(rule.detector, Detector::Image(_)));
+        let rules = plan.rules.into_iter().map(|rule| {
+            let (detector, image) = match rule.detector {
+                Detector::Image(image) if version_1 => (None, Some(image)),
+                detector => (Some(detector), None),
+            };
+            let (scope, reference, threshold_percent) = match image {
+                Some(image) => (
+                    Some(image.scope),
+                    Some(image.reference),
+                    Some(image.threshold_percent),
+                ),
+                None => (None, None, None),
+            };
+            StoredRule {
+                id: rule.id,
+                before_step_id: rule.before_step_id,
+                enabled: rule.enabled,
+                detector,
+                scope,
+                reference,
+                threshold_percent,
+                on_match: rule.on_match,
+                on_mismatch: rule.on_mismatch,
+            }
+        });
+        Self {
+            schema_version: if version_1 { 1 } else { 2 },
+            key: plan.key,
+            rules: rules.collect(),
+        }
+    }
+}
 impl Plan {
     pub fn empty(key: MacroKey) -> Self {
-        Self {
-            schema_version: 1,
-            key,
-            rules: vec![],
-        }
+        Self { key, rules: vec![] }
     }
     pub fn validate(&self) -> Result<(), String> {
         self.key.storage_key()?;
-        if self.schema_version != 1 || self.rules.len() > 32 {
-            return Err("unsupported visual-condition version or too many conditions".into());
+        if self.rules.len() > 32 {
+            return Err("too many conditions".into());
         }
         let mut ids = HashSet::new();
         let mut steps = HashSet::new();
@@ -174,22 +316,7 @@ impl Plan {
                     "condition IDs and attached step IDs must be nonempty and unique".into(),
                 );
             }
-            if !(1..=100).contains(&rule.threshold_percent) {
-                return Err("similarity must be between 1 and 100 percent".into());
-            }
-            rule.reference.decode()?;
-            match &rule.scope {
-                Scope::Location { rect } => {
-                    rect.validate()?;
-                    if rect.width != rule.reference.width || rect.height != rule.reference.height {
-                        return Err("location size must equal reference size".into());
-                    }
-                }
-                Scope::Region { rect } => {
-                    rect.validate()?;
-                }
-                _ => {}
-            }
+            rule.detector.validate()?;
         }
         Ok(())
     }
@@ -214,8 +341,7 @@ pub(crate) struct Raster {
     pub rect: Rect,
     pub rgba: Vec<u8>,
 }
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug)]
 pub(crate) struct MatchResult {
     pub matched: bool,
     pub similarity_percent: Option<f64>,
@@ -355,15 +481,11 @@ impl VisualExecution {
                 "visual conditions cannot run while a synthetic key or button is held".into(),
             );
         }
-        let result = self.capture.evaluate(rule, cancelled)?;
+        let detection = self.capture.evaluate(&rule.detector, cancelled)?;
         if cancelled() {
             return Err("visual evaluation cancelled".into());
         }
-        Ok(if result.matched {
-            rule.on_match.clone()
-        } else {
-            rule.on_mismatch.clone()
-        })
+        rule.outcome_of(detection)
     }
 }
 
@@ -579,9 +701,11 @@ mod tests {
             id: "rule".into(),
             before_step_id: "a".into(),
             enabled: true,
-            scope: Scope::Screen {},
-            reference,
-            threshold_percent: 95,
+            detector: Detector::Image(ImageDetector {
+                scope: Scope::Screen {},
+                reference,
+                threshold_percent: 95,
+            }),
             on_match: Outcome::Continue {},
             on_mismatch: Outcome::Jump {
                 step_id: "b".into(),
@@ -590,10 +714,99 @@ mod tests {
         plan.validate_steps(&["a", "b"]).unwrap();
         assert!(plan.validate_steps(&["b", "a"]).is_err());
         assert!(plan.validate_steps(&["b"]).is_err());
-        plan.schema_version = 2;
-        assert!(plan.validate().is_err());
         assert!(serde_json::from_str::<Outcome>(r#"{"kind":"continue","future":true}"#).is_err());
         assert!(serde_json::from_str::<Scope>(r#"{"kind":"screen","future":true}"#).is_err());
+    }
+    // The exact text 1.1.0 writes for one condition.
+    const VERSION_1: &str = r#"{"schemaVersion":1,"key":{"platform":"windows","macroId":"m"},"rules":[{"id":"r","beforeStepId":"a","enabled":true,"scope":{"kind":"location","rect":{"x":-5,"y":10,"width":1,"height":1}},"reference":{"width":1,"height":1,"rgbaBase64":"AQID/w=="},"thresholdPercent":95,"onMatch":{"kind":"continue"},"onMismatch":{"kind":"jump","stepId":"b"}}]}"#;
+    const CHANCE_RULE: &str = r#"{"id":"c","beforeStepId":"b","enabled":true,"detector":{"kind":"chance","percent":30},"onMatch":{"kind":"continue"},"onMismatch":{"kind":"skip"}}"#;
+    fn chance_plan() -> String {
+        format!(
+            r#"{{"schemaVersion":2,"key":{{"platform":"windows","macroId":"m"}},"rules":[{CHANCE_RULE}]}}"#
+        )
+    }
+    #[test]
+    fn plans_from_1_1_0_are_written_back_unchanged() {
+        let plan: Plan = serde_json::from_str(VERSION_1).unwrap();
+        plan.validate_steps(&["a", "b"]).unwrap();
+        assert_eq!(serde_json::to_string(&plan).unwrap(), VERSION_1);
+        let empty = serde_json::to_value(Plan::empty(plan.key)).unwrap();
+        assert_eq!(empty["schemaVersion"], 1);
+    }
+    #[test]
+    fn a_new_kind_is_written_as_version_2_for_every_rule() {
+        let mut plan: Plan = serde_json::from_str(&chance_plan()).unwrap();
+        assert_eq!(serde_json::to_string(&plan).unwrap(), chance_plan());
+        let image: Plan = serde_json::from_str(VERSION_1).unwrap();
+        plan.rules.extend(image.rules);
+        let stored = serde_json::to_value(&plan).unwrap();
+        assert_eq!(stored["schemaVersion"], 2);
+        assert_eq!(stored["rules"][1]["detector"]["kind"], "image");
+        assert!(stored["rules"][1].get("scope").is_none());
+        serde_json::from_value::<Plan>(stored)
+            .unwrap()
+            .validate_steps(&["a", "b"])
+            .unwrap();
+        // Without the new kind, the plan is 1.1.0's again.
+        plan.rules.remove(0);
+        assert_eq!(serde_json::to_string(&plan).unwrap(), VERSION_1);
+    }
+    #[test]
+    fn refuses_mixed_versions_and_unknown_kinds_or_fields() {
+        let refused = |text: String| serde_json::from_str::<Plan>(&text).is_err();
+        assert!(refused(
+            VERSION_1.replace(r#""schemaVersion":1"#, r#""schemaVersion":2"#)
+        ));
+        assert!(refused(
+            VERSION_1.replace(r#""schemaVersion":1"#, r#""schemaVersion":3"#)
+        ));
+        assert!(refused(VERSION_1.replace(
+            r#""enabled":true"#,
+            r#""enabled":true,"detector":null"#
+        )));
+        assert!(refused(VERSION_1.replace(
+            r#""enabled":true"#,
+            r#""enabled":true,"enabled":true"#
+        )));
+        assert!(refused(
+            chance_plan().replace(r#""schemaVersion":2"#, r#""schemaVersion":1"#)
+        ));
+        assert!(refused(
+            chance_plan().replace(r#""schemaVersion":2"#, r#""schemaVersion":3"#)
+        ));
+        assert!(refused(
+            chance_plan().replace(r#""kind":"chance""#, r#""kind":"future""#)
+        ));
+        assert!(refused(
+            chance_plan().replace(r#""percent":30"#, r#""percent":30,"future":1"#)
+        ));
+        assert!(refused(
+            chance_plan().replace(r#""percent":30"#, r#""percent":30,"percent":40"#)
+        ));
+        let empty_future =
+            r#"{"schemaVersion":3,"key":{"platform":"windows","macroId":"m"},"rules":[]}"#;
+        assert!(refused(empty_future.into()));
+    }
+    #[test]
+    fn an_unreadable_check_is_an_error_and_never_a_mismatch() {
+        let plan: Plan = serde_json::from_str(&chance_plan()).unwrap();
+        let rule = &plan.rules[0];
+        let matched = Detection::Matched {
+            place: None,
+            similarity_percent: None,
+            reading: None,
+        };
+        assert_eq!(rule.outcome_of(matched), Ok(Outcome::Continue {}));
+        assert_eq!(
+            rule.outcome_of(Detection::NotMatched { reading: None }),
+            Ok(Outcome::Skip {})
+        );
+        assert_eq!(
+            rule.outcome_of(Detection::Unreadable {
+                reason: "no number".into()
+            }),
+            Err("no number".into())
+        );
     }
     #[test]
     fn preserves_other_unknown_entries_and_refuses_overwrite() {
@@ -634,9 +847,11 @@ mod tests {
                 id: "rule".into(),
                 before_step_id: "a".into(),
                 enabled: true,
-                scope: Scope::Screen {},
-                reference: Reference::from_raster(raster(1, &[[1, 2, 3, 255]])).unwrap(),
-                threshold_percent: 95,
+                detector: Detector::Image(ImageDetector {
+                    scope: Scope::Screen {},
+                    reference: Reference::from_raster(raster(1, &[[1, 2, 3, 255]])).unwrap(),
+                    threshold_percent: 95,
+                }),
                 on_match: Outcome::Continue {},
                 on_mismatch: Outcome::Stop {},
             });

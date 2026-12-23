@@ -116,7 +116,7 @@ export async function parseMacroBundleForMock(raw: string): Promise<MacroBundle>
     if (macro.schemaVersion === 1) await validateV1Macro(macro);
     else if (macro.schemaVersion === 2) await validateSchemaV2ImportForMock(JSON.stringify(macro));
     else throw new Error("Unsupported bundle macro schema version.");
-    const plan = parseVisualPlan(entry.visualConditions);
+    const plan = parseVisualPlan(entry.visualConditions); entry.visualConditions = plan;
     if (plan.key.macroId !== macroId || plan.key.platform !== platform) throw new Error("Visual-condition identity does not match its macro.");
     const steps = macro.steps as {id: string; enabled: boolean}[];
     validateVisualAttachments(plan, steps);
