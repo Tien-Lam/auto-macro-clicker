@@ -1872,44 +1872,21 @@ mod tests {
 
     #[test]
     fn normal_stop_releases_a_key_that_is_still_down() {
-        let key = |id: &str, down: bool| {
-            let (id, enabled, delay_ms) = (id.to_string(), true, 0);
-            let (vk, scan_code, extended, label) = (0x0D, 0x1C, false, "Enter".to_string());
-            if down {
-                InputStep::KeyDown {
-                    id,
-                    enabled,
-                    delay_ms,
-                    vk,
-                    scan_code,
-                    extended,
-                    label,
-                }
-            } else {
-                InputStep::KeyUp {
-                    id,
-                    enabled,
-                    delay_ms,
-                    vk,
-                    scan_code,
-                    extended,
-                    label,
-                }
-            }
-        };
-        for (released, expected) in [(false, 2), (true, 2)] {
-            let (mut context, _preview, _interruption) = owned_recording_context(8);
-            context.append(key("down", true), Instant::now());
-            if released {
-                context.append(key("up", false), Instant::now());
+        for presses in [vec![true], vec![true, false]] {
+            let (mut context, _preview_rx, _interruption_rx) = owned_recording_context(2);
+            let started_at = context.started_at;
+            for down in presses {
+                context.append(recorded_key(down, 0x0D), started_at);
             }
             let capture = RecordingCapture::from(context);
-            assert_eq!(capture.steps.len(), expected);
-            assert!(matches!(
-                capture.steps[1],
-                InputStep::KeyUp { vk: 0x0D, .. }
-            ));
             assert!(capture.interrupted_reason.is_none());
+            assert!(matches!(
+                capture.steps.as_slice(),
+                [
+                    InputStep::KeyDown { vk: 0x0D, .. },
+                    InputStep::KeyUp { vk: 0x0D, .. }
+                ]
+            ));
         }
     }
 
