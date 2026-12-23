@@ -13,6 +13,18 @@ describe("device-local unsaved recovery", () => {
     const entry = configuration();
     expect(await parseRecoverySnapshot(encodeRecoverySnapshot([entry]))).toEqual([entry]);
   });
+  it("reads a condition draft that 1.1.0 left behind", async () => {
+    const plan = { schemaVersion: 1, key: { platform: "windows", macroId: "macro" }, rules: [{ id: "rule", beforeStepId: "a", enabled: true,
+      scope: { kind: "screen" }, reference: { width: 1, height: 1, rgbaBase64: "AQID/w==" }, thresholdPercent: 95, onMatch: { kind: "continue" }, onMismatch: { kind: "stop" } }] };
+    const entry = { id: "visual:windows:macro", sourceId: "macro", sourceRevision: recoverySourceRevision(createEmptyMacro("Source")), label: "windows macro macro", kind: "visual",
+      draft: { plan, area: { x: 0, y: 0, width: 1, height: 1 }, ruleId: "rule" }, sourcePlan: { ...plan, rules: [] } };
+    const [recovered] = await parseRecoverySnapshot(JSON.stringify({ version: 1, entries: [entry] }));
+    if (recovered.kind !== "visual") throw new Error("Unexpected recovery kind");
+    // Written back unchanged, so that 1.1.0 keeps access to the whole snapshot.
+    expect(JSON.parse(encodeRecoverySnapshot([recovered])).entries).toEqual([entry]);
+    expect(recovered.draft.plan.rules[0].detector.kind).toBe("image");
+    expect(await parseRecoverySnapshot(encodeRecoverySnapshot([recovered]))).toEqual([recovered]);
+  });
   it("rejects unknown/future fields, duplicate fields, corrupt JSON, and duplicate identities", async () => {
     const entry = configuration();
     for (const raw of ["{", '{"version":2,"entries":[]}', '{"version":1,"version":1,"entries":[]}', JSON.stringify({version:1,entries:[{...entry,recording:true}]}), JSON.stringify({version:1,entries:[entry,entry]})]) await expect(parseRecoverySnapshot(raw)).rejects.toThrow();

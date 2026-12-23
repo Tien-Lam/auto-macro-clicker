@@ -2,13 +2,14 @@ import { describe, expect, it } from "vitest";
 import { createEmptyMacro, createInputStep } from "../../src/macro-utils";
 import { macroBundleDigest, parseMacroBundleForMock, remapBundleEntry, type MacroBundle, type MacroBundleEntry } from "../../src/macro-bundle";
 import { emptyLibraryMetadata, libraryEntryKey, mergeImportedLibraryMetadata } from "../../src/library-organization";
+import { storedVisualPlan } from "../../src/visual-conditions";
 import type { MacroProfile } from "../../src/types";
 
 function entry(id = "source"): MacroBundleEntry & { macro: MacroProfile } {
   const macro = { ...createEmptyMacro("Conditioned macro"), id, steps: [createInputStep("wait"), createInputStep("wait")] };
-  return { entryId: id, macro, visualConditions: { schemaVersion: 1, key: { platform: "windows", macroId: id }, rules: [{
-    id: "guard", beforeStepId: macro.steps[0].id, enabled: true, scope: { kind: "screen" },
-    reference: { width: 1, height: 1, rgbaBase64: "AQID/w==" }, thresholdPercent: 95,
+  return { entryId: id, macro, visualConditions: { schemaVersion: 2, key: { platform: "windows", macroId: id }, rules: [{
+    id: "guard", beforeStepId: macro.steps[0].id, enabled: true, detector: { kind: "image", scope: { kind: "screen" },
+    reference: { width: 1, height: 1, rgbaBase64: "AQID/w==" }, thresholdPercent: 95 },
     onMatch: { kind: "continue" }, onMismatch: { kind: "jump", stepId: macro.steps[1].id },
   }] }, metadata: { tags: ["Work"], favorite: true } };
 }
@@ -36,8 +37,15 @@ describe("strict complete macro bundles", () => {
   it("round-trips profiles, guards, full pixels and optional organization", async () => {
     const original = raw(); const parsed = await parseMacroBundleForMock(original);
     expect(JSON.stringify(parsed)).toBe(original);
-    expect(parsed.entries[0].visualConditions.rules[0].reference.rgbaBase64).toBe("AQID/w==");
+    expect(parsed.entries[0].visualConditions.rules[0].detector).toMatchObject({ reference: { rgbaBase64: "AQID/w==" } });
     expect(parsed.entries[0].metadata).toEqual({ tags: ["Work"], favorite: true });
+  });
+
+  it("reads the condition form that 1.1.0 exports", async () => {
+    const value = entry();
+    const exported = JSON.parse(raw([value])); exported.entries[0].visualConditions = storedVisualPlan(value.visualConditions);
+    expect(exported.entries[0].visualConditions.schemaVersion).toBe(1);
+    expect(await parseMacroBundleForMock(JSON.stringify(exported))).toEqual(JSON.parse(raw([value])));
   });
 
   it("remaps macro, step, condition and branch IDs consistently without mutating source", async () => {
@@ -50,7 +58,7 @@ describe("strict complete macro bundles", () => {
     expect(rule.id).not.toBe("guard");
     expect(rule.beforeStepId).toBe(copy.macro.steps[0].id);
     expect(rule.onMismatch).toEqual({ kind: "jump", stepId: copy.macro.steps[1].id });
-    expect(copy.visualConditions.rules[0].reference).toEqual(original.visualConditions.rules[0].reference);
+    expect(copy.visualConditions.rules[0].detector).toEqual(original.visualConditions.rules[0].detector);
     expect(JSON.stringify(original)).toBe(saved);
     await expect(parseMacroBundleForMock(raw([copy]))).resolves.toBeDefined();
   });

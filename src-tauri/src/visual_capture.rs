@@ -1,8 +1,9 @@
 //! Visible desktop pixels only. This module never injects input or requests
 //! permissions implicitly, and never captures an isolated background window.
 use crate::{
+    detectors::{Detection, Detector},
     platform,
-    visual::{CaptureTarget, MatchResult, Raster, Rect, Rule, Scope},
+    visual::{CaptureTarget, Raster, Rect, Scope},
 };
 use std::sync::Arc;
 
@@ -28,12 +29,14 @@ pub(crate) struct Capture {
 impl Capture {
     pub fn evaluate(
         &self,
-        rule: &Rule,
+        detector: &Detector,
         cancelled: &dyn Fn() -> bool,
-    ) -> Result<MatchResult, String> {
-        let reference = rule.reference.decode()?;
-        let frame = self.capture(&rule.scope, cancelled)?;
-        crate::visual::match_reference(&frame, &reference, rule.threshold_percent, cancelled)
+    ) -> Result<Detection, String> {
+        let frame = match detector.scope() {
+            Some(scope) => Some(self.capture(scope, cancelled)?),
+            None => None,
+        };
+        detector.detect(frame.as_ref(), cancelled)
     }
     pub fn capture(&self, scope: &Scope, cancelled: &dyn Fn() -> bool) -> Result<Raster, String> {
         if cancelled() {
@@ -651,11 +654,13 @@ mod geometry_tests {
     fn maximized_window_and_outer_borders_use_visible_desktop_pixels() {
         let desktop = monitor(0, 0, 1920, 1080);
         assert_eq!(
-            visible_window_capture_rect((0, 0, 1920, 1040), std::slice::from_ref(&desktop)).unwrap(),
+            visible_window_capture_rect((0, 0, 1920, 1040), std::slice::from_ref(&desktop))
+                .unwrap(),
             monitor(0, 0, 1920, 1040)
         );
         assert_eq!(
-            visible_window_capture_rect((-8, -8, 1928, 1088), std::slice::from_ref(&desktop)).unwrap(),
+            visible_window_capture_rect((-8, -8, 1928, 1088), std::slice::from_ref(&desktop))
+                .unwrap(),
             desktop
         );
     }
