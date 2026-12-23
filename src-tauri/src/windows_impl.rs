@@ -885,7 +885,13 @@ impl InputBackend for Backend {
         step: &InputStep,
         is_cancelled: &dyn Fn() -> bool,
     ) -> Result<bool, DispatchError> {
-        // Each step submits at most one INPUT. A SendInput failure therefore
+        if let InputStep::TypeText { text, .. } = step {
+            if is_cancelled() {
+                return Ok(false);
+            }
+            return type_character(text).map(|()| true);
+        }
+        // Each other step submits at most one INPUT. A SendInput failure therefore
         // proves that no down event was inserted and needs no matching release.
         play_step(target, step, is_cancelled).map_err(DispatchError::definitely_not_dispatched)
     }
@@ -1287,7 +1293,12 @@ fn mouse_point_for_step(step: &InputStep) -> Option<(i32, i32)> {
         | InputStep::MouseDown { x, y, .. }
         | InputStep::MouseUp { x, y, .. }
         | InputStep::Wheel { x, y, .. } => Some((*x, *y)),
-        InputStep::KeyDown { .. } | InputStep::KeyUp { .. } | InputStep::Wait { .. } => None,
+        InputStep::Click { x, y, .. } => Some((*x, *y)),
+        InputStep::KeyDown { .. }
+        | InputStep::KeyUp { .. }
+        | InputStep::Wait { .. }
+        | InputStep::TypeText { .. }
+        | InputStep::KeyPress { .. } => None,
     }
 }
 
@@ -1344,6 +1355,9 @@ pub fn play_step(
             Ok(true)
         }
         InputStep::Wait { .. } => Ok(true),
+        InputStep::TypeText { .. } | InputStep::Click { .. } | InputStep::KeyPress { .. } => Err(
+            format!("input step was not split into separate inputs: {step:?}"),
+        ),
     }
 }
 
@@ -1429,6 +1443,7 @@ pub fn release_step(step: &InputStep) -> Result<(), String> {
             ..
         } => send_key(*vk, *scan_code, *extended, true),
         InputStep::MouseUp { button, .. } => send_mouse_button(*button, false),
+        InputStep::TypeText { text, .. } => send_inputs(&character_key_inputs(text, true)),
         _ => Err(format!("input step is not a held-input release: {step:?}")),
     }
 }
@@ -1506,6 +1521,37 @@ fn keyboard_input(vk: u16, scan_code: u16, extended: bool, key_up: bool) -> INPU
             },
         },
     }
+}
+
+/// Presses and releases one character in a single call, so that nothing can
+/// come between the two halves of a character outside the basic plane.
+fn type_character(text: &str) -> Result<(), DispatchError> {
+    let mut inputs = character_key_inputs(text, false);
+    inputs.extend(character_key_inputs(text, true));
+    let Err((sent, error)) = submit_inputs(&inputs) else {
+        return Ok(());
+    };
+    if sent == 0 {
+        return Err(DispatchError::definitely_not_dispatched(error));
+    }
+    Err(DispatchError::may_have_dispatched(error))
+}
+
+fn character_key_inputs(text: &str, key_up: bool) -> Vec<INPUT> {
+    text.encode_utf16()
+        .map(|unit| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: 0,
+                    wScan: unit,
+                    dwFlags: KEYEVENTF_UNICODE | if key_up { KEYEVENTF_KEYUP } else { 0 },
+                    time: 0,
+                    dwExtraInfo: crate::emergency_keys::OWN_INPUT_TAG,
+                },
+            },
+        })
+        .collect()
 }
 
 fn send_mouse_button(button: MouseButton, down: bool) -> Result<(), String> {
@@ -1589,14 +1635,21 @@ fn send_input(input: INPUT) -> Result<(), String> {
 }
 
 fn send_inputs(inputs: &[INPUT]) -> Result<(), String> {
-    unsafe {
-        let expected = inputs.len() as u32;
-        let sent = SendInput(expected, inputs.as_ptr(), size_of::<INPUT>() as i32);
-        if sent != expected {
-            return Err(send_input_error_message(&std::io::Error::last_os_error()));
-        }
+    submit_inputs(inputs).map_err(|(_, error)| error)
+}
+
+/// On failure, also returns how many of the inputs Windows accepted.
+fn submit_inputs(inputs: &[INPUT]) -> Result<(), (u32, String)> {
+    let expected = inputs.len() as u32;
+    let sent = unsafe { SendInput(expected, inputs.as_ptr(), size_of::<INPUT>() as i32) };
+    if sent == expected {
+        Ok(())
+    } else {
+        Err((
+            sent,
+            send_input_error_message(&std::io::Error::last_os_error()),
+        ))
     }
-    Ok(())
 }
 
 fn key_label(vk: u16) -> String {
@@ -2235,6 +2288,25 @@ mod tests {
         assert_ne!(up_keyboard.dwFlags & KEYEVENTF_SCANCODE, 0);
         assert_ne!(up_keyboard.dwFlags & KEYEVENTF_EXTENDEDKEY, 0);
         assert_ne!(up_keyboard.dwFlags & KEYEVENTF_KEYUP, 0);
+    }
+
+    #[test]
+    fn typed_characters_use_unicode_input_for_both_halves_of_a_pair() {
+        for key_up in [false, true] {
+            let inputs = character_key_inputs("😀", key_up);
+            let units: Vec<_> = inputs
+                .iter()
+                .map(|input| {
+                    let key = unsafe { input.Anonymous.ki };
+                    assert_eq!(key.wVk, 0);
+                    assert_eq!(key.dwFlags & KEYEVENTF_UNICODE, KEYEVENTF_UNICODE);
+                    assert_eq!(key.dwFlags & KEYEVENTF_KEYUP != 0, key_up);
+                    assert_eq!(key.dwExtraInfo, crate::emergency_keys::OWN_INPUT_TAG);
+                    key.wScan
+                })
+                .collect();
+            assert_eq!(units, "😀".encode_utf16().collect::<Vec<_>>());
+        }
     }
 
     #[test]

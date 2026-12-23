@@ -17,7 +17,7 @@ use std::{
 };
 
 use auto_macro_clicker_lib::{
-    model::{new_step_id, InputStep, MacroProfile, MouseButton, TargetSpec},
+    model::{new_step_id, InputStep, KeyModifier, MacroProfile, MouseButton, TargetSpec},
     native_test,
 };
 use windows_sys::Win32::{
@@ -30,8 +30,8 @@ use windows_sys::Win32::{
             DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
         },
         Input::KeyboardAndMouse::{
-            SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
-            MOUSEEVENTF_LEFTUP, MOUSEINPUT,
+            GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
+            KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTUP, MOUSEINPUT,
         },
         WindowsAndMessaging::{
             CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
@@ -252,6 +252,79 @@ fn native_harness_replays_mouse_into_disposable_window() {
         action_point.hook_y,
         action_point.client_x,
         action_point.client_y
+    );
+}
+
+#[test]
+#[ignore = "requires an interactive Windows desktop and AMC_NATIVE_INTEGRATION=1"]
+fn native_harness_types_text_double_clicks_and_presses_a_key() {
+    let _guard = native_test_lock();
+    require_native_integration();
+
+    let target = HarnessTarget::spawn();
+    let point = target.client_point(2, 2);
+    let text = "Zoë 仕事 😀";
+    let profile = target.profile(
+        "Native combined steps",
+        vec![
+            InputStep::Click {
+                id: new_step_id(),
+                enabled: true,
+                delay_ms: 0,
+                button: MouseButton::Left,
+                clicks: 2,
+                x: point.screen_x,
+                y: point.screen_y,
+            },
+            InputStep::TypeText {
+                id: new_step_id(),
+                enabled: true,
+                delay_ms: 100,
+                text: text.into(),
+                char_delay_ms: None,
+            },
+            InputStep::KeyPress {
+                id: new_step_id(),
+                enabled: true,
+                delay_ms: 100,
+                vk: 0x42,
+                scan_code: 0,
+                extended: false,
+                label: "B".into(),
+                modifiers: vec![KeyModifier::Shift],
+            },
+        ],
+    );
+    run_profile_against_target(
+        profile,
+        target.hwnd,
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    )
+    .expect("combined steps should succeed");
+
+    let mut expected: Vec<u16> = text.encode_utf16().collect();
+    expected.push(u16::from(b'B'));
+    let received = |output: &str| -> Vec<u16> {
+        output
+            .lines()
+            .filter_map(|line| line.strip_prefix("target:unit:")?.parse().ok())
+            .collect()
+    };
+    let matched = wait_for_output(&target.output_path, Duration::from_secs(2), |output| {
+        received(output) == expected
+            && output.matches("hook:left_down:").count() == 2
+            && output.matches("hook:left_up:").count() == 2
+            && output_contains_key_down_and_up(output, 0x42)
+    });
+    assert!(
+        matched,
+        "expected two clicks, the typed text and Shift+B; got: {:?}",
+        read_output(&target.output_path)
+    );
+    assert!(
+        unsafe { GetAsyncKeyState(0x10) } >= 0,
+        "Shift must not stay held"
     );
 }
 
@@ -1957,6 +2030,7 @@ unsafe extern "system" fn target_window_proc(
 }
 
 fn append_received_char(value: u32) {
+    append_output_line(format!("target:unit:{value}"));
     let Some(character) = char::from_u32(value) else {
         return;
     };

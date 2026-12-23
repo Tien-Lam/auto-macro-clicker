@@ -43,6 +43,14 @@ impl MacroProfile {
         self.schema_version == CURRENT_MACRO_SCHEMA_VERSION
     }
 
+    /// Checks what the step types alone cannot express.
+    pub fn validate_steps(&self) -> Result<(), String> {
+        self.steps.iter().enumerate().try_for_each(|(index, step)| {
+            step.validate()
+                .map_err(|error| format!("step {}: {error}", index + 1))
+        })
+    }
+
     pub fn normalize_timing(&mut self) {
         self.playback.repeat_count = Some(self.playback.repeat_count.unwrap_or(1).max(1));
         self.playback.duration_ms = self
@@ -201,6 +209,110 @@ pub enum InputStep {
         #[serde(alias = "duration_ms")]
         duration_ms: u64,
     },
+    /// Types characters, whatever the keyboard layout is.
+    TypeText {
+        id: String,
+        enabled: bool,
+        delay_ms: u64,
+        text: String,
+        /// Wait after each character, or `DEFAULT_CHAR_DELAY_MS`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        char_delay_ms: Option<u64>,
+    },
+    /// Presses and releases a mouse button, once or twice.
+    Click {
+        id: String,
+        enabled: bool,
+        delay_ms: u64,
+        button: MouseButton,
+        clicks: u8,
+        x: i32,
+        y: i32,
+    },
+    /// Presses and releases a key while the modifiers are held.
+    KeyPress {
+        id: String,
+        enabled: bool,
+        delay_ms: u64,
+        vk: u16,
+        scan_code: u16,
+        extended: bool,
+        label: String,
+        modifiers: Vec<KeyModifier>,
+    },
+}
+
+pub const MAX_TYPED_CHARACTERS: usize = 10_000;
+/// Some apps, such as Notepad, read a typed character late and then find the
+/// newest one in its place. In Notepad on Windows 11, 20 ms still lost
+/// characters and 30 ms did not.
+pub const DEFAULT_CHAR_DELAY_MS: u64 = 50;
+
+/// A modifier of a key press step. Playback uses the left key.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum KeyModifier {
+    Ctrl,
+    Shift,
+    Alt,
+    Win,
+}
+
+/// The Windows codes of one keyboard key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct KeyCodes {
+    pub vk: u16,
+    pub scan_code: u16,
+    pub extended: bool,
+}
+
+impl KeyCodes {
+    /// Playback sends the scan code when there is one, and the virtual key
+    /// otherwise, so that is what tells two keys apart.
+    pub(crate) fn is_same_key(self, other: Self) -> bool {
+        if self.scan_code != 0 && other.scan_code != 0 {
+            self.scan_code == other.scan_code && self.extended == other.extended
+        } else {
+            self.vk == other.vk
+        }
+    }
+}
+
+impl KeyModifier {
+    pub(crate) fn codes(self) -> KeyCodes {
+        let (vk, scan_code, extended) = match self {
+            Self::Ctrl => (0xA2, 0x1D, false),
+            Self::Shift => (0xA0, 0x2A, false),
+            Self::Alt => (0xA4, 0x38, false),
+            Self::Win => (0x5B, 0x5B, true),
+        };
+        KeyCodes {
+            vk,
+            scan_code,
+            extended,
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Ctrl => "Ctrl",
+            Self::Shift => "Shift",
+            Self::Alt => "Alt",
+            Self::Win => "Win",
+        }
+    }
+
+    /// Whether a key is this modifier, including the virtual key that stands
+    /// for both its left and right keys.
+    pub(crate) fn is_key(self, key: KeyCodes) -> bool {
+        let either_side = match self {
+            Self::Ctrl => 0x11,
+            Self::Shift => 0x10,
+            Self::Alt => 0x12,
+            Self::Win => 0x5B,
+        };
+        self.codes().is_same_key(key) || (key.scan_code == 0 && key.vk == either_side)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -224,7 +336,10 @@ impl InputStep {
             | Self::MouseDown { id, .. }
             | Self::MouseUp { id, .. }
             | Self::Wheel { id, .. }
-            | Self::Wait { id, .. } => id,
+            | Self::Wait { id, .. }
+            | Self::TypeText { id, .. }
+            | Self::Click { id, .. }
+            | Self::KeyPress { id, .. } => id,
         }
     }
     fn normalize_timing(&mut self) {
@@ -241,7 +356,10 @@ impl InputStep {
             | Self::MouseDown { delay_ms, .. }
             | Self::MouseUp { delay_ms, .. }
             | Self::Wheel { delay_ms, .. }
-            | Self::Wait { delay_ms, .. } => *delay_ms,
+            | Self::Wait { delay_ms, .. }
+            | Self::TypeText { delay_ms, .. }
+            | Self::Click { delay_ms, .. }
+            | Self::KeyPress { delay_ms, .. } => *delay_ms,
         }
     }
 
@@ -253,7 +371,10 @@ impl InputStep {
             | Self::MouseDown { enabled, .. }
             | Self::MouseUp { enabled, .. }
             | Self::Wheel { enabled, .. }
-            | Self::Wait { enabled, .. } => *enabled,
+            | Self::Wait { enabled, .. }
+            | Self::TypeText { enabled, .. }
+            | Self::Click { enabled, .. }
+            | Self::KeyPress { enabled, .. } => *enabled,
         }
     }
 
@@ -261,11 +382,16 @@ impl InputStep {
     /// belongs where its press was.
     pub(crate) fn can_move_to_match(&self) -> bool {
         match self {
-            Self::MouseMove { .. } | Self::MouseDown { .. } | Self::Wheel { .. } => true,
+            Self::MouseMove { .. }
+            | Self::MouseDown { .. }
+            | Self::Click { .. }
+            | Self::Wheel { .. } => true,
             Self::MouseUp { .. }
             | Self::KeyDown { .. }
             | Self::KeyUp { .. }
-            | Self::Wait { .. } => false,
+            | Self::Wait { .. }
+            | Self::TypeText { .. }
+            | Self::KeyPress { .. } => false,
         }
     }
 
@@ -274,8 +400,13 @@ impl InputStep {
             Self::MouseMove { x, y, .. }
             | Self::MouseDown { x, y, .. }
             | Self::MouseUp { x, y, .. }
+            | Self::Click { x, y, .. }
             | Self::Wheel { x, y, .. } => Some((*x, *y)),
-            Self::KeyDown { .. } | Self::KeyUp { .. } | Self::Wait { .. } => None,
+            Self::KeyDown { .. }
+            | Self::KeyUp { .. }
+            | Self::Wait { .. }
+            | Self::TypeText { .. }
+            | Self::KeyPress { .. } => None,
         }
     }
 
@@ -286,113 +417,99 @@ impl InputStep {
             Self::MouseMove { x, y, .. }
             | Self::MouseDown { x, y, .. }
             | Self::MouseUp { x, y, .. }
+            | Self::Click { x, y, .. }
             | Self::Wheel { x, y, .. } => (*x, *y) = position,
-            Self::KeyDown { .. } | Self::KeyUp { .. } | Self::Wait { .. } => return None,
+            Self::KeyDown { .. }
+            | Self::KeyUp { .. }
+            | Self::Wait { .. }
+            | Self::TypeText { .. }
+            | Self::KeyPress { .. } => return None,
         }
         Some(step)
     }
 
-    pub fn with_delay(self, delay_ms: u64) -> Self {
+    pub fn with_delay(mut self, new_delay_ms: u64) -> Self {
+        match &mut self {
+            Self::KeyDown { delay_ms, .. }
+            | Self::KeyUp { delay_ms, .. }
+            | Self::MouseMove { delay_ms, .. }
+            | Self::MouseDown { delay_ms, .. }
+            | Self::MouseUp { delay_ms, .. }
+            | Self::Wheel { delay_ms, .. }
+            | Self::Wait { delay_ms, .. }
+            | Self::TypeText { delay_ms, .. }
+            | Self::Click { delay_ms, .. }
+            | Self::KeyPress { delay_ms, .. } => *delay_ms = new_delay_ms,
+        }
+        self
+    }
+
+    fn validate(&self) -> Result<(), String> {
         match self {
-            Self::KeyDown {
-                id,
-                enabled,
+            Self::TypeText {
+                text,
+                char_delay_ms,
+                ..
+            } => {
+                if text.is_empty() {
+                    return Err("enter the text to type".into());
+                }
+                if text.chars().count() > MAX_TYPED_CHARACTERS {
+                    return Err(format!(
+                        "text to type can have at most {MAX_TYPED_CHARACTERS} characters"
+                    ));
+                }
+                if text
+                    .chars()
+                    .any(|item| item.is_control() && item != '\n' && item != '\t')
+                {
+                    return Err("text to type contains an unsupported control character".into());
+                }
+                if char_delay_ms
+                    .is_some_and(|delay| delay > crate::schema_v2::JSON_SAFE_UNSIGNED_INTEGER_MAX)
+                {
+                    return Err("the wait after each character is too long".into());
+                }
+                Ok(())
+            }
+            Self::Click { clicks, .. } if !matches!(clicks, 1 | 2) => {
+                Err("a click step must click once or twice".into())
+            }
+            Self::KeyPress {
                 vk,
                 scan_code,
                 extended,
                 label,
+                modifiers,
                 ..
-            } => Self::KeyDown {
-                id,
-                enabled,
-                delay_ms,
-                vk,
-                scan_code,
-                extended,
-                label,
-            },
-            Self::KeyUp {
-                id,
-                enabled,
-                vk,
-                scan_code,
-                extended,
-                label,
-                ..
-            } => Self::KeyUp {
-                id,
-                enabled,
-                delay_ms,
-                vk,
-                scan_code,
-                extended,
-                label,
-            },
-            Self::MouseMove {
-                id, enabled, x, y, ..
-            } => Self::MouseMove {
-                id,
-                enabled,
-                delay_ms,
-                x,
-                y,
-            },
-            Self::MouseDown {
-                id,
-                enabled,
-                button,
-                x,
-                y,
-                ..
-            } => Self::MouseDown {
-                id,
-                enabled,
-                delay_ms,
-                button,
-                x,
-                y,
-            },
-            Self::MouseUp {
-                id,
-                enabled,
-                button,
-                x,
-                y,
-                ..
-            } => Self::MouseUp {
-                id,
-                enabled,
-                delay_ms,
-                button,
-                x,
-                y,
-            },
-            Self::Wheel {
-                id,
-                enabled,
-                delta,
-                x,
-                y,
-                ..
-            } => Self::Wheel {
-                id,
-                enabled,
-                delay_ms,
-                delta,
-                x,
-                y,
-            },
-            Self::Wait {
-                id,
-                enabled,
-                duration_ms,
-                ..
-            } => Self::Wait {
-                id,
-                enabled,
-                delay_ms,
-                duration_ms,
-            },
+            } => {
+                if label.trim().is_empty() {
+                    return Err("key label is required".into());
+                }
+                let key = KeyCodes {
+                    vk: *vk,
+                    scan_code: *scan_code,
+                    extended: *extended,
+                };
+                for (index, modifier) in modifiers.iter().enumerate() {
+                    if modifiers[..index].contains(modifier) || modifier.is_key(key) {
+                        return Err(format!("{} is used twice in a key press", modifier.label()));
+                    }
+                }
+                let is_escape = key.is_same_key(KeyCodes {
+                    vk: 0x1B,
+                    scan_code: 0x01,
+                    extended: false,
+                });
+                if is_escape
+                    && modifiers.contains(&KeyModifier::Ctrl)
+                    && modifiers.contains(&KeyModifier::Alt)
+                {
+                    return Err("Ctrl+Alt+Esc is reserved for emergency stop".into());
+                }
+                Ok(())
+            }
+            _ => Ok(()),
         }
     }
 }

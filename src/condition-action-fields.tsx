@@ -15,7 +15,7 @@ export function outcomeLabels({ wait, matchPosition }: VisualRule): { onMatch?: 
 function unavailableReason(rule: VisualRule, stepType: string | undefined): string {
   if (!detectorKinds[rule.detector.kind].reportsPlace) return "This kind of condition has no place on the screen.";
   if (rule.wait?.until === "noMatch") return "Something that no longer matches has no place on the screen.";
-  if (stepType !== undefined && !usesMatchedPlace(stepType)) return "Attach the condition to a pointer move, button press or wheel action to use this.";
+  if (stepType !== undefined && !usesMatchedPlace(stepType)) return "Attach the condition to a pointer move, button press, click or wheel action to use this.";
   return "";
 }
 
