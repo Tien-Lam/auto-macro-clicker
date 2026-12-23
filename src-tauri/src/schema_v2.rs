@@ -948,6 +948,36 @@ pub fn inspect_macro_import(raw: &str) -> Result<MacroImportInspection, String> 
     Ok(MacroImportInspection { schema_version })
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MacroImportEntry {
+    pub name: String,
+    pub raw: String,
+}
+
+/// Split an "Export all" list into its entries. Each entry keeps its exact
+/// source text, so later validation sees what the file really contained.
+pub fn split_macro_import(raw: &str) -> Result<Vec<MacroImportEntry>, String> {
+    reject_duplicate_json_fields(raw)?;
+    let entries: Vec<Box<serde_json::value::RawValue>> = serde_json::from_str(raw)
+        .map_err(|_| "import must contain a list of macro profiles".to_owned())?;
+    Ok(entries
+        .into_iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            let name = serde_json::from_str::<Value>(entry.get())
+                .ok()
+                .and_then(|value| value.get("name")?.as_str().map(str::to_owned))
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| format!("Entry {}", index + 1));
+            MacroImportEntry {
+                name,
+                raw: entry.get().to_owned(),
+            }
+        })
+        .collect())
+}
+
 /// Serde's ordinary struct deserializers reject duplicate declared fields, but
 /// the custom target discriminator must inspect a `Value` before selecting its
 /// concrete variant. Reject duplicates recursively before that conversion so a
@@ -1295,6 +1325,22 @@ mod tests {
                 .unwrap_err()
                 .contains("duplicate")
         );
+    }
+
+    #[test]
+    fn exported_lists_split_into_exact_entries_and_reject_other_shapes() {
+        let raw =
+            r#"[{"name":"One","n":18446744073709551616}, {"schemaVersion":2,"id":"two"}, 7]"#;
+        let entries = split_macro_import(raw).unwrap();
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].name, "One");
+        assert_eq!(entries[0].raw, r#"{"name":"One","n":18446744073709551616}"#);
+        assert_eq!(entries[1].name, "Entry 2");
+        assert_eq!(entries[2].raw, "7");
+        assert!(split_macro_import(r#"{"name":"One"}"#).is_err());
+        assert!(split_macro_import(r#"[{"id":"a","id":"b"}]"#)
+            .unwrap_err()
+            .contains("duplicate"));
     }
 
     fn display(

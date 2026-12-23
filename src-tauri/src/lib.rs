@@ -1085,6 +1085,11 @@ fn inspect_macro_import(raw: String) -> Result<MacroImportInspection, String> {
 }
 
 #[tauri::command]
+fn split_macro_import(raw: String) -> Result<Vec<schema_v2::MacroImportEntry>, String> {
+    schema_v2::split_macro_import(&raw)
+}
+
+#[tauri::command]
 fn schema_v2_upgrade_status(state: State<'_, AppState>) -> Result<SchemaV2UpgradeStatus, String> {
     Ok(state.store.schema_v2_upgrade_status())
 }
@@ -1124,7 +1129,7 @@ fn save_macro(
 }
 
 #[tauri::command]
-fn delete_macro(state: State<'_, AppState>, id: String) -> Result<bool, String> {
+fn delete_macro(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<bool, String> {
     let _transaction = state.macro_transaction_gate.lock();
     if platform::recorder_is_active(&state.recorder) {
         return Err("stop or discard the active recording before changing macros".into());
@@ -1132,6 +1137,16 @@ fn delete_macro(state: State<'_, AppState>, id: String) -> Result<bool, String> 
     let removed = state.store.delete(&id).map_err(|error| error.to_string())?;
     if removed {
         let _ = state.triggers.refresh(&state.store.list());
+        let key = visual::MacroKey {
+            platform: schema_v2::MacroPlatform::Windows,
+            macro_id: id,
+        };
+        if let Err(error) = state.visual_store.remove(key) {
+            let _ = app.emit(
+                "error",
+                format!("The macro was deleted, but its visual conditions could not be removed: {error}"),
+            );
+        }
     }
     Ok(removed)
 }
@@ -2391,6 +2406,7 @@ pub fn run() {
             inspect_inactive_schema_v2,
             import_schema_v2,
             inspect_macro_import,
+            split_macro_import,
             schema_v2_upgrade_status,
             restore_pre_v2_backup,
             save_macro,

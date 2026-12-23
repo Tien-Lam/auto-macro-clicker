@@ -643,6 +643,16 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       await validateSchemaV2ImportForMock(entry.raw);
       return JSON.parse(entry.raw) as InspectedSchemaV2MacroProfile as T;
     }
+    case "split_macro_import": {
+      const { value } = parseJsonWithMetadata(args?.raw as string);
+      if (!Array.isArray(value)) throw new Error("import must contain a list of macro profiles");
+      return value.map((entry, index) => ({
+        name: isMockRecord(entry) && typeof entry.name === "string" && entry.name.trim()
+          ? entry.name
+          : `Entry ${index + 1}`,
+        raw: JSON.stringify(entry),
+      })) as T;
+    }
     case "inspect_macro_import": {
       const raw = args?.raw as string;
       let value: unknown;

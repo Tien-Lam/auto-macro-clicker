@@ -72,10 +72,17 @@ export function SessionRecoveryProvider({ children }: { children: ReactNode }) {
     const entries = [...pendingRef.current, ...[...activeRef.current.values()].filter((item) => !pendingRef.current.some((pending) => pending.id === item.entry.id)).map((item) => item.entry)];
     void (async () => {
       try {
-        const raw = encodeRecoverySnapshot(entries);
-        for (const entry of entries) await validateRecoveryEntry(entry);
+        const valid: RecoveryEntry[] = [];
+        const rejected: string[] = [];
+        for (const entry of entries) {
+          try { valid.push(await validateRecoveryEntry(entry)); }
+          catch (error) { rejected.push(`${entry.label}: ${String(error)}`); }
+        }
+        const raw = encodeRecoverySnapshot(valid);
         if (revision !== writeRevision.current) return;
         window.localStorage.setItem(RECOVERY_KEY, raw);
+        // One draft that cannot be stored must not leave the others unprotected.
+        if (rejected.length) throw new Error(rejected.join("; "));
         setWarning([...activeRef.current.keys()].some((id) => pendingRef.current.some((entry) => entry.id === id))
           ? "A previous recovery offer exists for a source you are editing. The earlier snapshot was preserved; discard that offer to recover the new draft on restart." : "");
       } catch (error) {

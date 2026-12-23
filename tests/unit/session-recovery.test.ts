@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createEmptyMacro, createInputStep } from "../../src/macro-utils";
-import { RECOVERY_ENTRY_LIMIT, RECOVERY_LIMIT, editorConfiguration, encodeRecoverySnapshot, parseRecoverySnapshot, recoverySourceRevision } from "../../src/session-recovery";
+import { RECOVERY_ENTRY_LIMIT, RECOVERY_LIMIT, editorConfiguration, encodeRecoverySnapshot, parseRecoverySnapshot, recoverableConfiguration, recoverySourceRevision } from "../../src/session-recovery";
 import type { RecoveryEntry } from "../../src/session-recovery";
 
 function configuration(): RecoveryEntry {
@@ -38,5 +38,12 @@ describe("device-local unsaved recovery", () => {
     const macro = createEmptyMacro();
     expect(recoverySourceRevision(macro)).not.toBe(recoverySourceRevision({...macro,notes:"changed"}));
     expect(recoverySourceRevision({a:1,b:{x:2,y:3}})).toBe(recoverySourceRevision({b:{y:3,x:2},a:1}));
+  });
+  it("keeps other edits recoverable while a hotkey is only partly typed", () => {
+    const source = createEmptyMacro("Source");
+    const draft = { ...source, notes: "Unsaved", trigger: { kind: "hotkey" as const, combo: "Ctrl+" } };
+    expect(recoverableConfiguration(draft, source)).toEqual({ ...editorConfiguration(source), notes: "Unsaved" });
+    const complete = { ...draft, trigger: { kind: "hotkey" as const, combo: "Ctrl+Alt+P" } };
+    expect(recoverableConfiguration(complete, source)).toEqual(editorConfiguration(complete));
   });
 });

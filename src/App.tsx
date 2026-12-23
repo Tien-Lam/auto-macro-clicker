@@ -34,6 +34,7 @@ import {
   getPlatformCapabilities,
   importSchemaV2,
   inspectMacroImport,
+  splitMacroImport,
   invoke,
   listen,
   listInactiveSchemaV2,
@@ -49,7 +50,7 @@ import { MacroBundlePanel } from "./macro-bundle-panel";
 import { VisualConditionsPanel } from "./visual-conditions-panel";
 import { VisualConditionsDraftProvider } from "./visual-condition-drafts";
 import { SessionRecoveryPanel, SessionRecoveryProvider, useSessionRecovery } from "./session-recovery-provider";
-import { editorConfiguration, recoverySourceRevision } from "./session-recovery";
+import { editorConfiguration, recoverableConfiguration, recoverySourceRevision } from "./session-recovery";
 import { TimelineEditingTools } from "./timeline-editing-tools";
 import { MacroDiagnosticsPanel } from "./macro-diagnostics-panel";
 import { MacroPreviewPanel } from "./macro-preview-panel";
@@ -68,7 +69,7 @@ import {
   targetAvailability,
 } from "./capability-policy";
 import { nativeSafetyStates, platformProductLabel } from "./platform-ux";
-import { emergencyStopDisplay } from "./shortcut";
+import { emergencyStopDisplay, hotkeyBlocksTyping } from "./shortcut";
 import {
   createEmptyMacro,
   createInputStep,
@@ -115,7 +116,7 @@ import type {
 
 const clampMs = (value: string): number => {
   const parsed = Number(value);
-  return Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed) : 0;
+  return Number.isFinite(parsed) && parsed >= 0 ? Math.min(Math.round(parsed), Number.MAX_SAFE_INTEGER) : 0;
 };
 
 const errorMessage = (error: unknown): string =>
@@ -159,15 +160,18 @@ const mergeRecordingSteps = (...groups: InputStep[][]): InputStep[] => {
   return [...byId.values()];
 };
 
+/** The largest run count the backend can store. */
+const U32_MAX = 4_294_967_295;
+
 const clampRunCount = (value: string): number => {
   const parsed = Number(value);
-  return Number.isFinite(parsed) ? Math.max(1, Math.round(parsed)) : 1;
+  return Number.isFinite(parsed) ? Math.min(Math.max(1, Math.round(parsed)), U32_MAX) : 1;
 };
 
 const optionalPositiveMs = (value: string): number | null => {
   if (value.trim() === "") return null;
   const parsed = Number(value);
-  return Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed) : null;
+  return Number.isFinite(parsed) && parsed > 0 ? Math.min(Math.max(1, Math.round(parsed)), Number.MAX_SAFE_INTEGER) : null;
 };
 
 const recordingEditLabel = (edit: RecordingEdit): string => {
@@ -493,8 +497,9 @@ function Workbench() {
       if (!selected) return;
       const next = { ...updater(selected), updatedAt: new Date().toISOString() };
       const source = storedProfiles.current.get(selected.id);
-      if (source && JSON.stringify(editorConfiguration(source)) !== JSON.stringify(editorConfiguration(next))) {
-        captureRecovery({ id: `configuration:${selected.id}`, kind: "configuration", sourceId: selected.id, sourceRevision: recoverySourceRevision(source), label: source.name, draft: editorConfiguration(next) });
+      const recoverable = source && recoverableConfiguration(next, source);
+      if (source && recoverable && JSON.stringify(editorConfiguration(source)) !== JSON.stringify(recoverable)) {
+        captureRecovery({ id: `configuration:${selected.id}`, kind: "configuration", sourceId: selected.id, sourceRevision: recoverySourceRevision(source), label: source.name, draft: recoverable });
       } else removeRecovery(`configuration:${selected.id}`);
       if (source && JSON.stringify(source.steps) !== JSON.stringify(next.steps)) {
         captureRecovery({ id: `timeline:${selected.id}`, kind: "timeline", sourceId: selected.id, sourceRevision: recoverySourceRevision(source), label: source.name, draft: next.steps });
@@ -979,6 +984,7 @@ function Workbench() {
 
   const deleteSelected = async () => {
     if (!selected || stepMutationPending.current) return;
+    if (!window.confirm(`Delete the macro "${selected.name}"? This cannot be undone.`)) return;
     stepMutationPending.current = true;
     setStepSavePending(true);
     try {
@@ -1491,6 +1497,30 @@ function Workbench() {
 
   const importMacro = async (file: File) => {
     const raw = await file.text();
+    if (!raw.trimStart().startsWith("[")) {
+      await importMacroProfile(raw);
+      return;
+    }
+    // "Export all" writes a list. Import each entry on its own so that one
+    // unsupported macro cannot block or alter the others.
+    const entries = await splitMacroImport(raw);
+    if (entries.length === 0) throw new Error("Import failed: the selected file contains no macros.");
+    let imported = 0;
+    const failures: string[] = [];
+    for (const entry of entries) {
+      try {
+        await importMacroProfile(entry.raw);
+        imported += 1;
+      } catch (error) {
+        failures.push(`${entry.name}: ${errorMessage(error)}`);
+      }
+    }
+    const summary = `Imported ${imported} of ${entries.length} macros`;
+    if (failures.length) showError(`${summary}. Not imported: ${failures.join("; ")}`);
+    else showStatus(summary);
+  };
+
+  const importMacroProfile = async (raw: string) => {
     let inspection;
     try {
       inspection = await inspectMacroImport(raw);
@@ -2666,8 +2696,15 @@ function Inspector({
             disabled={readonly}
             onChange={(event) => onTriggerChange({ kind: "hotkey", combo: event.target.value })}
             placeholder="Ctrl+Alt+P"
+            aria-describedby={hotkeyBlocksTyping(hotkeyCombo) ? "hotkey-typing-warning" : undefined}
           />
         </label>
+      )}
+      {triggerKind === "hotkey" && hotkeyBlocksTyping(hotkeyCombo) && (
+        <p id="hotkey-typing-warning" className="playback-help" role="status">
+          While this hotkey is bound, {hotkeyCombo.trim()} will run the macro and will not type in any app.
+          Add Ctrl, Alt or Win to avoid that.
+        </p>
       )}
 
       {triggerKind === "gamepadButton" && (

@@ -91,6 +91,16 @@ export function inspectMacroImport(raw: string): Promise<MacroImportInspection> 
   return invoke("inspect_macro_import", { raw });
 }
 
+export interface MacroImportEntry {
+  name: string;
+  raw: string;
+}
+
+/** Split an "Export all" list into its entries without re-encoding them. */
+export function splitMacroImport(raw: string): Promise<MacroImportEntry[]> {
+  return invoke("split_macro_import", { raw });
+}
+
 export async function getPlatformCapabilities(
   fallbackRevision = 0,
 ): Promise<PlatformCapabilitySnapshot> {

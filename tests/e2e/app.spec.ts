@@ -391,6 +391,7 @@ test("saves and deletes a macro in browser mock mode", async ({ page }) => {
   await expect(page.locator(".status-message")).toHaveText("Saved");
   await expect(page.locator(".macro-item.selected .macro-name")).toHaveText("CRUD coverage");
 
+  page.once("dialog", (dialog) => void dialog.accept());
   await page.locator(".timeline-actions .icon-button.danger").click();
 
   await expect(page.locator(".status-message")).toHaveText("Deleted");
@@ -1808,6 +1809,76 @@ test("rejects a non-string imported gamepad device selector", async ({ page }) =
     "gamepad device must be a string or null",
   );
   await expect(page.getByRole("heading", { name: "Malformed gamepad import" })).toHaveCount(0);
+});
+
+test("imports the file that Export all creates and reports entries it cannot read", async ({
+  page,
+}) => {
+  await page.goto("/?mockUnsupportedStoredMacro=1");
+  await expect(page.locator(".hidden-input")).toBeEnabled();
+  const before = await page.locator(".macro-item").count();
+  const downloadPromise = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Export all" }).click();
+  const path = await (await downloadPromise).path();
+
+  await page.locator(".hidden-input").setInputFiles({
+    name: "auto-macro-clicker.macros.json",
+    mimeType: "application/json",
+    buffer: await readFile(path!),
+  });
+
+  await expect(page.locator(".macro-item")).toHaveCount(before * 2);
+  await expect(page.locator(".status-alert")).toContainText(
+    `Imported ${before} of ${before + 1} macros. Not imported: Entry ${before + 1}:`,
+  );
+});
+
+test("asks before deleting a macro and keeps it when cancelled", async ({ page }) => {
+  await page.goto("/");
+  const remove = page.getByRole("button", { name: "Delete macro" });
+  await expect(remove).toBeEnabled();
+  const before = await page.locator(".macro-item").count();
+
+  page.once("dialog", (dialog) => {
+    expect(dialog.message()).toContain('Delete the macro "Demo text click"?');
+    void dialog.dismiss();
+  });
+  await remove.click();
+  await expect(page.locator(".macro-item")).toHaveCount(before);
+  await expect(page.getByRole("heading", { name: "Demo text click" })).toBeVisible();
+
+  page.once("dialog", (dialog) => void dialog.accept());
+  await remove.click();
+  await expect(page.locator(".macro-item")).toHaveCount(before - 1);
+});
+
+test("typing a hotkey raises no recovery error and warns when it would block typing", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "hotkey", exact: true }).click();
+  const hotkey = page.getByLabel("Hotkey", { exact: true });
+  await hotkey.fill("Ctrl+");
+  await page.getByRole("textbox", { name: "Notes", exact: true }).fill("Still recoverable");
+  await expect
+    .poll(() => page.evaluate(() => localStorage.getItem("auto-macro-clicker-session-recovery")))
+    .toContain("Still recoverable");
+  await expect(page.getByText(/recovery could not be updated/)).toHaveCount(0);
+
+  await hotkey.fill("A");
+  await expect(page.locator("#hotkey-typing-warning")).toBeVisible();
+  await hotkey.fill("Ctrl+A");
+  await expect(page.locator("#hotkey-typing-warning")).toHaveCount(0);
+});
+
+test("keeps playback numbers within the range that can be stored", async ({ page }) => {
+  await page.goto("/");
+  const runs = page.getByLabel("Runs", { exact: true });
+  await expect(runs).toBeEnabled();
+  await runs.fill("99999999999");
+  await expect(runs).toHaveValue("4294967295");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.locator(".status-alert")).toHaveCount(0);
 });
 
 test("imports legacy macro JSON through the normalizer", async ({ page }) => {
