@@ -41,7 +41,7 @@ use crate::shortcut::{
     EMERGENCY_STOP_STORAGE,
 };
 #[cfg(windows)]
-use crate::trigger_runs::HeldHotkeys;
+use crate::trigger_runs::{HeldHotkeys, HotkeyKeys};
 use crate::trigger_runs::{RunClaim, TriggerRuns};
 
 pub const DEFAULT_EMERGENCY_STOP_HOTKEY: &str = EMERGENCY_STOP_STORAGE;
@@ -1547,7 +1547,16 @@ fn hotkey_thread(
     let mut next_id = MACRO_HOTKEY_START_ID;
     let mut held = HeldHotkeys::default();
 
+    let mut stop_epoch = emergency_stop.signal_epoch.load(Ordering::SeqCst);
+
     loop {
+        let epoch = emergency_stop.signal_epoch.load(Ordering::SeqCst);
+        if epoch != stop_epoch {
+            stop_epoch = epoch;
+            // A key that is still held must not start a macro after the stop.
+            require_hotkey_release(&registered);
+        }
+        process_watched_presses(&registered, &mut held, &emergency_stop, &trigger_dispatch);
         process_hotkey_messages(
             &registered,
             &mut held,
@@ -1557,6 +1566,7 @@ fn hotkey_thread(
             &trigger_dispatch,
         );
         held.update(key_is_down);
+        crate::emergency_keys::hotkey_presses().update(Instant::now(), key_is_down);
 
         if let Ok(command) = rx.try_recv() {
             match command {
@@ -1586,14 +1596,17 @@ fn hotkey_thread(
                         },
                     );
 
-                    held.registered(
+                    held.end_all();
+                    crate::emergency_keys::hotkey_presses().watch(
                         registered
                             .values()
-                            .filter(|binding| binding.mode.is_some())
-                            .filter_map(|binding| parse_hotkey(&binding.combo).ok())
-                            .map(|parsed| parsed.vk),
-                        key_is_down,
+                            .filter(|binding| binding.mode == Some(TriggerMode::Toggle))
+                            .filter_map(hotkey_keys)
+                            .collect(),
                     );
+                    // Windows can report the next repeat of a held key as a new
+                    // press of its new registration.
+                    require_hotkey_release(&registered);
 
                     *registration_statuses.write() = statuses.clone();
                     let _ = app.emit("trigger:status", statuses.clone());
@@ -1631,6 +1644,16 @@ fn hotkey_thread(
 
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[cfg(windows)]
+fn require_hotkey_release(registered: &HashMap<i32, HotkeyBinding>) {
+    let down = registered
+        .values()
+        .filter_map(hotkey_keys)
+        .map(|keys| keys.vk)
+        .filter(|vk| key_is_down(*vk));
+    crate::emergency_keys::hotkey_presses().require_release(down);
 }
 
 #[cfg(windows)]
@@ -1725,34 +1748,31 @@ fn process_hotkey_messages(
                     if !crate::emergency_keys::take_already_handled_press() {
                         let _ = emergency_stop.signal_emergency();
                     }
-                } else if let (Some(binding), Some((generation, trigger_revision))) = (
-                    registered.get(&id),
-                    trigger_event_snapshot(
-                        &emergency_stop.pending,
-                        &emergency_stop.signal_epoch,
-                        trigger_dispatch,
-                    ),
-                ) {
-                    if crate::emergency_keys::is_from_before_stop(msg.time) {
-                        continue;
-                    }
+                } else if let Some(binding) = registered.get(&id) {
+                    // The key watch sees a press before Windows reports it.
+                    process_watched_presses(registered, held, emergency_stop, trigger_dispatch);
                     let vk = (msg.lParam as u32 >> 16) & 0xFFFF;
-                    // A plain start hotkey of another macro still works, because
-                    // macros made with 1.1.0 can use it to start each other.
-                    let sent_by_macro = crate::emergency_keys::is_own_press(vk, msg.time)
-                        && (binding.mode.is_some()
-                            || trigger_dispatch.playback.is_latest_macro(&binding.macro_id));
-                    if sent_by_macro || binding.mode.is_some() && !held.accepts_press(vk) {
-                        continue;
-                    }
-                    if let Some(ended) = trigger_dispatch.press(
-                        &binding.macro_id,
-                        format!("hotkey:{}", binding.combo),
-                        binding.mode,
-                        (generation, trigger_revision),
-                    ) {
-                        crate::emergency_keys::end_on_release(vk, ended.clone());
-                        held.hold(vk, ended);
+                    if crate::emergency_keys::is_own_press(vk, msg.time) {
+                        // A plain start hotkey of another macro still works, because
+                        // macros made with 1.1.0 can use it to start each other.
+                        if binding.mode.is_none() {
+                            start_after_current(
+                                binding,
+                                vk,
+                                msg.time,
+                                emergency_stop,
+                                trigger_dispatch,
+                            );
+                        }
+                    } else if crate::emergency_keys::hotkey_presses().accept(vk, msg.time) {
+                        press_hotkey(
+                            binding,
+                            vk,
+                            msg.time,
+                            held,
+                            emergency_stop,
+                            trigger_dispatch,
+                        );
                     }
                 }
             } else {
@@ -1761,6 +1781,105 @@ fn process_hotkey_messages(
             }
         }
     }
+}
+
+/// Handles the presses that the key watch reported during playback.
+#[cfg(windows)]
+fn process_watched_presses(
+    registered: &HashMap<i32, HotkeyBinding>,
+    held: &mut HeldHotkeys,
+    emergency_stop: &SafetyStopSignal,
+    trigger_dispatch: &TriggerDispatch,
+) {
+    let presses = crate::emergency_keys::hotkey_presses().take_watched_presses();
+    for (keys, time) in presses {
+        if let Some(binding) = registered
+            .values()
+            .find(|binding| hotkey_keys(binding) == Some(keys))
+        {
+            press_hotkey(
+                binding,
+                keys.vk,
+                time,
+                held,
+                emergency_stop,
+                trigger_dispatch,
+            );
+        }
+    }
+}
+
+#[cfg(windows)]
+fn hotkey_keys(binding: &HotkeyBinding) -> Option<HotkeyKeys> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::MOD_NOREPEAT;
+
+    parse_hotkey(&binding.combo).ok().map(|parsed| HotkeyKeys {
+        vk: parsed.vk,
+        modifiers: parsed.modifiers & !MOD_NOREPEAT,
+    })
+}
+
+#[cfg(windows)]
+fn press_hotkey(
+    binding: &HotkeyBinding,
+    vk: u32,
+    time: u32,
+    held: &mut HeldHotkeys,
+    emergency_stop: &SafetyStopSignal,
+    trigger_dispatch: &TriggerDispatch,
+) {
+    let Some(snapshot) = hotkey_event_snapshot(time, emergency_stop, trigger_dispatch) else {
+        return;
+    };
+    if let Some(ended) = trigger_dispatch.press(
+        &binding.macro_id,
+        format!("hotkey:{}", binding.combo),
+        binding.mode,
+        snapshot,
+    ) {
+        crate::emergency_keys::end_on_release(vk, ended.clone());
+        held.hold(vk, ended);
+    }
+}
+
+/// Handles a plain start hotkey that a macro sent. The macro is usually still
+/// running, because it has yet to release the key.
+#[cfg(windows)]
+fn start_after_current(
+    binding: &HotkeyBinding,
+    vk: u32,
+    time: u32,
+    emergency_stop: &SafetyStopSignal,
+    trigger_dispatch: &TriggerDispatch,
+) {
+    let Some(snapshot) = hotkey_event_snapshot(time, emergency_stop, trigger_dispatch) else {
+        return;
+    };
+    let start = {
+        let dispatch = trigger_dispatch.clone();
+        let macro_id = binding.macro_id.clone();
+        let source = format!("hotkey:{}", binding.combo);
+        move || {
+            dispatch.press(&macro_id, source, None, snapshot);
+        }
+    };
+    trigger_dispatch
+        .playback
+        .start_after_current(&binding.macro_id, vk, Box::new(start));
+}
+
+#[cfg(windows)]
+fn hotkey_event_snapshot(
+    time: u32,
+    emergency_stop: &SafetyStopSignal,
+    trigger_dispatch: &TriggerDispatch,
+) -> Option<(u64, u64)> {
+    trigger_event_snapshot(
+        &emergency_stop.pending,
+        &emergency_stop.signal_epoch,
+        trigger_dispatch,
+    )
+    .filter(|_| !crate::emergency_keys::is_from_before_stop(time))
 }
 
 fn trigger_event_snapshot(

@@ -1,4 +1,5 @@
-//! Finds the emergency stop shortcut in the user's own key presses.
+//! Finds the emergency stop shortcut and the hotkeys that stop a macro in the
+//! user's own key presses.
 //!
 //! `RegisterHotKey` matches an exact set of modifiers against the combined key
 //! state, which includes the keys a macro holds or releases. A macro that holds
@@ -13,10 +14,10 @@ use std::{
         mpsc, Arc, OnceLock,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-use parking_lot::Mutex;
+use parking_lot::{Mutex, MutexGuard};
 use windows_sys::Win32::{
     Foundation::{LPARAM, LRESULT, WPARAM},
     System::{
@@ -25,8 +26,9 @@ use windows_sys::Win32::{
     },
     UI::{
         Input::KeyboardAndMouse::{
-            GetAsyncKeyState, VK_CONTROL, VK_ESCAPE, VK_LCONTROL, VK_LMENU, VK_MENU, VK_RCONTROL,
-            VK_RMENU,
+            GetAsyncKeyState, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, VK_CONTROL, VK_ESCAPE,
+            VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT,
+            VK_RWIN, VK_SHIFT,
         },
         WindowsAndMessaging::{
             CallNextHookEx, GetMessageW, PeekMessageW, PostThreadMessageW, SetWindowsHookExW,
@@ -35,6 +37,8 @@ use windows_sys::Win32::{
         },
     },
 };
+
+use crate::trigger_runs::{HotkeyKeys, HotkeyPresses};
 
 /// Marks keyboard input sent by this app, so the watch can tell it from the
 /// user's own.
@@ -63,12 +67,40 @@ fn is_same_press(kept_at: u64, now: u64) -> bool {
 
 const CTRL_KEYS: [u16; 3] = [VK_CONTROL, VK_LCONTROL, VK_RCONTROL];
 const ALT_KEYS: [u16; 3] = [VK_MENU, VK_LMENU, VK_RMENU];
+const SHIFT_KEYS: [u16; 3] = [VK_SHIFT, VK_LSHIFT, VK_RSHIFT];
+const WIN_KEYS: [u16; 2] = [VK_LWIN, VK_RWIN];
 
-/// Which shortcut keys the user holds, one bit for each key in the lists above.
+/// The modifiers that Windows compares with a hotkey. They include the keys that
+/// a macro holds.
+fn windows_modifiers() -> u32 {
+    let is_down = |vk: u16| unsafe { GetAsyncKeyState(i32::from(vk)) } < 0;
+    modifier_bits(
+        is_down(VK_CONTROL),
+        is_down(VK_MENU),
+        is_down(VK_SHIFT),
+        is_down(VK_LWIN) || is_down(VK_RWIN),
+    )
+}
+
+fn modifier_bits(ctrl: bool, alt: bool, shift: bool, win: bool) -> u32 {
+    [
+        (ctrl, MOD_CONTROL),
+        (alt, MOD_ALT),
+        (shift, MOD_SHIFT),
+        (win, MOD_WIN),
+    ]
+    .into_iter()
+    .filter(|(held, _)| *held)
+    .fold(0, |bits, (_, bit)| bits | bit)
+}
+
+/// Which modifiers the user holds, one bit for each key in the lists above.
 #[derive(Default)]
 struct ShortcutKeys {
     ctrl: u8,
     alt: u8,
+    shift: u8,
+    win: u8,
     /// The Esc press that completed the shortcut has not been released yet.
     esc_handled: bool,
 }
@@ -82,7 +114,12 @@ enum KeyChange {
 
 impl ShortcutKeys {
     fn on_key(&mut self, vk: u16, down: bool) -> KeyChange {
-        for (keys, held) in [(&CTRL_KEYS, &mut self.ctrl), (&ALT_KEYS, &mut self.alt)] {
+        for (keys, held) in [
+            (&CTRL_KEYS[..], &mut self.ctrl),
+            (&ALT_KEYS, &mut self.alt),
+            (&SHIFT_KEYS, &mut self.shift),
+            (&WIN_KEYS, &mut self.win),
+        ] {
             if let Some(index) = keys.iter().position(|key| *key == vk) {
                 if down {
                     *held |= 1 << index;
@@ -107,6 +144,22 @@ impl ShortcutKeys {
         self.esc_handled = true;
         KeyChange::Shortcut
     }
+
+    fn modifiers(&self) -> u32 {
+        modifier_bits(
+            self.ctrl != 0,
+            self.alt != 0,
+            self.shift != 0,
+            self.win != 0,
+        )
+    }
+}
+
+/// Shared by the hotkey thread and the key watch.
+static HOTKEY_PRESSES: Mutex<HotkeyPresses> = Mutex::new(HotkeyPresses::new());
+
+pub(crate) fn hotkey_presses() -> MutexGuard<'static, HotkeyPresses> {
+    HOTKEY_PRESSES.lock()
 }
 
 /// Hotkeys that run a macro while they are held. Windows' own key state mixes
@@ -121,6 +174,7 @@ pub(crate) fn end_on_release(vk: u32, ended: Arc<AtomicBool>) {
 }
 
 fn on_user_release(vk: u32) {
+    hotkey_presses().on_user_release(vk);
     HELD_HOTKEYS.lock().retain(|(held, ended)| {
         if *held == vk {
             ended.store(true, Ordering::SeqCst);
@@ -155,6 +209,19 @@ pub(crate) fn is_own_press(vk: u32, message_time: u32) -> bool {
         // The two clocks can differ by one tick.
         *pressed == vk && message_time.wrapping_sub(sent_at.wrapping_sub(16)) < OWN_HOTKEY_WINDOW_MS
     })
+}
+
+/// The key of the last input that a macro sent, if that was a key press.
+static LAST_SENT_PRESS: Mutex<Option<u32>> = Mutex::new(None);
+
+pub(crate) fn last_sent_press() -> Option<u32> {
+    *LAST_SENT_PRESS.lock()
+}
+
+/// Must be called before input other than a release is sent. The key watch sets
+/// the key again when it sees the press.
+pub(crate) fn forget_last_sent_press() {
+    *LAST_SENT_PRESS.lock() = None;
 }
 
 /// Far longer than a hotkey press can wait to be read.
@@ -205,6 +272,7 @@ impl EmergencyKeyWatch {
                 return Err("the emergency stop key watch is already running".into());
             }
             KEPT_SHORTCUT_AT.store(0, Ordering::SeqCst);
+            forget_last_sent_press();
             *watched = Some(Watched {
                 keys: ShortcutKeys::default(),
                 on_shortcut: Box::new(on_shortcut),
@@ -260,7 +328,16 @@ fn run_watch(ready_tx: mpsc::Sender<Result<u32, String>>) {
         // only called while this thread reads messages, so no change is missed
         // between this and the loop below. The hook reports sided keys.
         if let Some(watched) = watched().lock().as_mut() {
-            for vk in [VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU] {
+            for vk in [
+                VK_LCONTROL,
+                VK_RCONTROL,
+                VK_LMENU,
+                VK_RMENU,
+                VK_LSHIFT,
+                VK_RSHIFT,
+                VK_LWIN,
+                VK_RWIN,
+            ] {
                 if GetAsyncKeyState(i32::from(vk)) < 0 {
                     watched.keys.on_key(vk, true);
                 }
@@ -284,7 +361,9 @@ unsafe extern "system" fn watch_proc(code: i32, w_param: WPARAM, l_param: LPARAM
             // The hook sees the key that the current layout gives a scan code.
             if down {
                 note_own_press(keyboard.vkCode);
+                *LAST_SENT_PRESS.lock() = Some(keyboard.vkCode);
             }
+            hotkey_presses().distrust_key_state(keyboard.vkCode, Instant::now());
         } else if !macro_altgr {
             if down {
                 record_press(keyboard.vkCode, None);
@@ -306,6 +385,20 @@ unsafe extern "system" fn watch_proc(code: i32, w_param: WPARAM, l_param: LPARAM
                 if keyboard.vkCode as u16 == VK_ESCAPE && !down {
                     KEPT_SHORTCUT_AT.store(0, Ordering::SeqCst);
                 }
+                let keys = HotkeyKeys {
+                    vk: keyboard.vkCode,
+                    modifiers: watched.keys.modifiers(),
+                };
+                if down
+                    && hotkey_presses().on_user_down(
+                        keys,
+                        windows_modifiers(),
+                        keyboard.time,
+                        Instant::now(),
+                    )
+                {
+                    return 1;
+                }
             }
         }
     }
@@ -315,8 +408,6 @@ unsafe extern "system" fn watch_proc(code: i32, w_param: WPARAM, l_param: LPARAM
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const VK_LSHIFT: u16 = 0xA0;
 
     fn press(keys: &mut ShortcutKeys, vk: u16) -> KeyChange {
         keys.on_key(vk, true)
@@ -358,6 +449,22 @@ mod tests {
         keys.on_key(VK_ESCAPE, false);
         keys.on_key(VK_LCONTROL, true);
         assert_eq!(press(&mut keys, VK_ESCAPE), KeyChange::Shortcut);
+    }
+
+    #[test]
+    fn follows_every_modifier_that_the_user_holds() {
+        let mut keys = ShortcutKeys::default();
+        for vk in [VK_LSHIFT, VK_RSHIFT, VK_RWIN, VK_LCONTROL, VK_RMENU] {
+            keys.on_key(vk, true);
+        }
+        assert_eq!(
+            keys.modifiers(),
+            MOD_SHIFT | MOD_WIN | MOD_CONTROL | MOD_ALT
+        );
+        for vk in [VK_LSHIFT, VK_RWIN, VK_LCONTROL, VK_RMENU] {
+            keys.on_key(vk, false);
+        }
+        assert_eq!(keys.modifiers(), MOD_SHIFT);
     }
 
     #[test]

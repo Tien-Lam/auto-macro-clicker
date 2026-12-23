@@ -1643,6 +1643,9 @@ fn send_inputs(inputs: &[INPUT]) -> Result<(), String> {
 
 /// On failure, also returns how many of the inputs Windows accepted.
 fn submit_inputs(inputs: &[INPUT]) -> Result<(), (u32, String)> {
+    if !inputs.iter().all(is_release) {
+        crate::emergency_keys::forget_last_sent_press();
+    }
     let expected = inputs.len() as u32;
     let sent = unsafe { SendInput(expected, inputs.as_ptr(), size_of::<INPUT>() as i32) };
     if sent == expected {
@@ -1652,6 +1655,18 @@ fn submit_inputs(inputs: &[INPUT]) -> Result<(), (u32, String)> {
             sent,
             send_input_error_message(&std::io::Error::last_os_error()),
         ))
+    }
+}
+
+fn is_release(input: &INPUT) -> bool {
+    const MOUSE_RELEASES: u32 =
+        MOUSEEVENTF_LEFTUP | MOUSEEVENTF_RIGHTUP | MOUSEEVENTF_MIDDLEUP | MOUSEEVENTF_XUP;
+    unsafe {
+        if input.r#type == INPUT_KEYBOARD {
+            input.Anonymous.ki.dwFlags & KEYEVENTF_KEYUP != 0
+        } else {
+            input.Anonymous.mi.dwFlags & MOUSE_RELEASES != 0
+        }
     }
 }
 

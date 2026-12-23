@@ -25,8 +25,19 @@ pub struct PlaybackRuntime {
     cleanup_gate: Arc<Mutex<()>>,
 }
 
+const NOT_LAST_INPUT: &str = "a macro sent the hotkey of another macro, which did not start because the first macro had not finished";
+
+/// A macro whose plain start hotkey was sent by the macro that is running.
+struct FollowUp {
+    vk: u32,
+    start: Box<dyn FnOnce() + Send>,
+}
+
 struct PlaybackInner {
     last_macro_id: Option<String>,
+    /// The last run ended by itself, without a stop or an error.
+    last_run_finished: bool,
+    follow_up: Option<FollowUp>,
     status: PlaybackStatus,
     cancel: Option<PlaybackCancel>,
     paused: Option<Arc<AtomicBool>>,
@@ -135,6 +146,8 @@ impl Default for PlaybackRuntime {
         Self {
             inner: Arc::new(Mutex::new(PlaybackInner {
                 last_macro_id: None,
+                last_run_finished: false,
+                follow_up: None,
                 status: PlaybackStatus {
                     state: PlaybackState::Idle,
                     macro_id: None,
@@ -199,6 +212,7 @@ impl PlaybackRuntime {
 
                 inner.status = status.clone();
                 inner.last_macro_id = status.macro_id.clone();
+                inner.follow_up = None;
                 inner.cancel = Some(cancel.clone());
                 inner.paused = Some(paused.clone());
                 inner.completion = Some(completion.clone());
@@ -221,7 +235,7 @@ impl PlaybackRuntime {
                 Ok(watch) => watch,
                 Err(error) => {
                     let _ = app.emit("error", format!("playback did not start: {error}"));
-                    runtime.finish_execution(&app, Default::default());
+                    runtime.finish_execution(&app, false, Default::default());
                     completion.mark_complete();
                     return;
                 }
@@ -239,9 +253,25 @@ impl PlaybackRuntime {
             }
             // Another macro can start as soon as this one is finished.
             #[cfg(windows)]
-            drop(emergency_watch);
-            runtime.finish_execution(&app, execution.pending_releases);
+            let last_sent_press = {
+                drop(emergency_watch);
+                crate::emergency_keys::last_sent_press()
+            };
+            #[cfg(not(windows))]
+            let last_sent_press = None;
+            let follow_up = runtime.finish_execution(
+                &app,
+                execution.result.is_ok(),
+                execution.pending_releases,
+            );
             completion.mark_complete();
+            if let Some(follow_up) = follow_up {
+                if last_sent_press == Some(follow_up.vk) {
+                    (follow_up.start)();
+                } else {
+                    let _ = app.emit("error", NOT_LAST_INPUT);
+                }
+            }
         });
 
         Ok(status)
@@ -295,13 +325,33 @@ impl PlaybackRuntime {
         self.status()
     }
 
-    /// Whether this macro is the one that runs or ran last. Like
-    /// `on_trigger_press`, this must not hold up the hotkey thread.
-    #[cfg(windows)]
-    pub(crate) fn is_latest_macro(&self, macro_id: &str) -> bool {
-        self.inner
-            .try_lock_for(Duration::from_millis(50))
-            .is_none_or(|inner| inner.last_macro_id.as_deref() == Some(macro_id))
+    /// Starts a macro whose plain start hotkey the running macro sent, once that
+    /// macro has finished by itself. Like `on_trigger_press`, this must not hold
+    /// up the hotkey thread.
+    #[cfg(any(windows, test))]
+    pub(crate) fn start_after_current(
+        &self,
+        macro_id: &str,
+        vk: u32,
+        start: Box<dyn FnOnce() + Send>,
+    ) {
+        let Some(mut inner) = self.inner.try_lock_for(Duration::from_millis(50)) else {
+            return;
+        };
+        // A macro that sends its own hotkey must not start itself again.
+        if inner.last_macro_id.as_deref() == Some(macro_id) {
+            return;
+        }
+        match inner.status.state {
+            PlaybackState::Running | PlaybackState::Paused => {
+                inner.follow_up = Some(FollowUp { vk, start });
+            }
+            PlaybackState::Idle if inner.last_run_finished => {
+                drop(inner);
+                start();
+            }
+            _ => {}
+        }
     }
 
     /// Reports what a hotkey or button press finds, and stops the macro if it
@@ -385,13 +435,33 @@ impl PlaybackRuntime {
         )
     }
 
+    /// Returns the macro to start next.
     fn finish_execution(
         &self,
         app: &AppHandle,
+        completed: bool,
         pending_releases: Vec<InputStep>,
-    ) -> PlaybackStatus {
+    ) -> Option<FollowUp> {
+        self.finish_execution_with_emitter(completed, pending_releases, |status| {
+            let _ = app.emit("playback:state", status);
+        })
+    }
+
+    fn finish_execution_with_emitter(
+        &self,
+        completed: bool,
+        pending_releases: Vec<InputStep>,
+        emit: impl FnMut(PlaybackStatus),
+    ) -> Option<FollowUp> {
+        let mut follow_up = None;
         self.transition_with_emitter(
-            move |inner| {
+            |inner| {
+                let stopped = inner
+                    .cancel
+                    .as_ref()
+                    .is_some_and(PlaybackCancel::is_cancelled);
+                inner.last_run_finished = completed && !stopped && pending_releases.is_empty();
+                follow_up = inner.follow_up.take().filter(|_| inner.last_run_finished);
                 inner.cancel = None;
                 inner.paused = None;
                 inner.completion = None;
@@ -406,10 +476,9 @@ impl PlaybackRuntime {
                 }
                 inner.status.clone()
             },
-            |status| {
-                let _ = app.emit("playback:state", status);
-            },
-        )
+            emit,
+        );
+        follow_up
     }
 
     #[cfg(test)]
@@ -2504,6 +2573,67 @@ mod tests {
 
         let _stop_in_progress = runtime.inner.lock();
         assert_eq!(press("a", true), (PlaybackAtPress::Stopping, vec![]));
+    }
+
+    #[test]
+    fn a_macro_sent_hotkey_starts_the_next_macro_only_after_a_finished_run() {
+        let runtime = PlaybackRuntime::new();
+        let started = Arc::new(AtomicU64::new(0));
+        let send_hotkey = |macro_id: &str| {
+            let started = started.clone();
+            runtime.start_after_current(
+                macro_id,
+                0x75,
+                Box::new(move || {
+                    started.fetch_add(1, Ordering::SeqCst);
+                }),
+            );
+        };
+        let run = |state| {
+            let cancel = PlaybackCancel::new();
+            let mut inner = runtime.inner.lock();
+            inner.status.state = state;
+            inner.last_macro_id = Some("a".into());
+            inner.cancel = Some(cancel.clone());
+            cancel
+        };
+        let finish = |completed| {
+            let next = runtime.finish_execution_with_emitter(completed, vec![], |_| {});
+            assert_eq!(runtime.status().state, PlaybackState::Idle);
+            next
+        };
+
+        // Nothing has run yet.
+        send_hotkey("b");
+        run(PlaybackState::Running);
+        send_hotkey("a");
+        assert!(finish(true).is_none());
+
+        run(PlaybackState::Running);
+        send_hotkey("b");
+        assert_eq!(started.load(Ordering::SeqCst), 0);
+        let next = finish(true).unwrap();
+        assert_eq!(next.vk, 0x75);
+        (next.start)();
+        assert_eq!(started.load(Ordering::SeqCst), 1);
+        // The key press can also arrive after the run has ended.
+        send_hotkey("b");
+        send_hotkey("a");
+        assert_eq!(started.load(Ordering::SeqCst), 2);
+
+        let stopped = run(PlaybackState::Running);
+        send_hotkey("b");
+        stopped.request();
+        assert!(finish(true).is_none());
+        send_hotkey("b");
+        run(PlaybackState::Running);
+        send_hotkey("b");
+        assert!(finish(false).is_none());
+        send_hotkey("b");
+        run(PlaybackState::Stopping);
+        send_hotkey("b");
+        assert!(finish(true).is_none());
+        assert_eq!(started.load(Ordering::SeqCst), 2);
     }
 
     #[test]
