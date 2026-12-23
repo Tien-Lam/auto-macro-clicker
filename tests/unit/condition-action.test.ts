@@ -120,6 +120,16 @@ describe("preview of waiting and the matched place", () => {
     expect(moved.map((event) => event.description.includes("matched place"))).toEqual([true, true, true, true, true, false, false]);
   });
 
+  it("ends a moved press at the step that releases it, and counts typing as time", () => {
+    const at = (type: InputStep["type"], id: string, x: number) => step(type, id, { x, y: 1 });
+    const places = (...steps: InputStep[]) => simulateMacroPreview(macro(...steps), plan(waiting), { r: "match" }).events
+      .filter((event) => event.kind === "action").map((event) => event.description.includes("matched place"));
+    expect(places(at("mouseDown", "a", 20), at("click", "b", 30), at("mouseMove", "c", 40))).toEqual([true, true, false]);
+    const typing = (text: string) => places(at("mouseDown", "a", 20), step("typeText", "t", { text }), at("mouseUp", "b", 20), at("mouseDown", "c", 21), at("mouseUp", "d", 21));
+    expect(typing("abcde")).toEqual([true, false, true, true, true]);
+    expect(typing("abcdefghijkl")).toEqual([true, false, true, false, false]);
+  });
+
   it("shows a click step at the matched place", () => {
     const result = simulateMacroPreview(macro(step("click", "a", { x: 11, y: 12 }), step("click", "next", { x: 21, y: 22 })), plan(waiting), { r: "match" });
     const [first, second] = result.events.filter((event) => event.kind === "action").map((event) => event.description);

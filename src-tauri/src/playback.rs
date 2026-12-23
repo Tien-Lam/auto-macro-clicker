@@ -630,6 +630,14 @@ fn run_profile_inner<M: PlaybackMechanics>(
     let has_condition = |step: &InputStep| mechanics.has_visual_condition(step);
     let step_time = |step: &InputStep| match step {
         InputStep::Wait { duration_ms, .. } => *duration_ms,
+        InputStep::TypeText {
+            text,
+            char_delay_ms,
+            ..
+        } => char_delay_ms
+            .unwrap_or(DEFAULT_CHAR_DELAY_MS)
+            .saturating_mul(text.chars().count() as u64)
+            .saturating_add(planned_step_delay(&profile.playback, step)),
         _ => planned_step_delay(&profile.playback, step),
     };
 
@@ -759,12 +767,12 @@ fn run_profile_inner<M: PlaybackMechanics>(
                             held_inputs,
                             before_input,
                         )
-                .map_err(|error| match position.filter(|_| moved.is_some()) {
-                    Some((x, y)) => {
-                        format!("{error} This action used the matched place at {x}, {y}, not its recorded position.")
-                    }
-                    None => error,
-                })?;
+                        .map_err(|error| match position.filter(|_| moved.is_some()) {
+                            Some((x, y)) => format!(
+                                "{error} This action used the matched place at {x}, {y}, not its recorded position."
+                            ),
+                            None => error,
+                        })?;
                         if !dispatched {
                             return Ok(());
                         }
@@ -2268,6 +2276,24 @@ mod tests {
                 [(21, 1), (release, 1)]
             };
             assert_eq!(positions, [place, place, second[0], second[1]]);
+        }
+    }
+
+    #[test]
+    fn typing_during_a_click_counts_towards_the_double_click_time() {
+        for (characters, moved) in [("abcde", true), ("abcdefghijkl", false)] {
+            let steps = vec![
+                mouse("mouseDown", "left", 20),
+                type_text(characters, None),
+                mouse("mouseUp", "left", 20),
+                mouse("mouseDown", "left", 21),
+                mouse("mouseUp", "left", 21),
+            ];
+            let mechanics = at_match(&steps[0]);
+            let (result, positions) = checked_positions(steps, &mechanics, false);
+            result.unwrap();
+            let last = if moved { (500, 600) } else { (21, 1) };
+            assert_eq!(positions.last(), Some(&last), "{characters}");
         }
     }
 
