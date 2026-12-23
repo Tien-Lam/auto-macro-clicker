@@ -344,6 +344,7 @@ impl HotkeyPresses {
         !self.kept.is_empty()
     }
 
+    #[cfg(windows)]
     pub(crate) fn forget_kept_keys(&mut self) {
         self.kept.clear();
     }
