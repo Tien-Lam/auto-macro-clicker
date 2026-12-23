@@ -438,22 +438,29 @@ mod native {
 
     /// Hides the app, so that it does not cover what the user wants to pick,
     /// and brings it back however the picker ends.
-    struct HiddenApp<'a>(&'a tauri::WebviewWindow);
-    impl<'a> HiddenApp<'a> {
-        fn hide(window: &'a tauri::WebviewWindow) -> Result<Self, String> {
-            let hidden = Self(window);
-            window.hide().map_err(|error| error.to_string())?;
-            // Hiding is queued on the main thread; this reply comes after it.
-            window.is_visible().map_err(|error| error.to_string())?;
-            Ok(hidden)
+    ///
+    /// Tauri's own `hide` first maximizes a maximized window again, which can
+    /// take the foreground from the picker.
+    struct HiddenApp {
+        app: HWND,
+        picker: HWND,
+    }
+    impl HiddenApp {
+        fn hide(app: HWND, picker: HWND) -> Self {
+            unsafe { ShowWindow(app, SW_HIDE) };
+            Self { app, picker }
         }
     }
-    impl Drop for HiddenApp<'_> {
+    impl Drop for HiddenApp {
         fn drop(&mut self) {
-            let _ = self.0.show();
-            let _ = self.0.is_visible();
-            if let Ok(hwnd) = self.0.hwnd() {
-                unsafe { SetForegroundWindow(hwnd.0 as HWND) };
+            unsafe {
+                if GetForegroundWindow() == self.picker {
+                    ShowWindow(self.app, SW_SHOW);
+                    SetForegroundWindow(self.app);
+                } else {
+                    // The user went to another window; leave it in front.
+                    ShowWindow(self.app, SW_SHOWNA);
+                }
             }
         }
     }
@@ -466,8 +473,9 @@ mod native {
         let _dpi = DpiAware::enter()?;
         // Take the foreground while this app still has it. Once the app is
         // hidden, Windows may refuse, and clicks would reach other programs.
+        let app = app_window.hwnd().map_err(|error| error.to_string())?.0 as HWND;
         let shield = Shield::open(mode)?;
-        let app = HiddenApp::hide(app_window)?;
+        let hidden = HiddenApp::hide(app, shield.0);
         if !shield.wait(SETTLE, cancelled)? {
             return Ok(None);
         }
@@ -480,7 +488,7 @@ mod native {
         .run(cancelled);
         // Show the app while the picker still owns the foreground. Otherwise
         // Windows gives focus to another program.
-        drop(app);
+        drop(hidden);
         drop(shield);
         result
     }
@@ -783,7 +791,7 @@ mod native {
                 }
                 let shield = Self(hwnd);
                 // Windows sends the mouse through a window with opacity 0.
-                shield.set_opacity(1)?;
+                set_opacity(hwnd, 1)?;
                 if SetTimer(hwnd, 1, TICK_MS, None) == 0 {
                     return Err("cannot watch for the emergency stop while picking".into());
                 }
@@ -801,13 +809,6 @@ mod native {
                 }
                 Ok(shield)
             }
-        }
-
-        fn set_opacity(&self, opacity: u8) -> Result<(), String> {
-            if unsafe { SetLayeredWindowAttributes(self.0, 0, opacity, LWA_ALPHA) } == 0 {
-                return Err("cannot show the screen picker".into());
-            }
-            Ok(())
         }
 
         /// Discards input, because there is nothing to pick from yet. Returns
@@ -835,23 +836,30 @@ mod native {
             Ok(())
         }
 
-        /// Copies the desktop without this window, then makes the window opaque.
+        /// Copies the desktop without this window.
         fn capture(&self) -> Result<Desktop, String> {
             let bounds = desktop_bounds();
-            self.set_opacity(0)?;
+            set_opacity(self.0, 0)?;
             // The first flush can finish a frame that began before the change.
             unsafe {
                 DwmFlush();
                 DwmFlush();
             }
-            let desktop = Desktop::capture()?;
+            let desktop = Desktop::capture();
+            set_opacity(self.0, 1)?;
+            let desktop = desktop?;
             if bounds != (desktop.x, desktop.y, desktop.width, desktop.height) {
                 return Err(DISPLAYS_CHANGED.into());
             }
-            self.set_opacity(255)?;
-            unsafe { InvalidateRect(self.0, null(), 0) };
             Ok(desktop)
         }
+    }
+
+    fn set_opacity(hwnd: HWND, opacity: u8) -> Result<(), String> {
+        if unsafe { SetLayeredWindowAttributes(hwnd, 0, opacity, LWA_ALPHA) } == 0 {
+            return Err("cannot show the screen picker".into());
+        }
+        Ok(())
     }
 
     /// `false` when the user closed the picker, an error when it must stop.
@@ -888,6 +896,10 @@ mod native {
                     .collect(),
                 (pointer.x, pointer.y),
             )?;
+            // Draw first, so that the window does not appear black.
+            unsafe { InvalidateRect(self.hwnd, null(), 0) };
+            self.paint(&session);
+            set_opacity(self.hwnd, 255)?;
             // Keys act when released. The key-up would otherwise reach the app
             // window, where Enter reopens the picker and Esc closes the editor.
             let mut held_key = None;
@@ -1356,18 +1368,38 @@ mod native {
             assert_eq!(overlay.run(&running), Ok(None));
         }
 
-        /// Run by hand to look at the picker: set AMC_PICK_MODE to point, area
-        /// or color, and add `--ignored --nocapture`.
         #[test]
-        #[ignore = "opens the picker and waits for a person"]
-        fn interactive_picker() {
+        fn a_maximized_app_window_is_hidden_and_restored_around_a_pick() {
             let _one = one_picker();
-            let mode = match std::env::var("AMC_PICK_MODE").as_deref() {
-                Ok("area") => PickMode::Area,
-                Ok("color") => PickMode::Color,
-                _ => PickMode::Point,
+            let class = wide("STATIC");
+            let app = unsafe {
+                CreateWindowExW(
+                    0,
+                    class.as_ptr(),
+                    class.as_ptr(),
+                    WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_MAXIMIZE,
+                    0,
+                    0,
+                    300,
+                    200,
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                    null(),
+                )
             };
-            println!("{:?}", drive(mode, &[], &running).1);
+            assert!(!app.is_null());
+            let shield = Shield::open(PickMode::Point).unwrap();
+            let hidden = HiddenApp::hide(app, shield.0);
+            assert_eq!(unsafe { IsWindowVisible(app) }, 0);
+            assert_eq!(shield.wait(SETTLE, &running), Ok(true));
+            drop(hidden);
+            drop(shield);
+            let (visible, maximized) = unsafe { (IsWindowVisible(app), IsZoomed(app)) };
+            let foreground = unsafe { GetForegroundWindow() };
+            unsafe { DestroyWindow(app) };
+            assert!(visible != 0 && maximized != 0);
+            assert_eq!(foreground, app);
         }
     }
 }

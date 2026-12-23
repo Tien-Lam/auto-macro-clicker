@@ -36,7 +36,8 @@ behavior; a condition reached while input is held must fail and release it.
 
 Open the screen picker from a mouse step on a desktop with several displays, one
 at a negative position and with different scaling. Confirm that the app hides,
-a second click right after the button does not reach the window behind the app,
+both when it is maximized and when it is not, a double-click on the button does
+not act on the window behind the app,
 the instructions, magnifier and crosshair are readable on every display, and a
 picked point matches where playback then clicks. Pick a capture area for a
 visual condition and confirm the reference shows exactly that area. Repeat with the arrow keys,
