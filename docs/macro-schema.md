@@ -146,7 +146,7 @@ has one, but does not load it, and refuses to import it.
   already holds is not pressed again and stays held afterwards.
 - `Ctrl+Alt+Esc` is refused, also with more modifiers.
 - Every other field is required, and unknown fields are refused. An import does
-  not correct a value.
+  not correct a value; it only gives each step a new `id`.
 
 Playback splits each step into single inputs. Every input gets its own target
 check, stop check and held-input tracking. A character is pressed and released in

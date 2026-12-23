@@ -30,6 +30,7 @@ describe("typing, click and key press steps", () => {
 
   it("refuses what the native validator refuses", () => {
     for (const [index, change] of [
+      [0, { enabled: "false" }], [0, { enabled: undefined }], [2, { delayMs: -5 }], [2, { delayMs: "900" }], [3, { delayMs: undefined }],
       [0, { text: "" }], [0, { text: "bell \u0007" }], [0, { text: "\ud83d" }], [0, { speed: 1 }],
       [0, { text: "a".repeat(MAX_TYPED_CHARACTERS + 1) }], [1, { charDelayMs: -1 }], [1, { charDelayMs: null }],
       [2, { clicks: 3 }], [2, { button: "fourth" }], [2, { x: 0.5 }],
@@ -81,6 +82,13 @@ describe("typing, click and key press steps", () => {
     expect(preview.events.map(({ kind }) => kind)).toEqual(["stepDelay", "action", "wait", "runEnd"]);
     profile.playback.durationMs = 30;
     expect(simulateMacroPreview(profile, plan(profile))).toMatchObject({ status: "durationLimit", elapsedMs: "30" });
+  });
+
+  it("warns when text is typed while a modifier is held", () => {
+    const alt = { ...createInputStep("keyDown"), vk: 0xa4, scanCode: 0x38, label: "Alt" } as InputStep;
+    const codes = (...steps: InputStep[]) => analyzeMacroDiagnostics(macro(...steps)).findings.map(({ code, stepIndex }) => [code, stepIndex]);
+    expect(codes(alt, text())).toEqual([["held-modifier", 1], ["held-at-end", 0]]);
+    expect(codes(createInputStep("keyDown"), text())).toEqual([["held-at-end", 0]]);
   });
 
   it("reports a press of an input that is already held, and counts it as released", () => {

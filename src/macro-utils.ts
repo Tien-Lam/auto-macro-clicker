@@ -471,7 +471,7 @@ function normalizeStep(value: unknown, index: number): InputStep {
     case "click":
     case "keyPress":
       try {
-        return importCombinedStep({ ...value, type: value.type }, base);
+        return importCombinedStep({ ...value, type: value.type });
       } catch (error) {
         throw new Error(`Import failed: step ${index + 1} ${error instanceof Error ? error.message : String(error)}`);
       }

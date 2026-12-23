@@ -1,11 +1,11 @@
-import { pressedInput, waitsInsideStepMs } from "./combined-steps";
+import { isModifierKey, pressedInput, waitsInsideStepMs } from "./combined-steps";
 import { SUPPORTED_GAMEPAD_BUTTONS, validateInputStep } from "./macro-utils";
 import { validateShortcutRegistration } from "./shortcut";
 import type { InputStep, InspectedSchemaV2MacroProfile, MacroProfile, SchemaV2InputStep } from "./types";
 
 export type DiagnosticMacro = MacroProfile | InspectedSchemaV2MacroProfile;
 export interface MacroDiagnostic {
-  code: "unmatched-release" | "repeated-hold" | "held-at-end" | "invalid-step" | "invalid-configuration" | "empty-macro";
+  code: "unmatched-release" | "repeated-hold" | "held-modifier" | "held-at-end" | "invalid-step" | "invalid-configuration" | "empty-macro";
   severity: "warning" | "info";
   message: string;
   /** Zero-based position in the complete timeline, including disabled steps. */
@@ -93,7 +93,7 @@ export function analyzeMacroDiagnostics(macro: DiagnosticMacro): MacroDiagnostic
     if (missingIdentity) findings.push({ code: "invalid-configuration", severity: "warning", message: "Selected target is missing durable process identity. Select the window again; runtime checks must still verify its identity and focus." });
   }
 
-  const held = new Map<string, { label: string; stepId: string; stepIndex: number }>();
+  const held = new Map<string, { label: string; modifier: boolean; stepId: string; stepIndex: number }>();
   let perRun = 0n;
   let enabledCount = 0;
   macro.steps.forEach((step, stepIndex) => {
@@ -110,6 +110,10 @@ export function analyzeMacroDiagnostics(macro: DiagnosticMacro): MacroDiagnostic
     } else {
       perRun += BigInt(wait) + waitsInsideStepMs(step);
     }
+    if (step.type === "typeText") {
+      const modifiers = [...held.values()].filter(({ modifier }) => modifier).map(({ label }) => label);
+      if (modifiers.length) findings.push({ ...location, code: "held-modifier", severity: "warning", message: `${modifiers.join(" and ")} is held while this step types. The app can treat the text, Enter or Tab as shortcuts. Release it first.` });
+    }
     const press = pressedInput(step);
     if (press && held.delete(press.identity)) {
       findings.push({ ...location, code: "repeated-hold", severity: "warning", message: `${press.label} is already held when this step presses it, and this step releases it. Check the sequence.` });
@@ -120,7 +124,7 @@ export function analyzeMacroDiagnostics(macro: DiagnosticMacro): MacroDiagnostic
       if (held.has(action.identity)) {
         findings.push({ ...location, code: "repeated-hold", severity: "warning", message: `${action.label} goes down again before its matching up action.${step.type === "keyDown" ? " This may be intentional key repeat;" : ""} Check the sequence.` });
       } else {
-        held.set(action.identity, { label: action.label, ...location });
+        held.set(action.identity, { label: action.label, modifier: step.type === "keyDown" && "vk" in step && isModifierKey(step), ...location });
       }
     } else if (!held.delete(action.identity)) {
       findings.push({ ...location, code: "unmatched-release", severity: "warning", message: `${action.label} goes up without a matching earlier enabled down action.` });

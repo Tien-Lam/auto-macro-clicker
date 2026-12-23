@@ -63,7 +63,7 @@ A **Type text** step types its characters whatever the keyboard layout is, with 
 optional wait between them. A new line presses Enter and a tab presses Tab. The
 text is stored and exported as readable text, so do not use it for passwords.
 Some games and remote desktops ignore typed characters; use key steps there. A
-**Key press** step cannot send `Ctrl+Alt+Esc`, which stays reserved. The
+**Key press** step cannot be set to `Ctrl+Alt+Esc`, which stays reserved. The
 selected window is checked again before every character, key and click.
 
 Bulk timing previews can scale, cap, or set selected delays and wait durations,

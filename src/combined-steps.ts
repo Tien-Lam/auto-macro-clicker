@@ -78,20 +78,31 @@ export function validateCombinedStep(step: CombinedStep): string | null {
   return null;
 }
 
-/** Reads the step's own fields from an import. Nothing is corrected or filled in. */
+/** Reads a step from an import, with a new ID. Nothing else is corrected or filled in. */
 export function importCombinedStep(
   value: Record<string, unknown> & { type: CombinedStep["type"] },
-  base: { id: string; enabled: boolean; delayMs: number },
 ): CombinedStep {
   const source = value as unknown as CombinedStep;
   const fields = combinedStepFields(source);
   const known = new Set(["type", "id", "enabled", "delayMs", ...fields]);
   const unknown = Object.keys(value).find((field) => !known.has(field));
   if (unknown !== undefined) throw new Error(`has unsupported field '${unknown}'`);
+  if (typeof value.enabled !== "boolean") throw new Error("must have an 'enabled' value of true or false");
+  if (!wholeNumber(value.delayMs, 0, Number.MAX_SAFE_INTEGER)) {
+    throw new Error("must have a 'delayMs' value that is a non-negative whole number");
+  }
+  const base = { id: crypto.randomUUID(), enabled: value.enabled, delayMs: value.delayMs };
   const step = { ...base, type: value.type, ...Object.fromEntries(fields.map((field) => [field, value[field]])) } as CombinedStep;
   const error = validateCombinedStep(step);
   if (error) throw new Error(`is not valid: ${error}`);
   return step;
+}
+
+/** Whether a held key changes what typed text does, on either side of the keyboard. */
+export function isModifierKey(step: { vk: number; scanCode: number }): boolean {
+  return step.scanCode === 0
+    ? [0x10, 0x11, 0x12, 0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0x5b, 0x5c].includes(step.vk)
+    : [0x1d, 0x2a, 0x36, 0x38, 0x5b, 0x5c].includes(step.scanCode);
 }
 
 export function modifierLabel(modifier: KeyModifier): string {
