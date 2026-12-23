@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createEmptyMacro, createInputStep } from "../../src/macro-utils";
 import { RECOVERY_ENTRY_LIMIT, RECOVERY_LIMIT, editorConfiguration, encodeRecoverySnapshot, parseRecoverySnapshot, recoverableConfiguration, recoverySourceRevision } from "../../src/session-recovery";
-import { storedVisualPlan } from "../../src/visual-conditions";
 import type { RecoveryEntry } from "../../src/session-recovery";
 
 function configuration(): RecoveryEntry {
@@ -21,7 +20,8 @@ describe("device-local unsaved recovery", () => {
       draft: { plan, area: { x: 0, y: 0, width: 1, height: 1 }, ruleId: "rule" }, sourcePlan: { ...plan, rules: [] } };
     const [recovered] = await parseRecoverySnapshot(JSON.stringify({ version: 1, entries: [entry] }));
     if (recovered.kind !== "visual") throw new Error("Unexpected recovery kind");
-    expect(storedVisualPlan(recovered.draft.plan)).toEqual(plan);
+    // Written back unchanged, so that 1.1.0 keeps access to the whole snapshot.
+    expect(JSON.parse(encodeRecoverySnapshot([recovered])).entries).toEqual([entry]);
     expect(recovered.draft.plan.rules[0].detector.kind).toBe("image");
     expect(await parseRecoverySnapshot(encodeRecoverySnapshot([recovered]))).toEqual([recovered]);
   });

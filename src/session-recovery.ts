@@ -1,6 +1,6 @@
 import { parseJsonWithoutDuplicateFields, validateSchemaV2DraftCandidate } from "./schema-v2-import-validation";
 import { isEmergencyStopShortcut, parseShortcut, validateShortcutRegistration } from "./shortcut";
-import { parseVisualPlan } from "./visual-conditions";
+import { parseVisualPlan, storedVisualPlan } from "./visual-conditions";
 import { SUPPORTED_GAMEPAD_BUTTONS, validateInputStep } from "./macro-utils";
 import type { VisualPlan, VisualRect } from "./visual-conditions";
 import type { InputStep, InspectedSchemaV2MacroProfile, MacroProfile } from "./types";
@@ -136,9 +136,14 @@ export async function parseRecoverySnapshot(raw: string): Promise<RecoveryEntry[
   if (new Set(entries.map((entry) => entry.id)).size !== entries.length) throw new Error("Duplicate recovery identity");
   return entries;
 }
+/** Draft content as saved to a snapshot or file. 1.1.0 drops a whole snapshot over one plan it cannot read. */
+export function storedRecoveryDraft(draft: RecoveryEntry["draft"]): unknown {
+  return "plan" in draft ? { ...draft, plan: storedVisualPlan(draft.plan) } : draft;
+}
 export function encodeRecoverySnapshot(entries: readonly RecoveryEntry[]): string {
   if (entries.length > RECOVERY_ENTRY_LIMIT) throw new Error("At most 24 unsaved drafts can be recovered; export or discard a draft first");
-  const raw = JSON.stringify({ version: 1, entries });
+  const raw = JSON.stringify({ version: 1, entries: entries.map((entry) => entry.kind === "visual"
+    ? { ...entry, draft: storedRecoveryDraft(entry.draft), sourcePlan: storedVisualPlan(entry.sourcePlan) } : entry) });
   if (raw.length > RECOVERY_LIMIT) throw new Error("Recovery exceeds the 4 MB device-local limit; export large drafts before closing");
   return raw;
 }

@@ -41,9 +41,10 @@ object instead, whose `kind` decides its other fields:
 | `image` | `scope`, `reference`, `thresholdPercent` | the picture is found in the scope |
 | `chance` | `percent` (1–100) | a new random draw falls within that percentage |
 
-An entry, condition export or bundle entry that uses only image rules is still
-written as version 1, so 1.1.0 can read it. Anything else is written as version 2,
-which 1.1.0 refuses and keeps unchanged. Both versions are read. Mixed fields and
+An entry, condition export, bundle entry or unsaved recovery draft that uses only
+image rules is still written as version 1, so 1.1.0 can read it. Anything else is written as version 2,
+which 1.1.0 refuses and keeps unchanged. A recovery snapshot is read as a whole,
+so one version 2 draft makes 1.1.0 refuse, and keep, the entire snapshot. Both versions are read. Mixed fields and
 unknown kinds are refused. A check that cannot tell, such as unreadable text, stops
 the run with an error. It never selects the match or mismatch outcome.
 
