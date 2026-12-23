@@ -1,0 +1,74 @@
+import { AxeBuilder } from "@axe-core/playwright";
+import { expect, test, type Page } from "@playwright/test";
+
+const pickPoint = (page: Page) => page.getByRole("button", { name: "Pick point on screen" });
+
+async function editFirstStep(page: Page, query = "") {
+  await page.goto(`/${query}`);
+  await page.getByLabel("Edit step 1", { exact: true }).click();
+}
+
+test("fills a step's position from the screen and saves it only on request", async ({ page }) => {
+  await editFirstStep(page);
+  await pickPoint(page).press("Enter");
+  await expect(page.getByLabel("X coordinate")).toHaveValue("-1200");
+  await expect(page.getByLabel("Y coordinate")).toHaveValue("340");
+  await expect(pickPoint(page)).toBeFocused();
+  await expect(page.locator(".timeline-row").first()).not.toContainText("-1200, 340");
+  await page.getByRole("button", { name: "Save step" }).click();
+  await expect(page.locator(".timeline-row").first()).toContainText("-1200, 340");
+});
+
+test("a cancelled or failed pick keeps the typed position", async ({ page }) => {
+  await editFirstStep(page, "?mockScreenPickCancelled=1");
+  await page.getByLabel("X coordinate").fill("7");
+  await pickPoint(page).click();
+  await expect(pickPoint(page)).toBeVisible();
+  await expect(page.getByLabel("X coordinate")).toHaveValue("7");
+  await expect(page.locator(".screen-picker [role=alert]")).toHaveCount(0);
+
+  await editFirstStep(page, "?mockScreenPickFailure=1");
+  await page.getByLabel("X coordinate").fill("7");
+  await pickPoint(page).click();
+  await expect(page.getByRole("alert")).toContainText("cannot copy the desktop");
+  await expect(page.getByLabel("X coordinate")).toHaveValue("7");
+});
+
+test("only steps with a position offer the picker", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Place insertion cursor at end", exact: true }).click();
+  await page.getByRole("button", { name: "Add step at end", exact: true }).click();
+  await page.getByLabel("Step type").selectOption("keyDown");
+  await expect(pickPoint(page)).toHaveCount(0);
+  await page.getByLabel("Step type").selectOption("wheel");
+  await expect(pickPoint(page)).toBeEnabled();
+});
+
+test("the command refuses a stale emergency generation, other platforms and unknown modes", async ({ page }) => {
+  const pick = (args: Record<string, unknown>) => page.evaluate(async (args) => {
+    const modulePath = "/src/ipc.ts";
+    const { invoke } = (await import(modulePath)) as typeof import("../../src/ipc");
+    return invoke("pick_from_screen", args).catch(String);
+  }, args);
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Demo text click" })).toBeVisible();
+  expect(await pick({ mode: "point", expectedEmergencyGeneration: 1 })).toContain("cancelled by emergency stop");
+  expect(await pick({ mode: "window", expectedEmergencyGeneration: 0 })).toContain("unknown screen picker mode");
+  expect(await pick({ mode: "area", expectedEmergencyGeneration: 0 })).toMatchObject({ kind: "area", rect: { x: -1200 } });
+  expect(await pick({ mode: "color", expectedEmergencyGeneration: 0 })).toMatchObject({ kind: "color", red: 12 });
+  await page.goto("/?mockPlatform=macos");
+  await expect(page.locator(".app-shell, main").first()).toBeVisible();
+  expect(await pick({ mode: "point", expectedEmergencyGeneration: 0 })).toContain("only on Windows");
+});
+
+test("the picker control is accessible and fits at the minimum window size", async ({ page }) => {
+  await page.setViewportSize({ width: 1040, height: 680 });
+  await editFirstStep(page, "?mockScreenPickFailure=1");
+  await pickPoint(page).click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  const dialog = page.getByRole("dialog", { name: "Edit step" });
+  expect(await dialog.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+  const results = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze();
+  expect(results.violations).toEqual([]);
+  await page.screenshot({ path: "/tmp/editor.png" });
+});

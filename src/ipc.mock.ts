@@ -37,6 +37,8 @@ import type {
   RecordingStatus,
   SchemaV2RestoreResult,
   SchemaV2UpgradeStatus,
+  ScreenPickMode,
+  ScreenSelection,
   TargetWindow,
   TargetSelectionFailureKind,
   TargetSelectionOutcome,
@@ -536,6 +538,21 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       const similarityPercent=mockQuery.has("mockVisualMismatch")?80:100;
       const matched=similarityPercent>=rule.thresholdPercent;
       return {matched,similarityPercent:matched?similarityPercent:null,x:matched?0:null,y:matched?0:null} as T;
+    }
+    case "pick_from_screen": {
+      assertCurrentEmergencyGeneration(args);
+      if (mockQuery.get("mockPlatform") === "macos") throw new Error("picking from the screen is available only on Windows");
+      if (mockPlayback.state !== "idle" || mockRecordingMacroId || mockFinalCandidateRecording.active) throw new Error("Stop recording and playback first");
+      if (mockQuery.has("mockScreenPickFailure")) throw new Error("cannot copy the desktop");
+      if (mockQuery.has("mockScreenPickCancelled")) return null as T;
+      const selections: Record<ScreenPickMode, ScreenSelection> = {
+        point: { kind: "point", x: -1200, y: 340 },
+        area: { kind: "area", rect: { x: -1200, y: 340, width: 80, height: 40 } },
+        color: { kind: "color", x: -1200, y: 340, red: 12, green: 200, blue: 90 },
+      };
+      const selection = selections[args?.mode as ScreenPickMode];
+      if (!selection) throw new Error("unknown screen picker mode");
+      return selection as T;
     }
     case "final_candidate_gate_state":
       return {

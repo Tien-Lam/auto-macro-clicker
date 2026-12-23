@@ -1499,6 +1499,12 @@ textarea:focus-visible,
   gap: 10px;
 }
 
+.screen-picker {
+  display: grid;
+  grid-column: span 2;
+  gap: 6px;
+}
+
 .editor-toggle {
   min-height: 36px;
   align-content: center;
