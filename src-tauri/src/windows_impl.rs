@@ -115,6 +115,7 @@ struct RecordingCapture {
     macro_id: String,
     session_id: String,
     steps: Vec<InputStep>,
+    interrupted_reason: Option<String>,
 }
 
 struct HookThread {
@@ -133,7 +134,9 @@ struct RecordingContext {
     session_id: String,
     preview: CallbackIngress<InputStep>,
     interruption: CallbackIngress<String>,
-    stopped_early: bool,
+    interrupted_reason: Option<String>,
+    /// Release steps for inputs that are down at this point of the recording.
+    held_releases: Vec<InputStep>,
     started_at: Instant,
     recorded_elapsed_ms: u64,
     steps: Vec<InputStep>,
@@ -141,10 +144,13 @@ struct RecordingContext {
 
 impl RecordingContext {
     fn append(&mut self, step: InputStep, now: Instant) {
-        if self.stopped_early {
+        if self.interrupted_reason.is_some() {
             return;
         }
-        if self.steps.len() >= MAX_RECORDED_STEPS {
+        // Leave room to release everything that is down if capture ends here.
+        let mut held_releases = self.held_releases.clone();
+        track_held_input(&mut held_releases, &step);
+        if self.steps.len() + 1 + held_releases.len() > MAX_RECORDED_STEPS {
             self.interrupt(format!("the {MAX_RECORDED_STEPS} step limit was reached"));
             return;
         }
@@ -159,6 +165,7 @@ impl RecordingContext {
         let step = step.with_delay(elapsed_ms - self.recorded_elapsed_ms);
         self.recorded_elapsed_ms = elapsed_ms;
         self.steps.push(step.clone());
+        self.held_releases = held_releases;
 
         if let Err(error) = self.preview.try_enqueue(step) {
             self.interrupt(match error {
@@ -170,11 +177,115 @@ impl RecordingContext {
         }
     }
 
-    /// Stop accepting input but keep what was captured. `steps` is always a
-    /// complete, ordered prefix, so the user can still finish and save it.
+    /// Stop accepting input but keep what was captured, so the user can still
+    /// finish and save it. Capture can stop in the middle of a key press or a
+    /// drag, so release what is down. Otherwise every step after the recorded
+    /// part would be replayed with that input held.
     fn interrupt(&mut self, reason: String) {
-        self.stopped_early = true;
+        let pointer = self.steps.iter().rev().find_map(pointer_position);
+        for release in std::mem::take(&mut self.held_releases).into_iter().rev() {
+            self.steps.push(match (release, pointer) {
+                (
+                    InputStep::MouseUp {
+                        id,
+                        enabled,
+                        delay_ms,
+                        button,
+                        ..
+                    },
+                    Some((x, y)),
+                ) => InputStep::MouseUp {
+                    id,
+                    enabled,
+                    delay_ms,
+                    button,
+                    x,
+                    y,
+                },
+                (release, _) => release,
+            });
+        }
+        self.interrupted_reason = Some(reason.clone());
         let _ = self.interruption.try_enqueue(reason);
+    }
+}
+
+fn pointer_position(step: &InputStep) -> Option<(i32, i32)> {
+    match step {
+        InputStep::MouseMove { x, y, .. }
+        | InputStep::MouseDown { x, y, .. }
+        | InputStep::MouseUp { x, y, .. }
+        | InputStep::Wheel { x, y, .. } => Some((*x, *y)),
+        _ => None,
+    }
+}
+
+/// Keep one release step for each key or button that is down.
+fn track_held_input(held: &mut Vec<InputStep>, step: &InputStep) {
+    let release = match step {
+        InputStep::KeyDown {
+            vk,
+            scan_code,
+            extended,
+            label,
+            ..
+        }
+        | InputStep::KeyUp {
+            vk,
+            scan_code,
+            extended,
+            label,
+            ..
+        } => InputStep::KeyUp {
+            id: new_step_id(),
+            enabled: true,
+            delay_ms: 0,
+            vk: *vk,
+            scan_code: *scan_code,
+            extended: *extended,
+            label: label.clone(),
+        },
+        InputStep::MouseDown { button, x, y, .. } | InputStep::MouseUp { button, x, y, .. } => {
+            InputStep::MouseUp {
+                id: new_step_id(),
+                enabled: true,
+                delay_ms: 0,
+                button: *button,
+                x: *x,
+                y: *y,
+            }
+        }
+        _ => return,
+    };
+    held.retain(|other| !releases_same_input(other, &release));
+    if matches!(
+        step,
+        InputStep::KeyDown { .. } | InputStep::MouseDown { .. }
+    ) {
+        held.push(release);
+    }
+}
+
+fn releases_same_input(left: &InputStep, right: &InputStep) -> bool {
+    match (left, right) {
+        (
+            InputStep::KeyUp {
+                vk: left_vk,
+                scan_code: left_scan,
+                extended: left_extended,
+                ..
+            },
+            InputStep::KeyUp {
+                vk,
+                scan_code,
+                extended,
+                ..
+            },
+        ) => left_vk == vk && left_scan == scan_code && left_extended == extended,
+        (InputStep::MouseUp { button: left, .. }, InputStep::MouseUp { button, .. }) => {
+            left == button
+        }
+        _ => false,
     }
 }
 
@@ -207,7 +318,8 @@ impl Recorder {
             session_id: session_id.clone(),
             preview,
             interruption,
-            stopped_early: false,
+            interrupted_reason: None,
+            held_releases: Vec::new(),
             started_at: Instant::now(),
             recorded_elapsed_ms: 0,
             steps: Vec::new(),
@@ -297,6 +409,7 @@ impl Recorder {
                 macro_id: context.macro_id,
                 session_id: context.session_id,
                 steps: context.steps,
+                interrupted_reason: context.interrupted_reason,
             })
             .ok_or_else(|| "recording context was unavailable during stop".to_string())?;
 
@@ -344,6 +457,17 @@ impl Recorder {
                     .as_ref()
                     .map(|context| context.session_id.clone())
             })
+    }
+
+    /// Why capture ended before the user finished it, if it did.
+    pub fn interrupted_reason(&self) -> Option<String> {
+        match self.pending_steps.get() {
+            Some(capture) => capture.interrupted_reason,
+            None => recording_context()
+                .lock()
+                .as_ref()
+                .and_then(|context| context.interrupted_reason.clone()),
+        }
     }
 
     pub fn preview_steps_for(&self, expected_macro_id: &str) -> Result<Vec<InputStep>, String> {
@@ -449,6 +573,10 @@ impl RecorderBackend for Recorder {
 
     fn active_session_id(&self) -> Option<String> {
         Recorder::active_session_id(self)
+    }
+
+    fn interrupted_reason(&self) -> Option<String> {
+        Recorder::interrupted_reason(self)
     }
 
     fn preview_steps_for(&self, expected_macro_id: &str) -> Result<Vec<InputStep>, String> {
@@ -1566,7 +1694,8 @@ mod tests {
                 session_id: "session-owned".into(),
                 preview,
                 interruption,
-                stopped_early: false,
+                interrupted_reason: None,
+                held_releases: Vec::new(),
                 started_at: Instant::now(),
                 recorded_elapsed_ms: 0,
                 steps: Vec::new(),
@@ -1595,8 +1724,9 @@ mod tests {
             macro_id: context.macro_id.clone(),
             session_id: context.session_id.clone(),
             steps: context.steps.clone(),
+            interrupted_reason: context.interrupted_reason.clone(),
         };
-        assert!(context.stopped_early);
+        assert!(context.interrupted_reason.is_some());
         assert_eq!(
             capture
                 .steps_for_finalization(&context.macro_id, &context.session_id)
@@ -1626,7 +1756,7 @@ mod tests {
             1_000
         );
         assert_eq!(context.recorded_elapsed_ms, 1_000);
-        assert!(!context.stopped_early);
+        assert!(context.interrupted_reason.is_none());
         assert_eq!(interruption_rx.try_recv(), Err(mpsc::TryRecvError::Empty));
     }
 
@@ -1646,7 +1776,7 @@ mod tests {
             context.steps.iter().map(InputStep::delay_ms).sum::<u64>(),
             100
         );
-        assert!(!context.stopped_early);
+        assert!(context.interrupted_reason.is_none());
         assert_eq!(interruption_rx.try_recv(), Err(mpsc::TryRecvError::Empty));
     }
 
@@ -1673,6 +1803,102 @@ mod tests {
             Err(mpsc::TryRecvError::Empty)
         ));
         assert_eq!(interruption_rx.try_recv(), Err(mpsc::TryRecvError::Empty));
+    }
+
+    fn recorded_key(down: bool, vk: u16) -> InputStep {
+        let (id, enabled, delay_ms) = (new_step_id(), true, 0);
+        let (scan_code, extended, label) = (vk, false, format!("key {vk}"));
+        if down {
+            InputStep::KeyDown {
+                id,
+                enabled,
+                delay_ms,
+                vk,
+                scan_code,
+                extended,
+                label,
+            }
+        } else {
+            InputStep::KeyUp {
+                id,
+                enabled,
+                delay_ms,
+                vk,
+                scan_code,
+                extended,
+                label,
+            }
+        }
+    }
+
+    fn recorded_left_down() -> InputStep {
+        InputStep::MouseDown {
+            id: new_step_id(),
+            enabled: true,
+            delay_ms: 0,
+            button: MouseButton::Left,
+            x: 1,
+            y: 2,
+        }
+    }
+
+    #[test]
+    fn early_stop_releases_held_inputs_in_reverse_order_where_capture_ended() {
+        let (mut context, _preview_rx, interruption_rx) = owned_recording_context(7);
+        let started_at = context.started_at;
+        for step in [
+            recorded_key(true, 0xA0),
+            recorded_key(true, 0xA0),
+            recorded_key(true, 0x41),
+            recorded_key(false, 0x41),
+            recorded_left_down(),
+            recorded_move(),
+            recorded_move(),
+        ] {
+            context.append(step, started_at);
+        }
+        assert_eq!(context.steps.len(), 7);
+        context.append(recorded_move(), started_at);
+
+        assert!(interruption_rx.try_recv().is_ok());
+        assert_eq!(context.steps.len(), 10);
+        assert!(matches!(
+            &context.steps[8],
+            InputStep::MouseUp {
+                button: MouseButton::Left,
+                x: -320,
+                y: 240,
+                delay_ms: 0,
+                ..
+            }
+        ));
+        assert!(matches!(
+            &context.steps[9],
+            InputStep::KeyUp {
+                vk: 0xA0,
+                delay_ms: 0,
+                ..
+            }
+        ));
+        assert_early_stop_keeps_captured_steps(&context);
+    }
+
+    #[test]
+    fn step_limit_leaves_room_to_release_held_inputs() {
+        let (mut context, preview_rx, interruption_rx) = owned_recording_context(2);
+        let started_at = context.started_at;
+        context.append(recorded_key(true, 0xA2), started_at);
+        context.append(recorded_left_down(), started_at);
+        while context.interrupted_reason.is_none() {
+            while preview_rx.try_recv().is_ok() {}
+            context.append(recorded_move(), started_at);
+        }
+        assert!(interruption_rx.try_recv().unwrap().contains("step limit"));
+        assert_eq!(context.steps.len(), MAX_RECORDED_STEPS);
+        assert!(matches!(
+            context.steps.last().unwrap(),
+            InputStep::KeyUp { vk: 0xA2, .. }
+        ));
     }
 
     #[test]
@@ -1706,7 +1932,7 @@ mod tests {
                 .try_recv()
                 .expect("all accepted steps are previewed");
         }
-        assert!(!context.stopped_early);
+        assert!(context.interrupted_reason.is_none());
         assert_eq!(context.steps.len(), MAX_RECORDED_STEPS);
 
         context.append(recorded_move(), started_at + Duration::from_secs(1));
@@ -2120,6 +2346,7 @@ mod tests {
             macro_id: "macro-1".into(),
             session_id: "session-1".into(),
             steps: steps.clone(),
+            interrupted_reason: None,
         });
         assert!(draft.is_pending());
         let pending = draft.get().unwrap();
@@ -2132,6 +2359,7 @@ mod tests {
             macro_id: "macro-1".into(),
             session_id: "session-2".into(),
             steps: Vec::new(),
+            interrupted_reason: None,
         });
         draft.clear();
         assert!(!draft.is_pending());
@@ -2143,6 +2371,7 @@ mod tests {
             macro_id: "macro-1".into(),
             session_id: "session-1".into(),
             steps: Vec::new(),
+            interrupted_reason: None,
         };
 
         assert!(capture.steps_for("macro-1").is_ok());
@@ -2168,6 +2397,7 @@ mod tests {
             macro_id: "macro-1".into(),
             session_id: "session-2".into(),
             steps: Vec::new(),
+            interrupted_reason: None,
         };
 
         assert!(capture
@@ -2192,6 +2422,7 @@ mod tests {
                 delay_ms: 5,
                 duration_ms: 10,
             }],
+            interrupted_reason: None,
         });
 
         let steps = recorder.preview_steps_for("macro-a").unwrap();

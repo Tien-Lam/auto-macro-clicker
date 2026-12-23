@@ -695,6 +695,9 @@ function Workbench() {
     }
     if (recordingMutationVersion.current === recordingVersionBeforeLoad) {
       setRecording(loadedRecording.active);
+      setRecordingInterruptedReason(
+        loadedRecording.active ? (loadedRecording.interruptedReason ?? null) : null,
+      );
       setRecordingEdit(loadedRecording.edit ?? { kind: "replaceAll" });
       recordingMacroRef.current = loadedRecording.active ? recordingMacro : null;
       recordingSessionRef.current = loadedRecording.active
@@ -836,6 +839,16 @@ function Workbench() {
         if (event.payload.recordingDraftRetained) {
           setRecording(true);
           setRecordingInterruptedReason(event.payload.reason);
+          // The stop can add steps that were never previewed, so show the
+          // draft that will really be saved.
+          const session = recordingSessionRef.current;
+          invoke<RecordingStatus>("recording_status")
+            .then((latest) => {
+              if (latest.active && session && latest.sessionId === session && recordingSessionRef.current === session) {
+                setRecordedPreview(latest.steps ?? []);
+              }
+            })
+            .catch(showError);
         } else if (event.payload.recordingStopped) {
           setRecording(false);
           setRecordingInterruptedReason(null);
@@ -1082,7 +1095,11 @@ function Workbench() {
       recordingSessionRef.current = null;
       recordingPreviewBuffer.current.clear();
       setRecordedPreview([]);
-      showStatus(`Recorded ${recordedPreview.length} events`);
+      showStatus(
+        recordingInterruptedReason
+          ? `Saved the first ${recordedPreview.length} events. Recording stopped early: ${recordingInterruptedReason}`
+          : `Recorded ${recordedPreview.length} events`,
+      );
     } catch (error) {
       if (recordingMutationVersion.current !== mutation) return;
       if (!recording) {
@@ -1875,6 +1892,9 @@ function Workbench() {
                 disabled={targetControlDisabled}
               >
                 <option value="global">Global target</option>
+                {selected?.target.kind === "window" && !targets.some((target) => targetWindowValue(target) === targetValue) && (
+                  <option value={targetValue} disabled>Saved window, not listed now: {selected.target.title || selected.target.exeName}</option>
+                )}
                 {targets.map((target) => (
                   <option
                     key={targetWindowValue(target)}

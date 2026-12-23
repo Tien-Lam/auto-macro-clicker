@@ -649,6 +649,8 @@ pub struct RecordingStatus {
     pub steps: Vec<InputStep>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub edit: Option<RecordingEdit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interrupted_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

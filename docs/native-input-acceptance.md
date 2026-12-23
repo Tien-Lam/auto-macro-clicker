@@ -81,6 +81,8 @@ The generated `test-results/macos-platform-qa/matrix.json` records automated/sim
 - [ ] Use the current recording stop/discard controls during recording and confirm recording stops immediately.
 - [ ] Use the current playback stop control during playback and confirm playback stops immediately.
 - [ ] Confirm target/focus/permission failures advise refreshing and reselecting, manually foregrounding the intended window, matching privileges with a normal target, or uncovering/reviewing pointer coordinates as appropriate. They must not recommend Global as a bypass of selected-target protection.
+- [ ] Hold a key or drag while a recording reaches the 10,000 step limit. Confirm the reason is shown, finishing saves the captured steps, the draft ends with a release for everything held, and replay leaves nothing held.
+- [ ] Refresh targets with a minimized window, a covered window, a suspended Store app and a window on another virtual desktop. Confirm the first two are listed and the others, this app and the desktop are not.
 - [ ] Press `Ctrl+Alt+Esc` during recording and confirm recording is discarded immediately.
 - [ ] Press `Ctrl+Alt+Esc` during playback and confirm playback stops immediately.
 - [ ] Press `Ctrl+Alt+Esc` while Stop Rec is finalizing and confirm the result is coherent: the recording either saved before the stop or was discarded, without a hidden active recording or partial macro update.

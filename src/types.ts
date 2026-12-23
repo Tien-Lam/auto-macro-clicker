@@ -668,6 +668,8 @@ export interface RecordingStatus {
   sessionId: string | null;
   steps: InputStep[];
   edit?: RecordingEdit;
+  /** Why capture ended before the user finished it. The draft is kept. */
+  interruptedReason?: string;
 }
 
 export type RecordingEdit =
