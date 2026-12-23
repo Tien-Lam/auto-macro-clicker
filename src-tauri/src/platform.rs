@@ -68,6 +68,11 @@ pub(crate) trait RecorderBackend {
     /// awaiting explicit shared-policy commit or discard.
     fn has_retained_draft(&self) -> bool;
     fn active_session_id(&self) -> Option<String>;
+    /// Why capture ended before the user finished it, when the backend stopped
+    /// it on its own and kept the draft.
+    fn interrupted_reason(&self) -> Option<String> {
+        None
+    }
     fn preview_steps_for(&self, expected_macro_id: &str) -> Result<Vec<Self::Step>, String>;
 }
 
@@ -303,6 +308,10 @@ pub(crate) fn recorder_has_retained_draft<R: RecorderBackend>(recorder: &R) -> b
 
 pub(crate) fn recorder_session_id<R: RecorderBackend>(recorder: &R) -> Option<String> {
     recorder.active_session_id()
+}
+
+pub(crate) fn recorder_interrupted_reason<R: RecorderBackend>(recorder: &R) -> Option<String> {
+    recorder.interrupted_reason()
 }
 
 pub(crate) fn preview_recording<R: RecorderBackend>(

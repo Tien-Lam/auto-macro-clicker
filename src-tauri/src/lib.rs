@@ -1265,6 +1265,7 @@ fn start_recording(
                 macro_profile: Some(macro_profile),
                 edit: Some(recording_edit),
                 steps: Vec::new(),
+                interrupted_reason: None,
             });
         }
         let preview_cleanup = state.recording_previews.stop_and_wait().err();
@@ -1298,6 +1299,7 @@ fn start_recording(
                 macro_profile: Some(macro_profile),
                 edit: Some(recording_edit),
                 steps: Vec::new(),
+                interrupted_reason: None,
             });
         }
         let cleanup = combine_cleanup_results([
@@ -1347,6 +1349,7 @@ fn start_recording(
         session_id: Some(recording_session_id),
         steps: Vec::new(),
         edit: Some(recording_edit),
+        interrupted_reason: None,
     })
 }
 
@@ -1453,6 +1456,7 @@ fn discard_recording(state: State<'_, AppState>) -> Result<RecordingStatus, Stri
         session_id: None,
         steps: Vec::new(),
         edit: None,
+        interrupted_reason: None,
     })
 }
 
@@ -1675,6 +1679,7 @@ fn recording_status(state: State<'_, AppState>) -> Result<RecordingStatus, Strin
         session_id: platform::recorder_session_id(&state.recorder),
         steps,
         edit: recording_edit,
+        interrupted_reason: platform::recorder_interrupted_reason(&state.recorder),
     })
 }
 

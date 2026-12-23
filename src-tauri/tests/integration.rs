@@ -424,6 +424,7 @@ fn recording_status_serializes_the_backend_owned_draft() {
     let mut draft = MacroProfile::empty("Unsaved recording draft");
     draft.notes = "renderer reload must retain this".into();
     let status = RecordingStatus {
+        interrupted_reason: None,
         active: true,
         macro_id: Some(draft.id.clone()),
         macro_profile: Some(draft),
@@ -525,6 +526,7 @@ fn windows_v1_ipc_status_and_event_shapes_match_the_shared_exact_fixture() {
     };
     let recording_statuses = [
         RecordingStatus {
+            interrupted_reason: None,
             active: true,
             macro_id: Some("macro-1".into()),
             macro_profile: None,
@@ -538,6 +540,7 @@ fn windows_v1_ipc_status_and_event_shapes_match_the_shared_exact_fixture() {
             edit: Some(RecordingEdit::ReplaceRange { start: 1, end: 2 }),
         },
         RecordingStatus {
+            interrupted_reason: None,
             active: false,
             macro_id: None,
             macro_profile: Some(boundary_profile.clone()),
