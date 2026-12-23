@@ -7,7 +7,8 @@
 //! missing, ambiguous or visibly uncertain is an error for the caller to report,
 //! never a value to act on. That leaves about 1 wrong number in 200 accepted ones
 //! on hard test pictures, mostly in text of 13 pixels or less. Zeros with a slash
-//! or dot are cleaned first; below about 14 pixels they can still be read as 8.
+//! or dot are cleaned first, but some are still read as 6 or 8, mostly in text of
+//! that size.
 //!
 //! An area should hold text of about one size. Small text beside much larger
 //! text is often missed, and then "the only number" may not be the only one.
@@ -17,7 +18,11 @@ mod engine;
 #[cfg(not(windows))]
 mod engine {
     use super::{Enlarged, Word};
-    pub fn recognize(_: &Enlarged, _: &dyn Fn() -> bool) -> Result<Vec<Vec<Word>>, String> {
+    pub fn recognize(
+        _: &Enlarged,
+        _: std::time::Instant,
+        _: &dyn Fn() -> bool,
+    ) -> Result<Vec<Vec<Word>>, String> {
         Err("reading text is only available on Windows".into())
     }
 }
@@ -27,7 +32,10 @@ mod slashed_zero;
 use crate::visual::{Raster, Rect};
 #[cfg(windows)]
 pub(crate) use engine::serve;
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Instant,
+};
 
 /// Small screen text reads far better enlarged and away from the image edge.
 const SCALES: [u32; 3] = [3, 2, 1];
@@ -118,7 +126,9 @@ fn read_at(
     if frame.rgba.len() != frame.rect.validate()? * 4 {
         return Err("capture returned invalid pixel data".into());
     }
-    let lines = engine::recognize(&Enlarged::new(frame, shrink, scales, cancelled)?, cancelled)?;
+    let started = Instant::now();
+    let image = Enlarged::new(frame, shrink, scales, cancelled)?;
+    let lines = engine::recognize(&image, started, cancelled)?;
     Ok(RecognizedText {
         lines: lines.into_iter().flat_map(split_columns).collect(),
     })
@@ -293,10 +303,12 @@ fn may_precede_digits(letter: char) -> bool {
     letter.is_alphabetic()
         || is_minus(letter)
         || is_currency(letter)
-        || "+#([/:=<>*\u{d7}\"'".contains(letter)
+        || "+#([/:=<>*\u{d7}\"'\u{201c}\u{2018}".contains(letter)
 }
 fn may_follow_digits(letter: char) -> bool {
-    is_minus(letter) || is_currency(letter) || "%/:;)]+=<>*?\"'".contains(letter)
+    is_minus(letter)
+        || is_currency(letter)
+        || "%/:;)]+=<>*?\u{d7}\"'\u{201d}\u{2019}".contains(letter)
 }
 
 /// Letters that digits are often misread as: "1O0", "l5", "A2".
@@ -354,7 +366,8 @@ fn line_numbers(
             NumberError::Unclear(format!("{} {next}", word.text))
         };
         // "- 15" may be a minus sign that came loose, except in "10 - 15".
-        let next_is_number = next
+        let next_symbol = next.iter().position(|c| is_currency(*c));
+        let next_is_number = next[next_symbol.unwrap_or(0)..]
             .iter()
             .find(|c| !is_currency(**c))
             .is_some_and(|c| c.is_ascii_digit());
@@ -437,6 +450,14 @@ fn line_numbers(
                 && letters[start + 1].is_ascii_digit()
                 && before != Some(':');
             let after = letters.get(at);
+            // A lone degree sign may be a small misread zero, but not in "25°C".
+            let degrees = matches!(letters[at..], ['\u{b0}', 'C' | 'F', ..]);
+            // The minus sign of "-US$5" does not touch the symbol.
+            let far_minus = sign_end < start && {
+                let name = letters[..sign_end].iter().rev();
+                let name = name.take_while(|c| c.is_alphabetic()).count();
+                name > 0 && sign_end > name && is_minus(letters[sign_end - name - 1])
+            };
             // "15-" and "($5)" are other ways to write a negative number.
             let other_negative = at + 1 == letters.len() && after.is_some_and(|c| is_minus(*c))
                 || sign_end < start && after == Some(&')');
@@ -445,7 +466,8 @@ fn line_numbers(
                 || lost_point
                 || before.is_some_and(|c| !may_precede_digits(c) || looks_like_digit(c))
                 || sign_end < start && sign_end > 0 && letters[sign_end - 1] == '~'
-                || after.is_some_and(|c| !may_follow_digits(*c))
+                || after.is_some_and(|c| !may_follow_digits(*c)) && !degrees
+                || far_minus
             {
                 return Err(unclear());
             }
@@ -895,6 +917,10 @@ mod tests {
             ("\u{2212}2.75", -2.75),
             ("Score 1,234,567.", 1234567.0),
             ("-$5.00", -5.0),
+            ("US$5", 5.0),
+            ("25\u{b0}C", 25.0),
+            ("2\u{d7}", 2.0),
+            ("\u{201c}5\u{201d}", 5.0),
             ("Profit -$1,299.50", -1299.5),
             ("\u{20ac}20", 20.0),
             ("(3)", 3.0),
@@ -928,6 +954,9 @@ mod tests {
             "~$5.00",
             "~ 5",
             "25\u{b0}",
+            "-US$5",
+            "- US$5",
+            "R-US$5",
             "Gold - 15",
             "Balance -$ 5",
             "1234567890123456",

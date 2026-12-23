@@ -80,8 +80,14 @@ fn command() -> io::Result<Command> {
     Ok(command)
 }
 
-pub fn recognize(image: &Enlarged, cancelled: &dyn Fn() -> bool) -> Result<Vec<Vec<Word>>, String> {
-    let table = request(image, TIME_LIMIT, cancelled)?;
+/// The time limit counts from `started`, when the picture was first worked on.
+pub fn recognize(
+    image: &Enlarged,
+    started: Instant,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<Vec<Word>>, String> {
+    let time_limit = TIME_LIMIT.saturating_sub(started.elapsed());
+    let table = request(image, time_limit, cancelled)?;
     parse_table(&table, image).ok_or("text reading returned an unknown result".into())
 }
 

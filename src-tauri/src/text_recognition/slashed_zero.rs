@@ -48,6 +48,9 @@ pub(super) fn open_zeros(grey: &mut [u8], width: usize, cancelled: &dyn Fn() -> 
             let limit = (darkest as u32 * eighths / 8) as u8;
             let solid = blot.pick(|at| 255 - grey[at] > limit);
             for letter in solid.parts(true) {
+                if cancelled() {
+                    return;
+                }
                 for at in letter.mark_in_zero(|at| 255 - grey[at] > limit) {
                     grey[at] = 255;
                 }
@@ -173,7 +176,8 @@ impl Shape {
         let marked = match &gaps[..] {
             // A dot or a short slash that does not touch the ring.
             [gap] => gap.pixels().any(&ink),
-            // A slash from the lower left to the upper right.
+            // A slash from the lower left to the upper right. In a few fonts a %
+            // passes too, which costs a refused number but gives no wrong one.
             [first, second] => {
                 let (a, b) = (first.middle(), second.middle());
                 let (upper, lower) = if a.1 < b.1 { (a, b) } else { (b, a) };
