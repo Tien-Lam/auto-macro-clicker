@@ -463,6 +463,8 @@ mod native {
         scope: &Scope,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Raster, String> {
+        // Playback may have restored the target just before its first condition.
+        platform::wait_for_restored_target(cancelled)?;
         unsafe {
             let mut monitors = Vec::<Rect>::with_capacity(64);
             if EnumDisplayMonitors(
@@ -497,7 +499,10 @@ mod native {
                     }
                     match capture.target_focus {
                         TargetFocus::Require => platform::verify_target_in_front(target)?,
-                        TargetFocus::BringForward => platform::focus_target(target)?,
+                        TargetFocus::BringForward => {
+                            platform::focus_target(target)?;
+                            platform::wait_for_restored_target(cancelled)?;
+                        }
                     }
                     let mut bounds: RECT = std::mem::zeroed();
                     if IsIconic(*hwnd as _) != 0 || IsWindowVisible(*hwnd as _) == 0 {

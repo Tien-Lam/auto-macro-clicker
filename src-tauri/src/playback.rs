@@ -651,6 +651,17 @@ fn run_profile_inner<M: PlaybackMechanics>(
             };
             let outcome = mechanics.visual_outcome(step, !held_inputs.is_empty(), &|| {
                 step_cancel.is_cancelled()
+            });
+            // Stopping during a capture is not a capture failure.
+            if cancel.is_cancelled() {
+                return Ok(());
+            }
+            let outcome = outcome.map_err(|error| {
+                if step_cancel.is_cancelled() {
+                    "playback stopped because it was paused while a visual condition was being checked; run the macro again".to_string()
+                } else {
+                    error
+                }
             })?;
             if step_cancel.is_cancelled() {
                 return Ok(());
@@ -1325,14 +1336,14 @@ mod tests {
             if held {
                 return Err("visual condition reached while input held".into());
             }
-            if self.fail {
-                return Err("capture failure".into());
-            }
             if let Some(cancel) = &self.cancel {
                 cancel.store(true, Ordering::SeqCst);
             }
             if let Some(epoch) = &self.pause_epoch {
                 epoch.fetch_add(2, Ordering::SeqCst);
+            }
+            if self.fail {
+                return Err("capture failure".into());
             }
             Ok(self.outcome.clone())
         }
@@ -1405,7 +1416,7 @@ mod tests {
                 attach: down.id().into(),
                 outcome: crate::visual::Outcome::Continue {},
                 fail,
-                cancel: Some(cancel.clone()),
+                cancel: (!fail).then(|| cancel.clone()),
                 pause_epoch: None,
             };
             profile.steps = vec![down];
@@ -1420,6 +1431,57 @@ mod tests {
             assert_eq!(mechanics.backend.dispatch_count.load(Ordering::SeqCst), 0);
         }
     }
+    #[test]
+    fn stopping_during_a_failing_capture_is_not_reported_as_an_error() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let step = key_down("A", 65);
+        let mechanics = ScriptedVisualMechanics {
+            backend: InjectedPlaybackMechanics::failing_on(usize::MAX),
+            attach: step.id().into(),
+            outcome: crate::visual::Outcome::Continue {},
+            fail: true,
+            cancel: Some(cancel.clone()),
+            pause_epoch: None,
+        };
+        let mut profile = MacroProfile::empty("stopped");
+        profile.steps = vec![step];
+        run_profile_with_mechanics(
+            profile,
+            PlaybackCancel::from_flag(cancel),
+            Arc::new(AtomicBool::new(false)),
+            &mechanics,
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(mechanics.backend.dispatch_count.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn pausing_during_a_failing_capture_says_that_pausing_ended_the_run() {
+        let cancel = PlaybackCancel::new();
+        let step = key_down("A", 65);
+        let mechanics = ScriptedVisualMechanics {
+            backend: InjectedPlaybackMechanics::failing_on(usize::MAX),
+            attach: step.id().into(),
+            outcome: crate::visual::Outcome::Continue {},
+            fail: true,
+            cancel: None,
+            pause_epoch: Some(cancel.pause_epoch.clone()),
+        };
+        let mut profile = MacroProfile::empty("paused");
+        profile.steps = vec![step];
+        let error = run_profile_with_mechanics(
+            profile,
+            cancel,
+            Arc::new(AtomicBool::new(false)),
+            &mechanics,
+            |_| Ok(()),
+        )
+        .unwrap_err();
+        assert!(error.contains("paused"), "{error}");
+        assert_eq!(mechanics.backend.dispatch_count.load(Ordering::SeqCst), 0);
+    }
+
     #[test]
     fn visual_condition_encountered_while_held_fails_and_releases_input() {
         let mut profile = MacroProfile::empty("held");
