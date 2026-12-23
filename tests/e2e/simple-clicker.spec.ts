@@ -43,7 +43,7 @@ test("creates a clicker, runs it until stopped, and edits it", async ({ page }) 
   await panel.getByLabel("Point X").fill("-20");
   await panel.getByLabel("Point Y").fill("30");
   await panel.getByRole("combobox", { name: "Stop" }).selectOption("count");
-  await panel.getByLabel("Number of double clicks").fill("4");
+  await panel.getByLabel("Times to double-click").fill("4");
   await panel.getByRole("button", { name: "Update selected clicker" }).click();
   await expect(page.locator(".macro-diagnostics")).toContainText("Runs: 4.");
   await expect(page.getByRole("button", { name: "Undo", exact: false })).toBeDisabled();

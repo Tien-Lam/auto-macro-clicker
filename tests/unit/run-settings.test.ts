@@ -77,6 +77,12 @@ describe("optional run settings", () => {
     expect(count(clickStep(1), clickStep(1), clickStep(1))).toBe(2);
     expect(count(clickStep(1), clickStep(2), clickStep(1))).toBe(3);
     expect(count(createInputStep("typeText"), createInputStep("keyPress"))).toBe(2);
+    // A combined step releases a held key or button, and a random wait can split a double click.
+    const key = { vk: 65, scanCode: 30, extended: false };
+    expect(count({ ...createInputStep("keyDown"), ...key } as InputStep, { ...createInputStep("keyPress"), ...key } as InputStep, clickStep(1))).toBe(2);
+    expect(count(click()[0], clickStep(1), createInputStep("keyPress"))).toBe(2);
+    expect(count(clickStep(1), createInputStep("keyPress"), clickStep(1))).toBe(2);
+    expect(randomDelaysPerRun(macro({ randomDelayMs: 501 }, clickStep(1), createInputStep("keyPress"), clickStep(1)))).toBe(3);
     expect(randomDelaysPerRun(macro({}, ...click()))).toBe(0);
   });
 });

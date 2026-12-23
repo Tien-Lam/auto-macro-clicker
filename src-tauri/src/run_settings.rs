@@ -282,9 +282,14 @@ impl<R: FnMut(u64) -> u64> RunVariation<R> {
     /// Follows the pointer after a step that was placed at it. The user had it
     /// at `seen` just before the input, and it is at `settled` after it.
     ///
-    /// A screen edge can stop a click short by up to the random distance, which
-    /// must not look as if the user had moved the pointer.
-    pub(crate) fn dispatched(&mut self, seen: Point, settled: Point) {
+    /// `on_screen` gives the point where the pointer stops when a random offset
+    /// takes a click past a screen edge. Any other point is the user's movement.
+    pub(crate) fn dispatched(
+        &mut self,
+        seen: Point,
+        settled: Point,
+        on_screen: impl FnOnce(Point) -> Point,
+    ) {
         let (Some(expected), Some(pending)) = (self.expected.take(), self.pending.take()) else {
             return;
         };
@@ -298,12 +303,11 @@ impl<R: FnMut(u64) -> u64> RunVariation<R> {
                 held.point = point;
             }
             point
-        } else if moved == (0, 0) {
-            pending.point
         } else {
+            // `follow_pointer` puts the pointer back here after a release.
             seen
         };
-        if !within(settled, left_at, self.radius_px.max(1)) {
+        if !within(settled, left_at, 1) && !within(settled, on_screen(left_at), 1) {
             self.pointer = None;
         } else if let Some(pointer) = &mut self.pointer {
             pointer.placed = settled;
@@ -381,7 +385,8 @@ fn difference(left: Point, right: Point) -> Point {
 
 /// Adapts a step placed at the pointer to a movement from `seen` to `actual`
 /// since then. A press or scroll moves along. A release stays at its press, and
-/// the second value is where the pointer must go back to after it.
+/// the second value is where the pointer must go back to after it, unless it is
+/// there already.
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
 pub(crate) fn follow_pointer(
     step: &InputStep,
@@ -390,7 +395,11 @@ pub(crate) fn follow_pointer(
 ) -> (InputStep, Option<Point>) {
     let moved = difference(actual, seen);
     match step {
-        InputStep::MouseUp { .. } => (step.clone(), (moved != (0, 0)).then_some(actual)),
+        InputStep::MouseUp { x, y, .. } => {
+            // With two buttons held, the press can be older than the last move.
+            let is_there = moved == (0, 0) && within(actual, (*x, *y), 1);
+            (step.clone(), (!is_there).then_some(actual))
+        }
         InputStep::MouseDown { x, y, .. } | InputStep::Wheel { x, y, .. } => {
             (at_point(step.clone(), offset_point((*x, *y), moved)), None)
         }
@@ -479,7 +488,7 @@ mod tests {
     /// Ends a step during which the user did not move the pointer.
     fn settled<R: FnMut(u64) -> u64>(variation: &mut RunVariation<R>, actual: Point) {
         let seen = variation.expected_pointer().unwrap_or(actual);
-        variation.dispatched(seen, actual);
+        variation.dispatched(seen, actual, |point| (point.0.max(0), point.1.max(0)));
     }
 
     #[test]
@@ -696,6 +705,25 @@ mod tests {
         assert_eq!(
             placed(&mut variation, &down(0, 0), 0, (140, 100)),
             (140, 100)
+        );
+    }
+
+    #[test]
+    fn a_move_shorter_than_the_random_distance_is_still_a_user_move() {
+        let settings = config(|config| {
+            config.use_current_position = true;
+            config.random_radius_px = Some(100);
+        });
+        // Draws the middle of the range, so the offset is zero.
+        let mut variation = RunVariation::new(&settings, |max| max / 2);
+        placed(&mut variation, &down(0, 0), 0, (100, 100));
+        settled(&mut variation, (100, 100));
+        placed(&mut variation, &up(0, 0), 0, (100, 100));
+        settled(&mut variation, (180, 100));
+        variation.begin_run();
+        assert_eq!(
+            placed(&mut variation, &down(0, 0), 0, (180, 100)),
+            (180, 100)
         );
     }
 

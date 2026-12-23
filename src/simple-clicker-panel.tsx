@@ -57,7 +57,7 @@ function parseForm(form: Form): SimpleClicker {
       x: wholeNumber("X", form.x, -2_147_483_648, 2_147_483_647),
       y: wholeNumber("Y", form.y, -2_147_483_648, 2_147_483_647),
     },
-    clicks: form.untilStopped ? null : wholeNumber("Number of clicks", form.clicks, 1, 4_294_967_295),
+    clicks: form.untilStopped ? null : wholeNumber("Times to click", form.clicks, 1, 4_294_967_295),
     startDelayMs: wholeNumber("Clicker start delay", form.startDelay, 0, MAX_SAFE_INTEGER),
     randomDelayMs: wholeNumber("Random extra wait", form.randomDelay, 0, MAX_SAFE_INTEGER),
     randomRadiusPx: wholeNumber("Random distance", form.randomRadius, 0, MAX_RANDOM_RADIUS_PX),
@@ -131,17 +131,17 @@ export function SimpleClickerPanel({ selected, disabled, onCreate, onUpdate }: {
           <span>Stop</span>
           <select value={form.untilStopped ? "stopped" : "count"} onChange={(event) => patch({ untilStopped: event.target.value === "stopped" })}>
             <option value="stopped">When I stop it</option>
-            <option value="count">After a number of clicks</option>
+            <option value="count">After a set number</option>
           </select>
         </label>
-        {!form.untilStopped && number(form.doubleClick ? "Number of double clicks" : "Number of clicks", "clicks", 1)}
+        {!form.untilStopped && number(form.doubleClick ? "Times to double-click" : "Times to click", "clicks", 1)}
         {number("Clicker start delay (ms)", "startDelay", 0)}
         {number("Random extra wait (ms)", "randomDelay", 0)}
         {number("Random distance (px)", "randomRadius", 0, MAX_RANDOM_RADIUS_PX)}
       </div>
       <p className="playback-help">
         {form.atPointer && "Use the start delay to move the pointer from Run to the place to click. "}
-        Each click also takes time to check, so very short intervals click a little slower than set.
+        Each click also takes time to check, so very short intervals run slower than set.
         Ctrl+Alt+Esc always stops clicking.
         {current && selected.playback.durationMs ? " The Stop after limit of this macro also ends it." : ""}
       </p>

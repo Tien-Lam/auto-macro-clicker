@@ -531,6 +531,17 @@ pub(crate) fn pointer_position() -> Result<(i32, i32), String> {
     Err("clicking at the current pointer position is not available on this platform".into())
 }
 
+/// Where the pointer stops when it is sent to `point`: on the nearest screen.
+#[cfg(windows)]
+pub(crate) fn nearest_screen_point(point: (i32, i32)) -> (i32, i32) {
+    selected::nearest_screen_point(point)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn nearest_screen_point(point: (i32, i32)) -> (i32, i32) {
+    point
+}
+
 /// Like `play_step`, for a pointer action whose position came from the pointer
 /// itself. The user may be moving it, so that is not a reason to refuse. `seen`
 /// is where the pointer was then, and becomes where it was at dispatch.

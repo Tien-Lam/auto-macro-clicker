@@ -14,7 +14,10 @@ use parking_lot::Mutex;
 use uuid::Uuid;
 use windows_sys::Win32::{
     Foundation::{CloseHandle, BOOL, FILETIME, HWND, LPARAM, LRESULT, POINT, TRUE, WPARAM},
-    Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED},
+    Graphics::{
+        Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED},
+        Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST},
+    },
     System::Threading::{
         GetCurrentThreadId, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW,
         PROCESS_QUERY_LIMITED_INFORMATION,
@@ -1368,6 +1371,20 @@ pub(crate) fn cursor_position() -> Result<(i32, i32), String> {
         return Err(last_os_error("GetCursorPos"));
     }
     Ok((actual.x, actual.y))
+}
+
+pub(crate) fn nearest_screen_point((x, y): (i32, i32)) -> (i32, i32) {
+    let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+    let monitor = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) };
+    if unsafe { GetMonitorInfoW(monitor, &mut info) } == 0 {
+        return (x, y);
+    }
+    let area = info.rcMonitor;
+    (
+        x.min(area.right - 1).max(area.left),
+        y.min(area.bottom - 1).max(area.top),
+    )
 }
 
 /// Plays a button or wheel step at a point taken from the current pointer

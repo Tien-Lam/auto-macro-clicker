@@ -499,6 +499,10 @@ trait PlaybackMechanics {
     fn pointer_position(&self) -> Result<(i32, i32), String> {
         platform::pointer_position()
     }
+    /// The nearest point that is on a screen.
+    fn on_screen(&self, point: (i32, i32)) -> (i32, i32) {
+        platform::nearest_screen_point(point)
+    }
     /// Dispatches a step whose position came from `pointer_position`. `seen` is
     /// where the pointer was then, and becomes where the user had it at dispatch.
     fn dispatch_at_pointer(
@@ -754,7 +758,9 @@ fn run_profile_inner<M: PlaybackMechanics>(
                             return Ok(());
                         }
                         if let Some(seen) = pointer {
-                            variation.dispatched(seen, mechanics.pointer_position()?);
+                            variation.dispatched(seen, mechanics.pointer_position()?, |point| {
+                                mechanics.on_screen(point)
+                            });
                         }
                         input_cancel = &cancel;
                     }
@@ -2434,6 +2440,9 @@ mod tests {
         fn pointer_position(&self) -> Result<(i32, i32), String> {
             Ok(*self.pointer.lock())
         }
+        fn on_screen(&self, point: (i32, i32)) -> (i32, i32) {
+            point
+        }
         fn dispatch_at_pointer(
             &self,
             _: &crate::model::TargetSpec,
@@ -2606,6 +2615,39 @@ mod tests {
             assert_eq!(clicks, [(100, 100), second_click, (900, 700), (900, 700)]);
             assert_eq!(*mechanics.pointer.lock(), (900, 700));
         }
+    }
+
+    #[test]
+    fn overlapping_buttons_do_not_pull_the_pointer_back() {
+        let mut profile = clicker(0, 0);
+        let mut right = clicker(0, 0).steps;
+        for step in &mut right {
+            if let InputStep::MouseDown { button, .. } | InputStep::MouseUp { button, .. } = step {
+                *button = MouseButton::Right;
+            }
+        }
+        profile.steps.splice(1..1, right);
+        profile.playback.use_current_position = true;
+        let mut mechanics = PointerMechanics::new((100, 100), |_| {});
+        mechanics.user_move = Some(|done, pointer| if done == 1 { (900, 700) } else { pointer });
+        run_profile_with_mechanics(
+            profile,
+            PlaybackCancel::new(),
+            Arc::new(AtomicBool::new(false)),
+            &mechanics,
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(
+            *mechanics.actions.lock(),
+            [
+                ("down", (100, 100)),
+                ("down", (900, 700)),
+                ("up", (900, 700)),
+                ("up", (100, 100)),
+            ]
+        );
+        assert_eq!(*mechanics.pointer.lock(), (900, 700));
     }
 
     #[test]

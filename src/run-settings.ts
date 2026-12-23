@@ -74,7 +74,7 @@ export function randomDelaysPerRun({ playback, steps }: Pick<MacroProfile, "play
   const held = new Set<string>();
   let count = 0;
   let now = 0;
-  let lastPress: { button: string; x: number; y: number; at: number; completesDoubleClick: boolean } | null = null;
+  let lastPress: { button: string; x: number; y: number; at: number; count: number; completesDoubleClick: boolean } | null = null;
   for (const step of steps) {
     if (!step.enabled) continue;
     // A step that is a whole double-click never pairs with an earlier click.
@@ -89,14 +89,19 @@ export function randomDelaysPerRun({ playback, steps }: Pick<MacroProfile, "play
       }
     } else if (step.type === "keyPress" || step.type === "typeText") {
       if (held.size === 0) count += 1;
+      // A key press also releases the same key if it was held.
+      if (step.type === "keyPress") held.delete(`${step.vk}:${step.scanCode}:${step.extended}`);
       now += Number(waitsInsideStepMs(step));
     } else if (step.type === "mouseUp") held.delete(step.button);
     else if (step.type === "mouseDown" || step.type === "click") {
-      const repeatsClick: boolean = lastPress !== null && lastPress.button === step.button && !lastPress.completesDoubleClick && now - lastPress.at <= DOUBLE_CLICK_TIME_MS &&
+      // Random waits since the last press can push this one out of the double-click time.
+      const longestGapMs: number = lastPress === null ? 0 : now - lastPress.at + (count - lastPress.count) * playback.randomDelayMs;
+      const repeatsClick: boolean = lastPress !== null && lastPress.button === step.button && !lastPress.completesDoubleClick && longestGapMs <= DOUBLE_CLICK_TIME_MS &&
         Math.abs(step.x - lastPress.x) <= DOUBLE_CLICK_DISTANCE_PX && Math.abs(step.y - lastPress.y) <= DOUBLE_CLICK_DISTANCE_PX;
       if (held.size === 0 && !repeatsClick) count += 1;
       if (step.type === "mouseDown") held.add(step.button);
-      lastPress = { button: step.button, x: step.x, y: step.y, at: now, completesDoubleClick: repeatsClick || (step.type === "click" && step.clicks === 2) };
+      else held.delete(step.button);
+      lastPress = { button: step.button, x: step.x, y: step.y, at: now, count, completesDoubleClick: repeatsClick || (step.type === "click" && step.clicks === 2) };
     }
   }
   return count;

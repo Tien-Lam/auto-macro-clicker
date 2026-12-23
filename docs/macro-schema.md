@@ -242,7 +242,9 @@ refuses them.
 - `randomRadiusPx`: the furthest that a click can land from its position, drawn
   again for each click. A press, its release and any drag between them use the
   same offset, and so do the presses of a double-click. Other moves and wheel
-  steps stay exact.
+  steps stay exact. With `useCurrentPosition` the pointer is still off by the last
+  distance when the user moves it, so the next click can land up to twice the
+  distance from where the user leaves it. This does not add up.
 
 Presses of the same button count as one double-click when they are in the same
 run, at most 500 ms apart and at most 4 pixels apart. A third press starts a new
