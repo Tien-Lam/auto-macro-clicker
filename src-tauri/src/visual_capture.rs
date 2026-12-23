@@ -6,12 +6,24 @@ use crate::{
 };
 use std::sync::Arc;
 
+/// What a selected-window capture may do when its target is not in front.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))] // Mac captures never change focus.
+pub(crate) enum TargetFocus {
+    /// Playback: losing focus stops the run, so fail without refocusing.
+    Require,
+    /// The user asked to test a condition from this app's own window.
+    BringForward,
+}
+
 #[derive(Clone)]
 pub(crate) struct Capture {
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     // Retained exact-window registry is Mac-specific.
     pub environment: Arc<platform::Environment>,
     pub target: CaptureTarget,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub target_focus: TargetFocus,
 }
 impl Capture {
     pub fn evaluate(
@@ -483,7 +495,10 @@ mod native {
                     if cancelled() {
                         return Err("screen capture cancelled".into());
                     }
-                    platform::focus_target(target)?;
+                    match capture.target_focus {
+                        TargetFocus::Require => platform::verify_target_in_front(target)?,
+                        TargetFocus::BringForward => platform::focus_target(target)?,
+                    }
                     let mut bounds: RECT = std::mem::zeroed();
                     if IsIconic(*hwnd as _) != 0 || IsWindowVisible(*hwnd as _) == 0 {
                         return Err("selected window is no longer visible".into());
@@ -591,6 +606,26 @@ mod native {
                 rgba,
             })
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod target_focus_tests {
+    use super::*;
+
+    #[test]
+    fn playback_capture_refuses_a_background_target_without_focusing_it() {
+        platform::with_background_target(|target| {
+            let capture = Capture {
+                environment: Arc::new(platform::Environment),
+                target: CaptureTarget::Windows {
+                    target: target.clone(),
+                },
+                target_focus: TargetFocus::Require,
+            };
+            let error = capture.capture(&Scope::Window {}, &|| false).err().unwrap();
+            assert!(error.contains("is not in front"), "{error}");
+        });
     }
 }
 

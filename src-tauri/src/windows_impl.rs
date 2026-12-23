@@ -1067,8 +1067,8 @@ pub fn before_play_step(target: &TargetSpec, step: &InputStep) -> Result<(), Str
     Ok(())
 }
 
-/// Confirms, without changing focus, that the target was still the foreground
-/// window and is still the selected window.
+/// Confirms, without changing focus, that the target is the foreground window
+/// and still the selected window.
 pub(crate) fn verify_target_in_front(target: &TargetSpec) -> Result<(), String> {
     let TargetSpec::Window {
         hwnd,
@@ -1083,10 +1083,10 @@ pub(crate) fn verify_target_in_front(target: &TargetSpec) -> Result<(), String> 
     // Read first: the identity checks below leave time for focus to return.
     let foreground = unsafe { GetForegroundWindow() };
     ensure_target_window_is_current(target)?;
-    ensure_target_was_in_front(title, exe_name, *hwnd, foreground as isize)
+    ensure_target_is_in_front(title, exe_name, *hwnd, foreground as isize)
 }
 
-fn ensure_target_was_in_front(
+fn ensure_target_is_in_front(
     title: &str,
     exe_name: &str,
     hwnd: isize,
@@ -1668,7 +1668,7 @@ fn target_foreground_lost_message(
 
 fn target_capture_foreground_lost_message(title: &str, exe_name: &str) -> String {
     format!(
-        "Window capture discarded: {} was not in front when the screen was copied, so the image may show another window. Keep the target in front and run again.",
+        "Window capture refused: {} is not in front, so the screen may show another window. Bring the target forward and run again.",
         target_name(title, exe_name)
     )
 }
@@ -1697,6 +1697,44 @@ fn windows_failure_detail(api: &str, fallback: &str, error: &std::io::Error) -> 
         Some(0) | None => fallback.to_string(),
         Some(_) => format!("{fallback} ({api} failed: {error})"),
     }
+}
+
+/// Runs a check against a window that is never shown, so it does not disturb
+/// the desktop, then confirms that the check left focus alone.
+#[cfg(test)]
+pub(crate) fn with_background_target<T>(check: impl FnOnce(&TargetSpec) -> T) -> T {
+    let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+    let hwnd = unsafe {
+        CreateWindowExW(
+            0,
+            class.as_ptr(),
+            class.as_ptr(),
+            WS_OVERLAPPEDWINDOW,
+            0,
+            0,
+            100,
+            100,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            std::ptr::null(),
+        )
+    };
+    assert!(!hwnd.is_null());
+    let process_id = std::process::id();
+    let identity = process_identity(process_id).unwrap();
+    let result = check(&TargetSpec::Window {
+        hwnd: hwnd as isize,
+        process_id,
+        exe_name: identity.exe_name,
+        exe_path: identity.exe_path,
+        process_started_at: identity.started_at,
+        title: "Background".into(),
+    });
+    let foreground = unsafe { GetForegroundWindow() };
+    unsafe { DestroyWindow(hwnd) };
+    assert_ne!(foreground, hwnd, "the check must not focus the target");
+    result
 }
 
 #[cfg(test)]
@@ -2499,55 +2537,25 @@ mod tests {
 
     #[test]
     fn capture_is_kept_only_when_the_target_was_in_front() {
-        ensure_target_was_in_front("Editor", "editor.exe", 42, 42).unwrap();
+        ensure_target_is_in_front("Editor", "editor.exe", 42, 42).unwrap();
 
         // Windows reports no foreground window while focus is changing.
         for foreground in [99, 0] {
             let error =
-                ensure_target_was_in_front("Editor", "editor.exe", 42, foreground).unwrap_err();
-            assert!(error.contains("Window capture discarded"));
+                ensure_target_is_in_front("Editor", "editor.exe", 42, foreground).unwrap_err();
+            assert!(error.contains("Window capture refused"));
             assert!(error.contains("Editor"));
         }
     }
 
     #[test]
     fn in_front_check_refuses_a_background_target_without_focusing_it() {
-        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
-        // Never shown, so running this test does not disturb the desktop.
-        let hwnd = unsafe {
-            CreateWindowExW(
-                0,
-                class.as_ptr(),
-                class.as_ptr(),
-                WS_OVERLAPPEDWINDOW,
-                0,
-                0,
-                100,
-                100,
-                null_mut(),
-                null_mut(),
-                null_mut(),
-                std::ptr::null(),
-            )
-        };
-        assert!(!hwnd.is_null());
-        let process_id = std::process::id();
-        let identity = process_identity(process_id).unwrap();
-        let target = TargetSpec::Window {
-            hwnd: hwnd as isize,
-            process_id,
-            exe_name: identity.exe_name,
-            exe_path: identity.exe_path,
-            process_started_at: identity.started_at,
-            title: "Background".into(),
-        };
+        let target = with_background_target(|target| {
+            let error = verify_target_in_front(target).unwrap_err();
+            assert!(error.contains("Window capture refused"), "{error}");
+            target.clone()
+        });
 
-        let result = verify_target_in_front(&target);
-        let foreground = unsafe { GetForegroundWindow() };
-        unsafe { DestroyWindow(hwnd) };
-
-        assert!(result.unwrap_err().contains("Window capture discarded"));
-        assert_ne!(foreground, hwnd);
         assert!(verify_target_in_front(&target)
             .unwrap_err()
             .contains("Target window unavailable"));

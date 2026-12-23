@@ -807,6 +807,7 @@ fn final_candidate_play_macos_profile(
             target: visual::CaptureTarget::Macos {
                 target: macro_profile.target.clone(),
             },
+            target_focus: visual_capture::TargetFocus::Require,
         },
     };
     state.final_candidate.play(
@@ -1512,6 +1513,7 @@ fn play_macro(
             target: visual::CaptureTarget::Windows {
                 target: profile.target.clone(),
             },
+            target_focus: visual_capture::TargetFocus::Require,
         },
     };
     state.playback.play(
@@ -2351,6 +2353,7 @@ async fn capture_visual_reference(
     let capture = visual_capture::Capture {
         environment: state.environment.clone(),
         target,
+        target_focus: visual_capture::TargetFocus::BringForward,
     };
     tauri::async_runtime::spawn_blocking(move || {
         let _operation = operation;
@@ -2378,6 +2381,7 @@ async fn test_visual_condition(
     let capture = visual_capture::Capture {
         environment: state.environment.clone(),
         target,
+        target_focus: visual_capture::TargetFocus::BringForward,
     };
     tauri::async_runtime::spawn_blocking(move || {
         let _operation = operation;
