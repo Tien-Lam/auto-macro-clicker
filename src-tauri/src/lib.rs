@@ -2661,11 +2661,14 @@ mod tests {
     #[test]
     fn capability_event_shutdown_timeout_retains_worker_for_retry() {
         let (tx, rx) = mpsc::channel();
+        // The worker stays blocked until released, so a slow machine cannot let
+        // it finish inside the timeout.
+        let (release_tx, release_rx) = mpsc::channel();
         let join = thread::spawn(move || {
             let CapabilityEventCommand::Shutdown(stopped) = rx.recv().unwrap() else {
                 panic!("expected shutdown command");
             };
-            thread::sleep(Duration::from_millis(25));
+            release_rx.recv().unwrap();
             let _ = stopped.try_send(());
         });
         let runtime = CapabilityEventRuntime {
@@ -2677,6 +2680,16 @@ mod tests {
             .shutdown_with_timeout(Duration::from_millis(5))
             .unwrap_err()
             .contains("timed out"));
+        assert!(runtime.join.lock().is_some());
+        release_tx.send(()).unwrap();
+        while !runtime
+            .join
+            .lock()
+            .as_ref()
+            .is_some_and(thread::JoinHandle::is_finished)
+        {
+            thread::yield_now();
+        }
         runtime
             .shutdown_with_timeout(Duration::from_secs(1))
             .unwrap();
