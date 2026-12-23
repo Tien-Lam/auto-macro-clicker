@@ -286,6 +286,7 @@ pub(crate) fn validate_schema_v1(raw: &str) -> Result<MacroProfile> {
 mod tests {
     use super::*;
     use crate::{
+        detectors::{image::ImageDetector, Detector},
         model::InputStep,
         visual::{Reference, Rule, Scope},
     };
@@ -332,13 +333,15 @@ mod tests {
             id: "guard".into(),
             before_step_id: "a".into(),
             enabled: true,
-            scope: Scope::Screen {},
-            reference: Reference {
-                width: 1,
-                height: 1,
-                rgba_base64: STANDARD.encode([1, 2, 3, 255]),
-            },
-            threshold_percent: 95,
+            detector: Detector::Image(ImageDetector {
+                scope: Scope::Screen {},
+                reference: Reference {
+                    width: 1,
+                    height: 1,
+                    rgba_base64: STANDARD.encode([1, 2, 3, 255]),
+                },
+                threshold_percent: 95,
+            }),
             on_match: Outcome::Continue {},
             on_mismatch: Outcome::Jump {
                 step_id: "b".into(),
@@ -419,6 +422,37 @@ mod tests {
         )
         .unwrap();
         assert!(validate(&again).is_ok());
+    }
+    #[test]
+    fn a_condition_kind_newer_than_1_1_0_survives_import_and_export() {
+        let temp = Temp::new();
+        let store = MacroStore::open(temp.0.join("macros.json")).unwrap();
+        let visual = VisualStore::new(temp.0.join("visual-conditions.json"));
+        let mut bundle: Value = serde_json::from_str(&bundle_for(&profile())).unwrap();
+        let plan = &mut bundle["entries"][0]["visualConditions"];
+        plan["schemaVersion"] = 2.into();
+        let rule = plan["rules"][0].as_object_mut().unwrap();
+        for field in ["scope", "reference", "thresholdPercent"] {
+            rule.remove(field).unwrap();
+        }
+        rule.insert(
+            "detector".into(),
+            serde_json::json!({"kind": "chance", "percent": 30}),
+        );
+        let raw = bundle.to_string();
+        let digest = preview(&store, &raw).unwrap().digest;
+        let result = import(&store, &visual, &raw, vec!["one".into()], &digest).unwrap();
+        let selection = Selection {
+            macro_id: Some(result.imported[0].macro_id.clone()),
+            storage_key: None,
+            metadata: None,
+        };
+        let again: Value =
+            serde_json::from_str(&export(&store, &visual, vec![selection]).unwrap()).unwrap();
+        let stored = &again["entries"][0]["visualConditions"];
+        assert_eq!(stored["schemaVersion"], 2);
+        assert_eq!(stored["rules"][0]["detector"]["percent"], 30);
+        assert_eq!(stored["rules"][0]["onMismatch"]["kind"], "jump");
     }
     #[test]
     fn rejects_entire_invalid_bundle_stale_digest_and_bad_selections_without_writes() {

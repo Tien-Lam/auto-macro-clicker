@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { MacroBundle, MacroBundleEntry } from "../../src/macro-bundle";
 import type { MacroProfile } from "../../src/types";
+import type { VisualPlan } from "../../src/visual-conditions";
 
 function entry(id: string, name = id): MacroBundleEntry & { macro: MacroProfile } {
   return {
@@ -8,9 +9,10 @@ function entry(id: string, name = id): MacroBundleEntry & { macro: MacroProfile 
     macro: { schemaVersion: 1, id, name, target: { kind: "window", hwnd: 42, processId: 99, exeName: "editor.exe", exePath: "C:\\editor.exe", processStartedAt: "2026-01-01", title: "Editor" },
       trigger: { kind: "hotkey", combo: "Ctrl+Alt+P" }, playback: { repeatCount: 1, durationMs: null, initialDelayMs: 0, repeatDelayMs: 0, timingMode: "recorded", fixedStepDelayMs: 40 },
       steps: [0, 1].map((i) => ({ type: "wait", id: `${id}-${i}`, enabled: true, delayMs: 0, durationMs: 50 })), notes: "Bundled notes", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" },
+    // The form 1.1.0 exports.
     visualConditions: { schemaVersion: 1, key: { platform: "windows", macroId: id }, rules: [{ id: `${id}-guard`, beforeStepId: `${id}-0`, enabled: true,
       scope: { kind: "screen" }, reference: { width: 1, height: 1, rgbaBase64: "AQID/w==" }, thresholdPercent: 100,
-      onMatch: { kind: "continue" }, onMismatch: { kind: "jump", stepId: `${id}-1` } }] }, metadata: { tags: ["Work"], favorite: true },
+      onMatch: { kind: "continue" }, onMismatch: { kind: "jump", stepId: `${id}-1` } }] } as unknown as VisualPlan, metadata: { tags: ["Work"], favorite: true },
   };
 }
 

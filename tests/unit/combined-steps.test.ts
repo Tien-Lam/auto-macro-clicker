@@ -14,7 +14,7 @@ type Of<T extends InputStep["type"]> = Extract<InputStep, { type: T }>;
 const text = (change: Partial<Of<"typeText">> = {}): InputStep => ({ ...createInputStep("typeText") as Of<"typeText">, text: "abc", ...change });
 const press = (change: Partial<Of<"keyPress">> = {}): InputStep => ({ ...createInputStep("keyPress") as Of<"keyPress">, ...change });
 const macro = (...steps: InputStep[]): MacroProfile => ({ ...createEmptyMacro("Combined"), id: "combined", steps });
-const plan = (profile: MacroProfile) => ({ schemaVersion: 1 as const, key: { platform: "windows" as const, macroId: profile.id }, rules: [] });
+const plan = (profile: MacroProfile) => ({ schemaVersion: 2 as const, key: { platform: "windows" as const, macroId: profile.id }, rules: [] });
 
 describe("typing, click and key press steps", () => {
   it("imports the shared native fixture without changing the steps or adding unset fields", () => {

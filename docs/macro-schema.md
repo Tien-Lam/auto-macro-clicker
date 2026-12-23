@@ -11,7 +11,7 @@ can change the store, the backend protects the exact pre-upgrade file.
 ## Visual-condition companion data
 
 Visual conditions do not add fields to version-1 or version-2 macro profiles.
-They live in `visual-conditions.json`, a strict version-1 companion store keyed
+They live in `visual-conditions.json`, a strict companion store keyed
 by platform and macro ID. Each condition attaches to a stable timeline step ID.
 Ordinary macro JSON export remains unchanged. A complete macro bundle transfers
 saved visual conditions with their macro profiles; the separate condition export
@@ -32,8 +32,25 @@ session recovery offers an explicit Restore or Discard after a restart; restorat
 does not save conditions or authorize native work. Preview commands carry the caller's emergency
 generation; stale commands and operations interrupted by shutdown are cancelled.
 
-A condition contains one opaque RGBA reference (base64, at most 262,144 pixels),
-a similarity threshold from 1–100, a search scope, and match/mismatch outcomes.
+Each entry has its own version. In version 1, which 1.1.0 writes, every rule is an
+image rule with its fields beside `id`. In version 2 each rule has a `detector`
+object instead, whose `kind` decides its other fields:
+
+| `kind` | Fields | Matches when |
+| --- | --- | --- |
+| `image` | `scope`, `reference`, `thresholdPercent` | the picture is found in the scope |
+| `chance` | `percent` (1–100) | a new random draw falls within that percentage |
+
+An entry, condition export, bundle entry or unsaved recovery draft that uses only
+image rules is still written as version 1, so 1.1.0 can read it. Anything else is written as version 2,
+which 1.1.0 refuses and keeps unchanged. A recovery snapshot is read as a whole,
+so one version 2 draft makes 1.1.0 refuse, and keep, the entire snapshot. Both versions are read. Mixed fields and
+unknown kinds are refused. A check that cannot tell, such as unreadable text, stops
+the run with an error. It never selects the match or mismatch outcome.
+
+An image rule contains one opaque RGBA reference (base64, at most 262,144 pixels),
+a similarity threshold from 1–100 and a search scope. Every rule has match and
+mismatch outcomes.
 Scopes are a fixed location, bounded region, selected visible window, or visible
 desktop. Outcomes are continue, stop, skip the attached action, or jump forward.
 Similarity is `100 × (1 − mean absolute RGB difference / 255)`, without scaling,
