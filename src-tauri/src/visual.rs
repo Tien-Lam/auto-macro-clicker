@@ -410,7 +410,7 @@ impl Plan {
             let attached = steps.iter().find(|step| step.id() == rule.before_step_id);
             if attached.is_some_and(|step| !step.can_move_to_match()) {
                 return Err(
-                    "only a pointer move, button press or wheel action can use the matched place"
+                    "only a pointer move, button press, click or wheel action can use the matched place"
                         .into(),
                 );
             }
@@ -930,6 +930,11 @@ mod tests {
         for (json, allowed) in [
             (r#""type":"mouseMove","x":1,"y":2"#, true),
             (r#""type":"mouseDown","button":"left","x":1,"y":2"#, true),
+            (
+                r#""type":"click","button":"left","clicks":2,"x":1,"y":2"#,
+                true,
+            ),
+            (r#""type":"typeText","text":"a""#, false),
             (r#""type":"wheel","delta":120,"x":1,"y":2"#, true),
             (r#""type":"mouseUp","button":"left","x":1,"y":2"#, false),
             (r#""type":"wait","durationMs":5"#, false),

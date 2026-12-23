@@ -2392,6 +2392,25 @@ mod tests {
     }
 
     #[test]
+    fn a_click_step_clicks_only_at_the_matched_place() {
+        let click = InputStep::Click {
+            id: "click".into(),
+            enabled: true,
+            delay_ms: 0,
+            button: MouseButton::Left,
+            clicks: 2,
+            x: 1,
+            y: 1,
+        };
+        let mechanics = at_match(&click);
+        let steps = vec![click, mouse("mouseMove", "", 6)];
+        let (result, positions) = checked_positions(steps, &mechanics, false);
+        result.unwrap();
+        let place = (500, 600);
+        assert_eq!(positions, [place, place, place, place, (6, 1)]);
+    }
+
+    #[test]
     fn a_moved_pointer_does_not_move_the_press_after_it() {
         let steps = vec![mouse("mouseMove", "", 1), mouse("mouseDown", "left", 2)];
         let mechanics = at_match(&steps[0]);

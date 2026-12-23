@@ -87,8 +87,8 @@ to read may not be there yet, but a wait whose last check could not tell stops t
 with an error. A capture failure, pausing, stopping, the emergency stop and the macro's
 time limit all end a wait and the run.
 
-`matchPosition` needs a kind that reports a place, an attached pointer move, button press
-or wheel step, and the Windows platform. Only a match may continue, so any other
+`matchPosition` needs a kind that reports a place, an attached pointer move, button press,
+click or wheel step, and the Windows platform. Only a match may continue, so any other
 outcome that continues is refused, as is waiting for `noMatch`. After such a button
 press, the rest of the click uses the same place: every pointer action until that button
 is released, and a double-click's next press: the same button within 500 ms by the macro's

@@ -70,7 +70,7 @@ export function validateVisualAttachments(plan: VisualPlan, steps: { id: string;
   for (const rule of rules) {
     const index = enabled.indexOf(rule.beforeStepId);
     if (index < 0) throw new Error("A visual condition refers to a missing or disabled step");
-    if (rule.matchPosition && !usesMatchedPlace(enabledSteps[index].type)) throw new Error("Only a pointer move, button press or wheel action can use the matched place");
+    if (rule.matchPosition && !usesMatchedPlace(enabledSteps[index].type)) throw new Error("Only a pointer move, button press, click or wheel action can use the matched place");
     for (const outcome of conditionOutcomes(rule)) if (outcome.kind === "jump" && !enabled.slice(index + 1).includes(outcome.stepId)) throw new Error("Visual branches must point to a later enabled step");
     for (const outcome of conditionOutcomes(rule)) {
       if (outcome.kind === "exitLoop" && !loops.some((loop) => isInsideLoop(loop, index))) throw new Error("Only a condition inside a loop can leave the loop");

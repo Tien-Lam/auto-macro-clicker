@@ -70,8 +70,8 @@ describe("waiting and the matched place", () => {
 
   it("allows the matched place only on steps that start at the pointer, and time-out branches only forward", () => {
     const at = plan(withMatchPosition(rule, centre));
-    for (const type of ["mouseDown", "mouseMove", "wheel"] as const) expect(() => validateVisualAttachments(at, [step(type, "a")])).not.toThrow();
-    for (const type of ["mouseUp", "keyDown", "wait"] as const) expect(() => validateVisualAttachments(at, [step(type, "a")])).toThrow(/matched place/);
+    for (const type of ["mouseDown", "mouseMove", "click", "wheel"] as const) expect(() => validateVisualAttachments(at, [step(type, "a")])).not.toThrow();
+    for (const type of ["mouseUp", "keyDown", "keyPress", "typeText", "wait"] as const) expect(() => validateVisualAttachments(at, [step(type, "a")])).toThrow(/matched place/);
     const late = plan(withWait({ ...rule, onMismatch: { kind: "jump", stepId: "b" } }, wait));
     expect(() => validateVisualAttachments(late, [step("wait", "a"), step("wait", "b")])).not.toThrow();
     expect(() => validateVisualAttachments(late, [step("wait", "b"), step("wait", "a")])).toThrow(/later/);
@@ -115,6 +115,13 @@ describe("preview of waiting and the matched place", () => {
     expect(simulateMacroPreview(double, plan({ ...rule, onMismatch: { kind: "skip" } }), { r: "mismatch" }).scenarioUnvisitedStepIds).toEqual(["a"]);
     const moved = simulateMacroPreview(double, plan(waiting), { r: "match" }).events.filter((event) => event.kind === "action");
     expect(moved.map((event) => event.description.includes("matched place"))).toEqual([true, true, true, true, true, false, false]);
+  });
+
+  it("shows a click step at the matched place", () => {
+    const result = simulateMacroPreview(macro(step("click", "a", { x: 11, y: 12 }), step("click", "next", { x: 21, y: 22 })), plan(waiting), { r: "match" });
+    const [first, second] = result.events.filter((event) => event.kind === "action").map((event) => event.description);
+    expect(first).toContain("the matched place, 5, -3 pixels");
+    expect(second).not.toContain("matched place");
   });
 
   it("counts a full time-out, takes its outcome, and respects the macro time limit", () => {
