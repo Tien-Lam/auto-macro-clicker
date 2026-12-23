@@ -141,6 +141,10 @@ cross-check from Linux with the `x86_64-pc-windows-gnu` target needs
 `CXXFLAGS=-D_USE_MATH_DEFINES` and, because MinGW file names are lower case, a
 `libWs2_32.a` link to its `libws2_32.a`.
 
+`schema-v1-combined-steps.json` is shared by the Rust store test and the
+TypeScript step tests, which must accept and refuse the same typing, click and
+key press steps.
+
 ## Interactive Windows harness
 
 The ignored harness in `src-tauri/tests/windows_native_input.rs` creates disposable Win32 windows and sends real keyboard/mouse input. Run it only in an interactive Windows session where brief focus and pointer changes are acceptable.
@@ -153,7 +157,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --features native-test-harness -
 Remove-Item Env:\AMC_NATIVE_INTEGRATION
 ```
 
-The harness covers replay routing, cancellation, held-input cleanup, and foreground-loss protection. It supplements normal Rust integration tests; it is never enabled by `bun run test` or hosted CI.
+The harness covers replay routing, typed text, clicks and key presses, cancellation, held-input cleanup, and foreground-loss protection. It supplements normal Rust integration tests; it is never enabled by `bun run test` or hosted CI.
 
 Do not treat those ignored tests as evidence that recording hooks, global
 emergency registration, or end-user stop timing passed on a particular machine.

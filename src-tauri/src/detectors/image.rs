@@ -1,6 +1,9 @@
 //! Looks for a captured picture at its original size.
 use super::Detection;
-use crate::visual::{match_reference, Raster, Rect, Reference, Scope};
+use crate::{
+    visual::{Raster, Rect, Reference, Scope},
+    visual_match::match_reference,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
