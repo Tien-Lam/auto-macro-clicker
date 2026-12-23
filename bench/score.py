@@ -8,8 +8,8 @@ T=r'C:\Program Files\Tesseract-OCR\tesseract.exe'
 def job(r):
     for k,p in(('x1','out/'),('x3','out/x3_')):
         r['tess_'+k]=run([T,p+r['file'],'-','--psm','6'])
-        r['ocrs_'+k]=if len(sys.argv)>1:
-    run(['ocrs',p+r['file']])
+        r['ocrs_'+k]=run(['ocrs',p+r['file']])
+if len(sys.argv)>1:
     run(['ocrs','out/x3_0000.png'])
     t=time.time()
     with cf.ThreadPoolExecutor(4) as e:list(e.map(job,rows))
