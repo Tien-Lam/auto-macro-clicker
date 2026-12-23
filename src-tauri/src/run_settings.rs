@@ -247,18 +247,17 @@ impl<R: FnMut(u64) -> u64> RunVariation<R> {
         }
     }
 
-    /// Where the user points. The last random offset is not part of that, but
-    /// every movement since the last click is.
+    /// Where the user points: every movement since the last click counts, but
+    /// the random offset and coordinate rounding of that click do not.
     fn anchor(&self, actual: Point) -> Point {
-        match &self.pointer {
-            Some(pointer)
-                if self.radius_px > 0 && within(actual, pointer.placed, self.radius_px) =>
-            {
-                let moved = (actual.0 - pointer.placed.0, actual.1 - pointer.placed.1);
-                offset_point(pointer.anchor, moved)
-            }
-            _ => actual,
-        }
+        let Some(pointer) = &self.pointer else {
+            return actual;
+        };
+        let moved = (
+            actual.0.saturating_sub(pointer.placed.0),
+            actual.1.saturating_sub(pointer.placed.1),
+        );
+        offset_point(pointer.anchor, moved)
     }
 
     fn double_click_offset(
@@ -510,7 +509,9 @@ mod tests {
             pointer = press;
         }
         variation.begin_run();
-        assert_eq!(placed(&mut variation, &down(0, 0), 0, (300, 40)), (303, 43));
+        // The user moved it by (197, -63) from where the last click left it.
+        let press = placed(&mut variation, &down(0, 0), 0, (300, 40));
+        assert_eq!(press, (300, 40));
     }
 
     #[test]
@@ -560,6 +561,37 @@ mod tests {
                 variation.pointer_settled(press);
                 pointer = press;
             }
+        }
+    }
+
+    #[test]
+    fn fast_movement_and_rounding_do_not_add_up() {
+        let settings = config(|config| {
+            config.use_current_position = true;
+            config.random_radius_px = Some(5);
+        });
+        // Always 3 pixels right and down, while the user moves 60 per click.
+        let mut variation = RunVariation::new(&settings, |max| max / 2 + 3);
+        let mut pointer = (0, 0);
+        for click in 0..200 {
+            variation.begin_run();
+            let press = placed(&mut variation, &down(0, 0), 0, pointer);
+            assert_eq!(press, (click * 60 + 3, 3));
+            placed(&mut variation, &up(0, 0), 0, press);
+            variation.pointer_settled(press);
+            pointer = (press.0 + 60, press.1);
+        }
+
+        // Without a radius, a still pointer that lands a pixel short stays put.
+        let settings = config(|config| config.use_current_position = true);
+        let mut variation = RunVariation::new(&settings, |max| max);
+        let mut pointer = (50, 50);
+        for _ in 0..20 {
+            variation.begin_run();
+            assert_eq!(placed(&mut variation, &down(0, 0), 0, pointer), (50, 50));
+            placed(&mut variation, &up(0, 0), 0, pointer);
+            pointer = (49, 49);
+            variation.pointer_settled(pointer);
         }
     }
 

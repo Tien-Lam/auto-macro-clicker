@@ -17,7 +17,7 @@ function macro(playback: Partial<PlaybackConfig>, ...steps: InputStep[]): MacroP
 function click(delayMs = 0, x = 0): InputStep[] {
   return (["mouseDown", "mouseUp"] as const).map((type) => ({ ...createInputStep(type), delayMs, x }) as InputStep);
 }
-const emptyPlan = (id: string) => ({ schemaVersion: 1 as const, key: { platform: "windows" as const, macroId: id }, rules: [] });
+const emptyPlan = (id: string) => ({ schemaVersion: 2 as const, key: { platform: "windows" as const, macroId: id }, rules: [] });
 
 describe("optional run settings", () => {
   it("leaves out settings that are off, so the 1.1.0 form is unchanged", () => {
@@ -48,7 +48,7 @@ describe("optional run settings", () => {
   it("checks settings in bundles as strictly as the backend", async () => {
     const bundle = (playback: Record<string, unknown>) => {
       const profile = macro(playback as Partial<PlaybackConfig>, ...click());
-      return JSON.stringify({ format: "auto-macro-clicker-bundle", bundleVersion: 1, entries: [{ entryId: "one", macro: profile, visualConditions: emptyPlan(profile.id) }] });
+      return JSON.stringify({ format: "auto-macro-clicker-bundle", bundleVersion: 1, entries: [{ entryId: "one", macro: profile, visualConditions: { ...emptyPlan(profile.id), schemaVersion: 1 } }] });
     };
     await expect(parseMacroBundleForMock(bundle({ runUntilStopped: true, repeatDelayMs: 10, randomDelayMs: 5 }))).resolves.toBeTruthy();
     for (const playback of [{ runUntilStopped: true }, { randomDelayMs: 0 }, { randomRadiusPx: 5_000 }, { randomSeed: 1 }]) {
