@@ -30,18 +30,26 @@ pub(crate) struct Rect {
     pub height: u32,
 }
 impl Rect {
+    /// For an area whose pixels are captured or searched.
     pub fn validate(&self) -> Result<usize, String> {
+        self.validate_bounds()?;
         let pixels = self.width as u64 * self.height as u64;
-        if pixels == 0
-            || pixels > MAX_PIXELS as u64
+        if pixels > MAX_PIXELS as u64 {
+            return Err("capture rectangle is limited to 16000000 pixels".into());
+        }
+        Ok(pixels as usize)
+    }
+    /// For a desktop or display that only has to contain the captured area.
+    /// Several large displays together can exceed the capture limit.
+    pub fn validate_bounds(&self) -> Result<(), String> {
+        if self.width == 0
+            || self.height == 0
             || self.x as i64 + self.width as i64 > i32::MAX as i64
             || self.y as i64 + self.height as i64 > i32::MAX as i64
         {
-            return Err(
-                "capture rectangle is empty, too large, or outside coordinate limits".into(),
-            );
+            return Err("capture rectangle is empty or outside coordinate limits".into());
         }
-        Ok(pixels as usize)
+        Ok(())
     }
     pub fn contains(&self, other: &Rect) -> bool {
         other.x >= self.x
