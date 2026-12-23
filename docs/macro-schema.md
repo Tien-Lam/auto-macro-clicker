@@ -254,7 +254,8 @@ refuses them.
 - `useCurrentPosition`: button and wheel steps act where the pointer is, not at
   their `x` and `y`. They are sent without a position, so without a random
   distance the app never moves the pointer. As with a real mouse, a release goes
-  where the pointer is, even if the user moved it after the press. A selected
+  where the pointer is, even if the user moved it after the press. The click is
+  then a small drag, which can move or select something in the target. A selected
   target is checked at the pointer just before each input, and the run stops when
   the pointer is off it. A button that is down is then released where the pointer
   is, which can be another window. If the pointer jumps to another window in the

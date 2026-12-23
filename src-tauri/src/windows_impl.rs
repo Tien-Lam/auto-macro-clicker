@@ -32,7 +32,7 @@ use crate::{
         DispatchError, InputBackend, PermissionBackend, PlatformPayloadBackend, RecorderBackend,
         TargetBackend,
     },
-    run_settings::follow_pointer,
+    run_settings::{at_point, follow_pointer},
     schema_v2::{validate_backend_platform_payload, MacroPlatform, SchemaV2PlatformPayload},
 };
 
@@ -1410,7 +1410,18 @@ pub(crate) fn play_step_at_pointer(
     let Some(point) = mouse_point_for_step(step) else {
         return play_step(target, step, is_cancelled);
     };
-    let ensure_target = |(x, y)| ensure_actual_cursor_targets_window(target, step, POINT { x, y });
+    let ensure_target = |point| match target {
+        TargetSpec::Window {
+            hwnd,
+            title,
+            exe_name,
+            ..
+        } => {
+            let step = at_point(step.clone(), point);
+            ensure_mouse_point_targets_window(*hwnd as HWND, title, exe_name, &step)
+        }
+        _ => Ok(()),
+    };
     let (point, user_point) = follow_pointer(point, *seen, cursor_position, ensure_target)?;
     if is_cancelled() {
         return Ok(false);

@@ -379,7 +379,11 @@ pub(crate) fn follow_pointer(
             check(placed)?;
         }
         let checked = std::mem::replace(&mut actual, pointer()?);
-        if actual == checked || follows == MAX_FOLLOWS {
+        if actual == checked {
+            return Ok((placed, checked));
+        }
+        if follows == MAX_FOLLOWS {
+            check(actual)?;
             return Ok((placed, checked));
         }
         follows += 1;
@@ -757,13 +761,23 @@ mod tests {
         );
         assert_eq!(*checked.borrow(), [(10, 0), (20, 0), (30, 0)]);
 
-        // A pointer that never rests does not fail the run.
-        let mut x = 0;
-        let read = || {
-            x += 1;
-            Ok((x, 0))
-        };
-        assert!(follow_pointer((0, 0), (0, 0), read, |_| Ok(())).is_ok());
+        // A pointer that never rests fails the run only when it leaves the target.
+        for (edge, allowed) in [(100, true), (9, false)] {
+            let mut x = 0;
+            let read = || {
+                x += 1;
+                Ok((x, 0))
+            };
+            let check = |point: Point| {
+                if point.0 < edge {
+                    Ok(())
+                } else {
+                    Err("off target".to_string())
+                }
+            };
+            let result = follow_pointer((0, 0), (0, 0), read, check);
+            assert_eq!(result.is_ok(), allowed);
+        }
     }
 
     #[test]
