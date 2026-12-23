@@ -1080,12 +1080,12 @@ pub(crate) fn verify_target_in_front(target: &TargetSpec) -> Result<(), String> 
         return Ok(());
     };
 
-    // Old behaviour, kept in this commit only to show the test failing.
-    let _ = (hwnd, exe_name, title);
-    focus_target(target)
+    // Read first: the identity checks below leave time for focus to return.
+    let foreground = unsafe { GetForegroundWindow() };
+    ensure_target_window_is_current(target)?;
+    ensure_target_was_in_front(title, exe_name, *hwnd, foreground as isize)
 }
 
-#[cfg(test)]
 fn ensure_target_was_in_front(
     title: &str,
     exe_name: &str,
@@ -1666,7 +1666,6 @@ fn target_foreground_lost_message(
     )
 }
 
-#[cfg(test)]
 fn target_capture_foreground_lost_message(title: &str, exe_name: &str) -> String {
     format!(
         "Window capture discarded: {} was not in front when the screen was copied, so the image may show another window. Keep the target in front and run again.",
@@ -2499,6 +2498,62 @@ mod tests {
     }
 
     #[test]
+    fn capture_is_kept_only_when_the_target_was_in_front() {
+        ensure_target_was_in_front("Editor", "editor.exe", 42, 42).unwrap();
+
+        // Windows reports no foreground window while focus is changing.
+        for foreground in [99, 0] {
+            let error =
+                ensure_target_was_in_front("Editor", "editor.exe", 42, foreground).unwrap_err();
+            assert!(error.contains("Window capture discarded"));
+            assert!(error.contains("Editor"));
+        }
+    }
+
+    #[test]
+    fn in_front_check_refuses_a_background_target_without_focusing_it() {
+        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        // Never shown, so running this test does not disturb the desktop.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                0,
+                class.as_ptr(),
+                class.as_ptr(),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                100,
+                100,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                std::ptr::null(),
+            )
+        };
+        assert!(!hwnd.is_null());
+        let process_id = std::process::id();
+        let identity = process_identity(process_id).unwrap();
+        let target = TargetSpec::Window {
+            hwnd: hwnd as isize,
+            process_id,
+            exe_name: identity.exe_name,
+            exe_path: identity.exe_path,
+            process_started_at: identity.started_at,
+            title: "Background".into(),
+        };
+
+        let result = verify_target_in_front(&target);
+        let foreground = unsafe { GetForegroundWindow() };
+        unsafe { DestroyWindow(hwnd) };
+
+        assert!(result.unwrap_err().contains("Window capture discarded"));
+        assert_ne!(foreground, hwnd);
+        assert!(verify_target_in_front(&target)
+            .unwrap_err()
+            .contains("Target window unavailable"));
+    }
+
+    #[test]
     fn pointer_route_messages_explain_uncover_and_coordinate_recovery_without_fallback() {
         for actual_cursor in [false, true] {
             let message = target_pointer_route_message(
@@ -2561,62 +2616,6 @@ mod tests {
         assert!(error.contains("could not verify the target executable"));
         assert!(error.contains("matching privileges"));
         assert!(!error.contains("Global target"));
-    }
-
-    #[test]
-    fn capture_is_kept_only_when_the_target_was_in_front() {
-        ensure_target_was_in_front("Editor", "editor.exe", 42, 42).unwrap();
-
-        // Windows reports no foreground window while focus is changing.
-        for foreground in [99, 0] {
-            let error =
-                ensure_target_was_in_front("Editor", "editor.exe", 42, foreground).unwrap_err();
-            assert!(error.contains("Window capture discarded"));
-            assert!(error.contains("Editor"));
-        }
-    }
-
-    #[test]
-    fn in_front_check_refuses_a_background_target_without_focusing_it() {
-        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
-        // Never shown, so running this test does not disturb the desktop.
-        let hwnd = unsafe {
-            CreateWindowExW(
-                0,
-                class.as_ptr(),
-                class.as_ptr(),
-                WS_OVERLAPPEDWINDOW,
-                0,
-                0,
-                100,
-                100,
-                null_mut(),
-                null_mut(),
-                null_mut(),
-                std::ptr::null(),
-            )
-        };
-        assert!(!hwnd.is_null());
-        let process_id = std::process::id();
-        let identity = process_identity(process_id).unwrap();
-        let target = TargetSpec::Window {
-            hwnd: hwnd as isize,
-            process_id,
-            exe_name: identity.exe_name,
-            exe_path: identity.exe_path,
-            process_started_at: identity.started_at,
-            title: "Background".into(),
-        };
-
-        let result = verify_target_in_front(&target);
-        let foreground = unsafe { GetForegroundWindow() };
-        unsafe { DestroyWindow(hwnd) };
-
-        assert!(result.unwrap_err().contains("Window capture discarded"));
-        assert_ne!(foreground, hwnd);
-        assert!(verify_target_in_front(&target)
-            .unwrap_err()
-            .contains("Target window unavailable"));
     }
 
     #[test]
