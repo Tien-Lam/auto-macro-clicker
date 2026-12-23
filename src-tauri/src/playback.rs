@@ -167,6 +167,7 @@ impl PlaybackRuntime {
         emergency_epoch: Arc<AtomicU64>,
         expected_epoch: u64,
         visual: crate::visual::VisualExecution,
+        #[cfg(windows)] safety_stop: crate::triggers::SafetyStopSignal,
     ) -> Result<PlaybackStatus, String> {
         let cancel = PlaybackCancel::with_emergency_epoch(emergency_epoch, expected_epoch);
         let paused = Arc::new(AtomicBool::new(false));
@@ -200,6 +201,20 @@ impl PlaybackRuntime {
 
         let runtime = self.clone();
         thread::spawn(move || {
+            // Without this watch, keys that the macro holds could block the
+            // emergency stop shortcut, so do not play without it.
+            #[cfg(windows)]
+            let emergency_watch = match crate::emergency_keys::EmergencyKeyWatch::start(move || {
+                safety_stop.signal_emergency().is_ok()
+            }) {
+                Ok(watch) => watch,
+                Err(error) => {
+                    let _ = app.emit("error", format!("playback did not start: {error}"));
+                    runtime.finish_execution(&app, Default::default());
+                    completion.mark_complete();
+                    return;
+                }
+            };
             let target = profile.target.clone();
             let execution = run_profile_with_mechanics_detailed(
                 profile,
@@ -211,6 +226,9 @@ impl PlaybackRuntime {
             if let Err(error) = &execution.result {
                 let _ = app.emit("error", error);
             }
+            // Another macro can start as soon as this one is finished.
+            #[cfg(windows)]
+            drop(emergency_watch);
             runtime.finish_execution(&app, execution.pending_releases);
             completion.mark_complete();
         });

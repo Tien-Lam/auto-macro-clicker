@@ -86,6 +86,7 @@ The generated `test-results/macos-platform-qa/matrix.json` records automated/sim
 - [ ] Press `Ctrl+Alt+Esc` during recording and confirm recording is discarded immediately.
 - [ ] Press `Ctrl+Alt+Esc` during playback and confirm playback stops immediately.
 - [ ] Press `Ctrl+Alt+Esc` while Stop Rec is finalizing and confirm the result is coherent: the recording either saved before the stop or was discarded, without a hidden active recording or partial macro update.
+- [ ] Press `Ctrl+Alt+Esc` while a macro holds Shift, while it holds the Windows key, and while it keeps tapping Ctrl and Alt. Confirm playback stops each time. Hold the shortcut for two seconds and confirm only one emergency stop is reported.
 - [ ] Press `Ctrl+Alt+Esc` while a macro key or mouse button is held and confirm no replayed key or mouse button remains held after stop.
 - [ ] Close the application while a macro key or mouse button is held, then type/click normally and restart the app; confirm shutdown waited for the release and no replayed input remains held.
 - [ ] Attempt to bind `Ctrl+Alt+Esc` as a macro hotkey and confirm it is rejected as reserved.

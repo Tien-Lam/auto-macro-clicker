@@ -1,4 +1,6 @@
 mod bundle;
+#[cfg(windows)]
+mod emergency_keys;
 #[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
 mod final_candidate;
 mod lifecycle;
@@ -1520,6 +1522,8 @@ fn play_macro(
         state.emergency_signal_epoch.clone(),
         expected_emergency_generation,
         visual,
+        #[cfg(windows)]
+        state.safety_stop.clone(),
     )
 }
 
