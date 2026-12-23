@@ -1,3 +1,4 @@
+import { pressedInput, waitsInsideStepMs } from "./combined-steps";
 import { SUPPORTED_GAMEPAD_BUTTONS, validateInputStep } from "./macro-utils";
 import { validateShortcutRegistration } from "./shortcut";
 import type { InputStep, InspectedSchemaV2MacroProfile, MacroProfile, SchemaV2InputStep } from "./types";
@@ -107,7 +108,11 @@ export function analyzeMacroDiagnostics(macro: DiagnosticMacro): MacroDiagnostic
       timingValid = false;
       if (!validation) findings.push({ ...location, code: "invalid-step", severity: "warning", message: "Scheduled wait must be a non-negative safe whole number." });
     } else {
-      perRun += BigInt(wait);
+      perRun += BigInt(wait) + waitsInsideStepMs(step);
+    }
+    const press = pressedInput(step);
+    if (press && held.delete(press.identity)) {
+      findings.push({ ...location, code: "repeated-hold", severity: "warning", message: `${press.label} is already held when this step presses it, and this step releases it. Check the sequence.` });
     }
     const action = heldInputAction(step);
     if (!action) return;
