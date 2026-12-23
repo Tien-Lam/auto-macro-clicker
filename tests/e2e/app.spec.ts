@@ -391,6 +391,7 @@ test("saves and deletes a macro in browser mock mode", async ({ page }) => {
   await expect(page.locator(".status-message")).toHaveText("Saved");
   await expect(page.locator(".macro-item.selected .macro-name")).toHaveText("CRUD coverage");
 
+  page.once("dialog", (dialog) => void dialog.accept());
   await page.locator(".timeline-actions .icon-button.danger").click();
 
   await expect(page.locator(".status-message")).toHaveText("Deleted");
@@ -1810,6 +1811,83 @@ test("rejects a non-string imported gamepad device selector", async ({ page }) =
   await expect(page.getByRole("heading", { name: "Malformed gamepad import" })).toHaveCount(0);
 });
 
+test("imports the file that Export all creates and reports entries it cannot read", async ({
+  page,
+}) => {
+  await page.goto("/?mockUnsupportedStoredMacro=1");
+  await expect(page.locator(".hidden-input")).toBeEnabled();
+  const before = await page.locator(".macro-item").count();
+  const downloadPromise = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Export all" }).click();
+  const path = await (await downloadPromise).path();
+
+  await page.locator(".hidden-input").setInputFiles({
+    name: "auto-macro-clicker.macros.json",
+    mimeType: "application/json",
+    buffer: await readFile(path!),
+  });
+
+  await expect(page.locator(".macro-item")).toHaveCount(before * 2);
+  // Copies never compete with the originals for a trigger.
+  const triggers = await page.evaluate(async () => {
+    const modulePath = "/src/ipc.ts";
+    const { invoke } = (await import(modulePath)) as typeof import("../../src/ipc");
+    return (await invoke<Array<{ trigger: { kind: string } }>>("list_macros")).map((macro) => macro.trigger.kind);
+  });
+  expect(triggers.filter((kind) => kind !== "manual").length).toBeLessThanOrEqual(before);
+  await expect(page.locator(".status-alert")).toContainText(
+    `Imported ${before} of ${before + 1} macros. Not imported: Entry ${before + 1}:`,
+  );
+});
+
+test("asks before deleting a macro and keeps it when cancelled", async ({ page }) => {
+  await page.goto("/");
+  const remove = page.getByRole("button", { name: "Delete macro" });
+  await expect(remove).toBeEnabled();
+  const before = await page.locator(".macro-item").count();
+
+  page.once("dialog", (dialog) => {
+    expect(dialog.message()).toContain('Delete the macro "Demo text click"?');
+    void dialog.dismiss();
+  });
+  await remove.click();
+  await expect(page.locator(".macro-item")).toHaveCount(before);
+  await expect(page.getByRole("heading", { name: "Demo text click" })).toBeVisible();
+
+  page.once("dialog", (dialog) => void dialog.accept());
+  await remove.click();
+  await expect(page.locator(".macro-item")).toHaveCount(before - 1);
+});
+
+test("typing a hotkey raises no recovery error and warns when it would block typing", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "hotkey", exact: true }).click();
+  const hotkey = page.getByLabel("Hotkey", { exact: true });
+  await hotkey.fill("Ctrl+");
+  await page.getByRole("textbox", { name: "Notes", exact: true }).fill("Still recoverable");
+  await expect
+    .poll(() => page.evaluate(() => localStorage.getItem("auto-macro-clicker-session-recovery")))
+    .toContain("Still recoverable");
+  await expect(page.getByText(/recovery could not be updated/)).toHaveCount(0);
+
+  await hotkey.fill("A");
+  await expect(page.locator("#hotkey-typing-warning")).toBeVisible();
+  await hotkey.fill("Ctrl+A");
+  await expect(page.locator("#hotkey-typing-warning")).toHaveCount(0);
+});
+
+test("keeps playback numbers within the range that can be stored", async ({ page }) => {
+  await page.goto("/");
+  const runs = page.getByLabel("Runs", { exact: true });
+  await expect(runs).toBeEnabled();
+  await runs.fill("99999999999");
+  await expect(runs).toHaveValue("4294967295");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.locator(".status-alert")).toHaveCount(0);
+});
+
 test("imports legacy macro JSON through the normalizer", async ({ page }) => {
   await page.goto("/");
 
@@ -1828,4 +1906,50 @@ test("imports legacy macro JSON through the normalizer", async ({ page }) => {
 
   await expect(page.getByRole("heading", { name: "Legacy import" })).toBeVisible();
   await expect(page.locator(".timeline-row").last().getByText("Wait")).toBeVisible();
+});
+
+test("a list import resets hotkeys and refuses entries that are not macros", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator(".hidden-input")).toBeEnabled();
+  const before = await page.locator(".macro-item").count();
+  await page.locator(".hidden-input").setInputFiles({
+    name: "list.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify([
+      {
+        schemaVersion: 1,
+        id: "bound-original",
+        name: "Bound copy",
+        target: { kind: "global" },
+        trigger: { kind: "hotkey", combo: "Ctrl+Alt+P" },
+        playback: { repeatCount: 1, durationMs: null, initialDelayMs: 0, repeatDelayMs: 0, timingMode: "recorded", fixedStepDelayMs: 40 },
+        steps: [{ type: "mouseDown", id: "old", enabled: true, delay_ms: 5000, button: "left", x: 1, y: 2 }],
+        notes: "",
+        createdAt: "2026-01-01T00:00:00Z",
+        updatedAt: "2026-01-01T00:00:00Z",
+      },
+      {},
+    ])),
+  });
+  await expect(page.locator(".status-alert")).toContainText("Imported 1 of 2 macros. Not imported: Entry 2:");
+  await expect(page.locator(".macro-item")).toHaveCount(before + 1);
+  const copy = await page.evaluate(async () => {
+    const modulePath = "/src/ipc.ts";
+    const { invoke } = (await import(modulePath)) as typeof import("../../src/ipc");
+    const macros = await invoke<Array<{ name: string; trigger: { kind: string }; steps: Array<{ delayMs: number }> }>>("list_macros");
+    return macros.find((macro) => macro.name === "Bound copy");
+  });
+  expect(copy?.trigger.kind).toBe("manual");
+  // Legacy field spellings keep their recorded timing.
+  expect(copy?.steps.map((step) => step.delayMs)).toEqual([5000]);
+});
+
+test("an invalid draft keeps the last version that could be recovered", async ({ page }) => {
+  await page.goto("/");
+  const stored = () => page.evaluate(() => localStorage.getItem("auto-macro-clicker-session-recovery") ?? "");
+  await page.getByRole("textbox", { name: "Notes", exact: true }).fill("Keep these notes");
+  await expect.poll(stored).toContain("Keep these notes");
+  await page.getByLabel("Name", { exact: true }).fill("x".repeat(20_000));
+  await expect(page.getByText(/recovery could not be updated/)).toBeVisible();
+  expect(await stored()).toContain("Keep these notes");
 });

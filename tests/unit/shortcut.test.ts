@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   EMERGENCY_STOP_STORAGE,
   emergencyStopDisplay,
+  hotkeyBlocksTyping,
   isEmergencyStopShortcut,
   parseShortcut,
   shortcutDisplayCombo,
@@ -64,5 +65,14 @@ describe("platform shortcut contract", () => {
     expect(shortcutIdentity("Control+Alt+escape", "windows")).toBe("Ctrl+Alt+Esc");
     expect(shortcutIdentity("Win+Shift+PageDown", "windows")).toBe("Shift+Win+PageDown");
     expect(shortcutIdentity("Ctrl+Alt+P", "windows")).toBe("Ctrl+Alt+P");
+  });
+
+  it("flags hotkeys that would swallow an ordinary typing key", () => {
+    for (const combo of ["A", "shift+a", "7", "Space", "Enter"]) {
+      expect(hotkeyBlocksTyping(combo), combo).toBe(true);
+    }
+    for (const combo of ["Ctrl+A", "Alt+7", "Win+Shift+A", "F6", "PageDown", "Ctrl+", ""]) {
+      expect(hotkeyBlocksTyping(combo), combo).toBe(false);
+    }
   });
 });

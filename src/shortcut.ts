@@ -94,6 +94,19 @@ export function isEmergencyStopShortcut(shortcut: ParsedShortcut): boolean {
     && shortcut.modifiers.has("altOption");
 }
 
+const TYPING_KEY = /^([A-Z0-9]|Space|Enter|Tab|Backspace)$/;
+
+/** True when a global Windows hotkey would swallow an ordinary typing key. */
+export function hotkeyBlocksTyping(combo: string): boolean {
+  try {
+    const { modifiers, key } = parseShortcut(combo, "windows");
+    return TYPING_KEY.test(key) &&
+      !modifiers.has("control") && !modifiers.has("altOption") && !modifiers.has("windows");
+  } catch {
+    return false;
+  }
+}
+
 export function validateShortcutRegistration(
   combo: string,
   platform: MacroPlatform,

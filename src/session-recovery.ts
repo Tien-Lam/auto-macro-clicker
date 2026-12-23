@@ -1,5 +1,5 @@
 import { parseJsonWithoutDuplicateFields, validateSchemaV2DraftCandidate } from "./schema-v2-import-validation";
-import { isEmergencyStopShortcut, parseShortcut } from "./shortcut";
+import { isEmergencyStopShortcut, parseShortcut, validateShortcutRegistration } from "./shortcut";
 import { parseVisualPlan } from "./visual-conditions";
 import { SUPPORTED_GAMEPAD_BUTTONS, validateInputStep } from "./macro-utils";
 import type { VisualPlan, VisualRect } from "./visual-conditions";
@@ -21,6 +21,18 @@ export type ActiveRecovery = { entry: RecoveryEntry; restored: boolean; conflict
 export function editorConfiguration(profile: MacroProfile): EditorConfiguration {
   const { name, notes, target, trigger, playback } = profile;
   return structuredClone({ name, notes, target, trigger, playback });
+}
+/** A hotkey is briefly invalid while it is being typed. Keep the saved trigger
+ *  in that case so every other edit to the macro stays recoverable. */
+export function recoverableConfiguration(draft: MacroProfile, source: MacroProfile): EditorConfiguration {
+  const configuration = editorConfiguration(draft);
+  if (configuration.trigger.kind !== "hotkey") return configuration;
+  try {
+    validateShortcutRegistration(configuration.trigger.combo, "windows");
+    return configuration;
+  } catch {
+    return { ...configuration, trigger: structuredClone(source.trigger) };
+  }
 }
 /** Full canonical source identity detects changes even when a timestamp is reused. */
 export function recoverySourceRevision(value: unknown): string {

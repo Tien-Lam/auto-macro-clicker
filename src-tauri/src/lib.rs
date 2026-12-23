@@ -1085,6 +1085,18 @@ fn inspect_macro_import(raw: String) -> Result<MacroImportInspection, String> {
 }
 
 #[tauri::command]
+fn split_macro_import(
+    state: State<'_, AppState>,
+    raw: String,
+) -> Result<Vec<schema_v2::MacroImportEntry>, String> {
+    let mut entries = schema_v2::split_macro_import(&raw)?;
+    for entry in &mut entries {
+        entry.unreadable |= state.store.is_unreadable_v1_entry(&entry.raw);
+    }
+    Ok(entries)
+}
+
+#[tauri::command]
 fn schema_v2_upgrade_status(state: State<'_, AppState>) -> Result<SchemaV2UpgradeStatus, String> {
     Ok(state.store.schema_v2_upgrade_status())
 }
@@ -1123,17 +1135,38 @@ fn save_macro(
     save_macro_and_refresh_triggers(&state, macro_profile)
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DeleteMacroResult {
+    removed: bool,
+    warning: Option<String>,
+}
+
 #[tauri::command]
-fn delete_macro(state: State<'_, AppState>, id: String) -> Result<bool, String> {
+fn delete_macro(state: State<'_, AppState>, id: String) -> Result<DeleteMacroResult, String> {
     let _transaction = state.macro_transaction_gate.lock();
     if platform::recorder_is_active(&state.recorder) {
         return Err("stop or discard the active recording before changing macros".into());
     }
     let removed = state.store.delete(&id).map_err(|error| error.to_string())?;
+    let mut warning = None;
     if removed {
         let _ = state.triggers.refresh(&state.store.list());
+        // Restoring the backup brings macros back with their triggers, so a
+        // macro in it must not lose the conditions that guard it.
+        if !state.store.pre_v2_backup_may_contain(&id) {
+            let key = visual::MacroKey {
+                platform: schema_v2::MacroPlatform::Windows,
+                macro_id: id,
+            };
+            warning = state.visual_store.remove(key).err().map(|error| {
+                format!(
+                    "The macro was deleted, but its visual conditions could not be removed: {error}"
+                )
+            });
+        }
     }
-    Ok(removed)
+    Ok(DeleteMacroResult { removed, warning })
 }
 
 #[tauri::command]
@@ -2391,6 +2424,7 @@ pub fn run() {
             inspect_inactive_schema_v2,
             import_schema_v2,
             inspect_macro_import,
+            split_macro_import,
             schema_v2_upgrade_status,
             restore_pre_v2_backup,
             save_macro,
@@ -2627,11 +2661,14 @@ mod tests {
     #[test]
     fn capability_event_shutdown_timeout_retains_worker_for_retry() {
         let (tx, rx) = mpsc::channel();
+        // The worker stays blocked until released, so a slow machine cannot let
+        // it finish inside the timeout.
+        let (release_tx, release_rx) = mpsc::channel();
         let join = thread::spawn(move || {
             let CapabilityEventCommand::Shutdown(stopped) = rx.recv().unwrap() else {
                 panic!("expected shutdown command");
             };
-            thread::sleep(Duration::from_millis(25));
+            release_rx.recv().unwrap();
             let _ = stopped.try_send(());
         });
         let runtime = CapabilityEventRuntime {
@@ -2643,6 +2680,16 @@ mod tests {
             .shutdown_with_timeout(Duration::from_millis(5))
             .unwrap_err()
             .contains("timed out"));
+        assert!(runtime.join.lock().is_some());
+        release_tx.send(()).unwrap();
+        while !runtime
+            .join
+            .lock()
+            .as_ref()
+            .is_some_and(thread::JoinHandle::is_finished)
+        {
+            thread::yield_now();
+        }
         runtime
             .shutdown_with_timeout(Duration::from_secs(1))
             .unwrap();

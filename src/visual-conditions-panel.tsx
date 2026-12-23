@@ -27,6 +27,7 @@ export function VisualConditionsPanel({ macroKey, steps, target, disabled, emerg
   const rule = plan?.rules.find((item) => item.id === ruleId);
   const image = useMemo(() => rule ? preview(rule.reference) : "", [rule?.reference]);
   const locked = disabled || busy || !plan;
+  const stepNumbers = new Map(steps.map((step, index) => [step.id, index + 1]));
   const enabled = steps.filter((step) => step.enabled);
   const forward = enabled.slice(enabled.findIndex((step) => step.id === rule?.beforeStepId) + 1);
   function patch(change: Partial<VisualRule>) {
@@ -67,7 +68,7 @@ export function VisualConditionsPanel({ macroKey, steps, target, disabled, emerg
       </select></label>
       {outcome.kind === "jump" && <label className="field"><span>{label} branch destination</span><select disabled={locked} value={outcome.stepId} onChange={(event) => patch({ [field]: { kind: "jump", stepId: event.target.value } })}>
         {!forward.some((step) => step.id === outcome.stepId) && <option value={outcome.stepId}>Missing destination</option>}
-        {forward.map((step) => <option key={step.id} value={step.id}>Step {steps.findIndex((item) => item.id === step.id) + 1}</option>)}
+        {forward.map((step) => <option key={step.id} value={step.id}>Step {stepNumbers.get(step.id)}</option>)}
       </select></label>}
     </div>;
   }
@@ -93,7 +94,7 @@ export function VisualConditionsPanel({ macroKey, steps, target, disabled, emerg
       <label className="toggle"><input type="checkbox" checked={rule.enabled} onChange={(event) => patch({ enabled: event.target.checked })} />Enable condition</label>
       <label className="field"><span>Before action</span><select value={rule.beforeStepId} onChange={(event) => patch({ beforeStepId: event.target.value })}>
         {!enabled.some((step) => step.id === rule.beforeStepId) && <option value={rule.beforeStepId}>Missing or disabled step</option>}
-        {enabled.map((step) => <option key={step.id} value={step.id}>Step {steps.findIndex((item) => item.id === step.id) + 1}</option>)}
+        {enabled.map((step) => <option key={step.id} value={step.id}>Step {stepNumbers.get(step.id)}</option>)}
       </select></label>
       <label className="field"><span>Search scope</span><select value={rule.scope.kind} onChange={(event) => changeScope(event.target.value as VisualScope["kind"])}><option value="location">Fixed location</option><option value="region">Bounded region</option><option value="window">Selected visible window</option><option value="screen">Anywhere on screen</option></select></label>
       {(rule.scope.kind === "region" || rule.scope.kind === "location") && <>
