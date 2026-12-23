@@ -39,7 +39,9 @@ test("creates a clicker, runs it until stopped, and edits it", async ({ page }) 
   await expect(page.locator(".status-bar")).toContainText("Playback: idle");
 
   await panel.getByLabel("Click type").selectOption("double");
+  await expect(panel).not.toContainText("Keep the mouse still");
   await panel.getByLabel("Click at").selectOption("point");
+  await expect(panel).toContainText("Keep the mouse still while it clicks: moving it can stop the run.");
   await panel.getByLabel("Point X").fill("-20");
   await panel.getByLabel("Point Y").fill("30");
   await panel.getByRole("combobox", { name: "Stop" }).selectOption("count");

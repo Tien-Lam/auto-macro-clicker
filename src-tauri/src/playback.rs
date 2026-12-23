@@ -16,7 +16,7 @@ use crate::{
         PlaybackState, PlaybackStatus, TimingMode, DEFAULT_CHAR_DELAY_MS,
     },
     platform::{self, DispatchError},
-    run_settings::{ensure_runnable, random_up_to, RunVariation},
+    run_settings::{ensure_runnable, random_up_to, AtPointer, RunVariation},
 };
 
 #[derive(Clone)]
@@ -503,16 +503,16 @@ trait PlaybackMechanics {
     fn on_screen(&self, point: (i32, i32)) -> (i32, i32) {
         platform::nearest_screen_point(point)
     }
-    /// Dispatches a step whose position came from `pointer_position`. `seen` is
-    /// where the pointer was then, and becomes where the user had it at dispatch.
+    /// Dispatches a step whose position came from `pointer_position`. `pointer`
+    /// gets the position that the pointer had at dispatch.
     fn dispatch_at_pointer(
         &self,
         target: &crate::model::TargetSpec,
         step: &InputStep,
-        seen: &mut (i32, i32),
+        pointer: &mut AtPointer,
         is_cancelled: &dyn Fn() -> bool,
     ) -> Result<bool, DispatchError> {
-        platform::play_step_at_pointer(target, step, seen, is_cancelled)
+        platform::play_step_at_pointer(target, step, pointer, is_cancelled)
     }
 }
 
@@ -744,7 +744,7 @@ fn run_profile_inner<M: PlaybackMechanics>(
                         let now = clock.tick(paused.load(Ordering::SeqCst));
                         let placed =
                             variation.place(input, now, || mechanics.pointer_position())?;
-                        let mut pointer = variation.expected_pointer();
+                        let mut pointer = variation.at_pointer();
                         let dispatched = dispatch_input_step_if_not_cancelled(
                             input_cancel,
                             &profile.target,
@@ -757,8 +757,8 @@ fn run_profile_inner<M: PlaybackMechanics>(
                         if !dispatched {
                             return Ok(());
                         }
-                        if let Some(seen) = pointer {
-                            variation.dispatched(seen, mechanics.pointer_position()?, |point| {
+                        if let Some(pointer) = pointer {
+                            variation.dispatched(pointer, mechanics.pointer_position()?, |point| {
                                 mechanics.on_screen(point)
                             });
                         }
@@ -1024,14 +1024,14 @@ impl HeldInput {
 fn play_step_with_tracking<M: PlaybackMechanics>(
     target: &crate::model::TargetSpec,
     step: &InputStep,
-    pointer: Option<&mut (i32, i32)>,
+    pointer: Option<&mut AtPointer>,
     mechanics: &M,
     held_inputs: &mut Vec<HeldInput>,
     cancel: &PlaybackCancel,
 ) -> Result<bool, String> {
     let is_cancelled = || cancel.is_cancelled();
     let dispatched = match pointer {
-        Some(seen) => mechanics.dispatch_at_pointer(target, step, seen, &is_cancelled),
+        Some(pointer) => mechanics.dispatch_at_pointer(target, step, pointer, &is_cancelled),
         None => mechanics.dispatch(target, step, &is_cancelled),
     };
     match dispatched {
@@ -1053,7 +1053,7 @@ fn dispatch_input_step_if_not_cancelled<M: PlaybackMechanics>(
     cancel: &PlaybackCancel,
     target: &crate::model::TargetSpec,
     step: &InputStep,
-    pointer: Option<&mut (i32, i32)>,
+    pointer: Option<&mut AtPointer>,
     mechanics: &M,
     held_inputs: &mut Vec<HeldInput>,
     before_input: &mut impl FnMut(&InputStep) -> Result<(), String>,
@@ -2383,6 +2383,9 @@ mod tests {
     /// Gets the number of finished actions and the pointer, and returns the pointer.
     type UserMove = fn(usize, (i32, i32)) -> (i32, i32);
 
+    /// Whether something happens at a reading or action with this number.
+    type OnCount = fn(usize) -> bool;
+
     /// Records pointer actions and moves a pretend pointer.
     struct PointerMechanics {
         pointer: Mutex<(i32, i32)>,
@@ -2392,6 +2395,13 @@ mod tests {
         /// Where the user moves the pointer while the target is being checked.
         user_move: Option<UserMove>,
         is_target: fn((i32, i32)) -> bool,
+        /// Where the pointer was before its last move.
+        previous: Mutex<(i32, i32)>,
+        reads: AtomicUsize,
+        /// Which readings are late and give the previous position.
+        late_read: OnCount,
+        /// After which actions the pointer really goes back.
+        goes_back: OnCount,
     }
 
     impl PointerMechanics {
@@ -2403,6 +2413,10 @@ mod tests {
                 on_action: Box::new(on_action),
                 user_move: None,
                 is_target: |_| true,
+                previous: Mutex::new(pointer),
+                reads: AtomicUsize::new(0),
+                late_read: |_| false,
+                goes_back: |_| false,
             }
         }
 
@@ -2412,12 +2426,18 @@ mod tests {
                 InputStep::MouseUp { x, y, .. } => ("up", (*x, *y)),
                 _ => panic!("unexpected step {step:?}"),
             };
-            *self.pointer.lock() = action.1;
+            let before = std::mem::replace(&mut *self.pointer.lock(), action.1);
+            if before != action.1 {
+                *self.previous.lock() = before;
+            }
             let count = {
                 let mut actions = self.actions.lock();
                 actions.push(action);
                 actions.len()
             };
+            if (self.goes_back)(count) {
+                *self.pointer.lock() = *self.previous.lock();
+            }
             (self.on_action)(count);
             Ok(true)
         }
@@ -2440,7 +2460,12 @@ mod tests {
             Ok(())
         }
         fn pointer_position(&self) -> Result<(i32, i32), String> {
-            Ok(*self.pointer.lock())
+            let read = self.reads.fetch_add(1, Ordering::SeqCst);
+            Ok(if (self.late_read)(read) {
+                *self.previous.lock()
+            } else {
+                *self.pointer.lock()
+            })
         }
         fn on_screen(&self, point: (i32, i32)) -> (i32, i32) {
             point
@@ -2449,19 +2474,15 @@ mod tests {
             &self,
             _: &crate::model::TargetSpec,
             step: &InputStep,
-            seen: &mut (i32, i32),
+            pointer: &mut AtPointer,
             _: &dyn Fn() -> bool,
         ) -> Result<bool, DispatchError> {
             if let Some(user_move) = self.user_move {
-                let mut pointer = self.pointer.lock();
-                *pointer = user_move(self.actions.lock().len(), *pointer);
+                let mut position = self.pointer.lock();
+                *position = user_move(self.actions.lock().len(), *position);
             }
-            let (InputStep::MouseDown { x, y, .. } | InputStep::MouseUp { x, y, .. }) = step else {
-                panic!("unexpected step {step:?}");
-            };
-            let (point, user_point) = follow_pointer(
-                (*x, *y),
-                *seen,
+            let point = follow_pointer(
+                pointer,
                 || self.pointer_position(),
                 |point| {
                     if (self.is_target)(point) {
@@ -2472,7 +2493,6 @@ mod tests {
                 },
             )
             .map_err(DispatchError::definitely_not_dispatched)?;
-            *seen = user_point;
             self.record(&at_point(step.clone(), point))
         }
     }
@@ -2618,6 +2638,49 @@ mod tests {
                 .collect();
             assert_eq!(points, expected);
             assert_eq!(*mechanics.pointer.lock(), AWAY);
+        }
+    }
+
+    #[test]
+    fn late_pointer_readings_do_not_move_the_centre_of_random_clicks() {
+        const CENTRE: (i32, i32) = (750, 900);
+        const NEVER: OnCount = |_| false;
+        // Every kind of reading is late at some time: 7 and 101 share no factor
+        // with the number of readings per click.
+        let cases: [(OnCount, OnCount); 4] = [
+            (|read| read % 101 == 0, NEVER),
+            (|read| read % 7 == 0, NEVER),
+            (NEVER, |action| action % 101 == 0),
+            (|read| read % 101 == 0, |action| action % 7 == 0),
+        ];
+        for radius in [1, 20, 300] {
+            for (late_read, goes_back) in cases {
+                let mut profile = clicker(0, 0);
+                profile.playback.repeat_count = Some(5_000);
+                profile.playback.repeat_delay_ms = 0;
+                profile.playback.use_current_position = true;
+                profile.playback.random_radius_px = Some(radius);
+                let mut mechanics = PointerMechanics::new(CENTRE, |_| {});
+                mechanics.late_read = late_read;
+                mechanics.goes_back = goes_back;
+                run_profile_with_mechanics(
+                    profile,
+                    PlaybackCancel::new(),
+                    Arc::new(AtomicBool::new(false)),
+                    &mechanics,
+                    |_| Ok(()),
+                )
+                .unwrap();
+                let actions = mechanics.actions.lock();
+                assert_eq!(actions.len(), 10_000);
+                for (index, (_, (x, y))) in actions.iter().enumerate() {
+                    let (dx, dy) = (i64::from(x - CENTRE.0), i64::from(y - CENTRE.1));
+                    assert!(
+                        dx * dx + dy * dy <= i64::from(radius * radius),
+                        "action {index} at {x},{y} with radius {radius}"
+                    );
+                }
+            }
         }
     }
 

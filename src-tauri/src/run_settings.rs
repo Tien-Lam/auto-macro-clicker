@@ -78,11 +78,72 @@ struct HeldButton {
     offset: Point,
 }
 
+/// Where the app put the pointer for the last press.
+#[derive(Clone, Copy)]
 struct PointerPlacement {
-    /// Where the user left the pointer.
+    /// Where the user points, without the random offset.
     anchor: Point,
-    /// Where the last click left it, which differs by the random offset.
+    /// Where the press put the pointer.
     placed: Point,
+    /// Where the pointer was before that. Windows can still report such a
+    /// position for a moment after the press.
+    earlier: [Point; 2],
+    /// The earlier position that was read right after the press, if any.
+    late: Option<Point>,
+}
+
+impl PointerPlacement {
+    /// Where the user points when the pointer is at `actual`. Every movement
+    /// since the last press counts, but the app's own positions do not.
+    fn anchor_at(&self, actual: Point) -> Point {
+        if self.earlier.contains(&actual) {
+            return self.anchor;
+        }
+        // After a late reading it is not certain where the movement began.
+        let origin = match self.late {
+            Some(late) if distance(actual, late) < distance(actual, self.placed) => late,
+            _ => self.placed,
+        };
+        offset_point(self.anchor, difference(actual, origin))
+    }
+}
+
+/// A step that belongs to the current pointer position.
+#[derive(Clone, Copy)]
+pub(crate) struct AtPointer {
+    /// Where the pointer was when it was last read before the input.
+    pub(crate) seen: Point,
+    offset: Point,
+    /// Only for a press with a random distance, which moves the pointer.
+    last: Option<PointerPlacement>,
+}
+
+impl AtPointer {
+    fn anchor(&self, actual: Point) -> Point {
+        self.last
+            .as_ref()
+            .map_or(actual, |last| last.anchor_at(actual))
+    }
+
+    /// The last two different positions before this press. A press that did not
+    /// move the pointer must not push out the one before it.
+    fn earlier(&self) -> [Point; 2] {
+        let Some(last) = &self.last else {
+            return [self.seen; 2];
+        };
+        let mut earlier = last.earlier;
+        for position in [last.placed, self.seen] {
+            if position != earlier[0] {
+                earlier = [position, earlier[0]];
+            }
+        }
+        earlier
+    }
+
+    /// Where the step goes when the pointer is at `actual`.
+    fn point(&self, actual: Point) -> Point {
+        offset_point(self.anchor(actual), self.offset)
+    }
 }
 
 /// Applies the optional settings to one playback.
@@ -95,10 +156,10 @@ pub(crate) struct RunVariation<R> {
     held: Vec<HeldButton>,
     last_press: Option<Press>,
     pointer: Option<PointerPlacement>,
-    /// Where the pointer should be when the placed step is dispatched.
-    expected: Option<Point>,
-    /// Where a press with a random offset goes that is not dispatched yet.
-    pending: Option<Point>,
+    /// The placed step, when it belongs to the pointer position.
+    at_pointer: Option<AtPointer>,
+    /// That step is a press that moves the pointer.
+    moves_pointer: bool,
 }
 
 impl<R: FnMut(u64) -> u64> RunVariation<R> {
@@ -111,8 +172,8 @@ impl<R: FnMut(u64) -> u64> RunVariation<R> {
             held: Vec::new(),
             last_press: None,
             pointer: None,
-            expected: None,
-            pending: None,
+            at_pointer: None,
+            moves_pointer: false,
         }
     }
 
@@ -165,8 +226,8 @@ impl<R: FnMut(u64) -> u64> RunVariation<R> {
         now: Duration,
         pointer: impl FnOnce() -> Result<Point, String>,
     ) -> Result<Option<InputStep>, String> {
-        self.expected = None;
-        self.pending = None;
+        self.at_pointer = None;
+        self.moves_pointer = false;
         if !self.use_current_position && self.radius_px == 0 {
             return Ok(None);
         }
@@ -183,14 +244,19 @@ impl<R: FnMut(u64) -> u64> RunVariation<R> {
                 let offset = held_offset
                     .or(double_click_offset)
                     .unwrap_or_else(|| self.random_offset());
-                let base = if self.use_current_position {
-                    let actual = pointer()?;
-                    self.expected = Some(actual);
-                    self.anchor(actual)
+                let point = if self.use_current_position {
+                    let at_pointer = AtPointer {
+                        seen: pointer()?,
+                        offset,
+                        last: self.pointer,
+                    };
+                    self.at_pointer = Some(at_pointer);
+                    // Without a random distance the app never moves the pointer.
+                    self.moves_pointer = self.radius_px > 0;
+                    at_pointer.point(at_pointer.seen)
                 } else {
-                    recorded
+                    offset_point(recorded, offset)
                 };
-                let point = offset_point(base, offset);
                 self.held.retain(|held| held.button != *button);
                 self.held.push(HeldButton {
                     button: *button,
@@ -203,23 +269,13 @@ impl<R: FnMut(u64) -> u64> RunVariation<R> {
                     at: now,
                     completes_double_click: double_click_offset.is_some(),
                 });
-                // Without a random distance the app never moves the pointer.
-                if self.use_current_position && self.radius_px > 0 {
-                    self.pointer = Some(PointerPlacement {
-                        anchor: base,
-                        placed: point,
-                    });
-                    self.pending = Some(point);
-                }
                 point
             }
             // As with a real mouse, these act wherever the pointer is. Only a
             // press moves it.
             InputStep::MouseUp { button, .. } if self.use_current_position => {
                 self.held.retain(|held| held.button != *button);
-                let actual = pointer()?;
-                self.expected = Some(actual);
-                actual
+                self.stay_at(pointer()?)
             }
             InputStep::MouseUp { button, x, y, .. } => {
                 let held = self
@@ -232,11 +288,7 @@ impl<R: FnMut(u64) -> u64> RunVariation<R> {
                 };
                 offset_point((*x, *y), held.offset)
             }
-            InputStep::Wheel { .. } if self.use_current_position => {
-                let actual = pointer()?;
-                self.expected = Some(actual);
-                actual
-            }
+            InputStep::Wheel { .. } if self.use_current_position => self.stay_at(pointer()?),
             InputStep::MouseMove { x, y, .. } | InputStep::Wheel { x, y, .. } => {
                 // A drag moves as a whole, so its path keeps the press offset.
                 let Some(held) = self.held.last() else {
@@ -255,44 +307,56 @@ impl<R: FnMut(u64) -> u64> RunVariation<R> {
         Ok(Some(at_point(step.clone(), point)))
     }
 
-    /// Where the pointer should be now, for a step placed at the pointer.
-    pub(crate) fn expected_pointer(&self) -> Option<Point> {
-        self.expected
+    fn stay_at(&mut self, seen: Point) -> Point {
+        self.at_pointer = Some(AtPointer {
+            seen,
+            offset: (0, 0),
+            last: None,
+        });
+        seen
     }
 
-    /// Follows the pointer after a press with a random offset. The user had the
-    /// pointer at `seen` just before the input, and it is at `settled` after it.
+    /// How to follow the pointer, when the placed step belongs to its position.
+    pub(crate) fn at_pointer(&self) -> Option<AtPointer> {
+        self.at_pointer
+    }
+
+    /// Remembers where a press put the pointer. The pointer is at `settled`
+    /// after it.
     ///
     /// `on_screen` gives the point where the pointer stops when a random offset
-    /// takes a click past a screen edge. Any other point is the user's movement.
+    /// takes a click past a screen edge. A late reading of an earlier position is
+    /// the app's own too. Any other point is a movement by the user, which
+    /// counts when the next press is placed.
     pub(crate) fn dispatched(
         &mut self,
-        seen: Point,
+        press: AtPointer,
         settled: Point,
-        on_screen: impl FnOnce(Point) -> Point,
+        on_screen: impl Fn(Point) -> Point,
     ) {
-        let (Some(expected), Some(point)) = (self.expected.take(), self.pending.take()) else {
+        self.at_pointer = None;
+        if !std::mem::take(&mut self.moves_pointer) {
             return;
+        }
+        let point = press.point(press.seen);
+        let mut placement = PointerPlacement {
+            anchor: press.anchor(press.seen),
+            placed: point,
+            earlier: press.earlier(),
+            late: None,
         };
-        let moved = difference(seen, expected);
-        let placed = offset_point(point, moved);
-        self.pointer = if within(settled, placed, 1) || within(settled, on_screen(placed), 1) {
-            self.pointer.take().map(|pointer| PointerPlacement {
-                anchor: offset_point(pointer.anchor, moved),
-                placed: settled,
-            })
-        } else {
-            None
-        };
-    }
-
-    /// Where the user points: every movement since the last click counts, but
-    /// the random offset and coordinate rounding of that click do not.
-    fn anchor(&self, actual: Point) -> Point {
-        let Some(pointer) = &self.pointer else {
-            return actual;
-        };
-        offset_point(pointer.anchor, difference(actual, pointer.placed))
+        // The earlier positions come first, because a short random distance can
+        // put the pointer only one pixel away from them.
+        if settled != point {
+            if placement.earlier.contains(&settled) {
+                placement.late = Some(settled);
+            }
+            placement.placed = [point, on_screen(point)]
+                .into_iter()
+                .find(|own| placement.late.is_none() && within(settled, *own, 1))
+                .map_or_else(|| on_screen(point), |_| settled);
+        }
+        self.pointer = Some(placement);
     }
 
     fn double_click_offset(
@@ -337,6 +401,10 @@ pub(crate) fn random_up_to(max: u64) -> u64 {
     bits % max.saturating_add(1)
 }
 
+fn distance(left: Point, right: Point) -> u64 {
+    u64::from(left.0.abs_diff(right.0)) + u64::from(left.1.abs_diff(right.1))
+}
+
 fn within(left: Point, right: Point, distance: u32) -> bool {
     left.0.abs_diff(right.0) <= distance && left.1.abs_diff(right.1) <= distance
 }
@@ -358,33 +426,32 @@ fn difference(left: Point, right: Point) -> Point {
 /// A pointer that never rests is followed this many times before the click.
 const MAX_FOLLOWS: usize = 8;
 
-/// Follows the pointer from `seen`, for a step that was placed at it, until it
-/// has not moved since the target was checked. Returns the step's position and
-/// where the user has the pointer. `check` must refuse a point off the target.
-/// It gets both points, because a random offset must not bring a pointer back
-/// that the user moved off the target.
+/// Follows the pointer until it has not moved since the target was checked.
+/// Returns the step's position and notes the pointer's in `at_pointer`. `check`
+/// must refuse a point off the target. It gets both points, because a random
+/// offset must not bring a pointer back that the user moved off the target.
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
 pub(crate) fn follow_pointer(
-    point: Point,
-    seen: Point,
+    at_pointer: &mut AtPointer,
     mut pointer: impl FnMut() -> Result<Point, String>,
     check: impl Fn(Point) -> Result<(), String>,
-) -> Result<(Point, Point), String> {
+) -> Result<Point, String> {
     let mut actual = pointer()?;
     let mut follows = 1;
     loop {
-        let placed = offset_point(point, difference(actual, seen));
+        let placed = at_pointer.point(actual);
+        at_pointer.seen = actual;
         check(actual)?;
         if placed != actual {
             check(placed)?;
         }
         let checked = std::mem::replace(&mut actual, pointer()?);
         if actual == checked {
-            return Ok((placed, checked));
+            return Ok(placed);
         }
         if follows == MAX_FOLLOWS {
             check(actual)?;
-            return Ok((placed, checked));
+            return Ok(placed);
         }
         follows += 1;
     }
@@ -471,8 +538,8 @@ mod tests {
 
     /// Ends a step during which the user did not move the pointer.
     fn settled<R: FnMut(u64) -> u64>(variation: &mut RunVariation<R>, actual: Point) {
-        let seen = variation.expected_pointer().unwrap_or(actual);
-        variation.dispatched(seen, actual, |point| (point.0.max(0), point.1.max(0)));
+        let at_pointer = variation.at_pointer().unwrap();
+        variation.dispatched(at_pointer, actual, |point| (point.0.max(0), point.1.max(0)));
     }
 
     #[test]
@@ -679,6 +746,36 @@ mod tests {
     }
 
     #[test]
+    fn a_move_after_a_late_reading_counts_from_the_nearest_own_position() {
+        let settings = config(|config| {
+            config.use_current_position = true;
+            config.random_radius_px = Some(20);
+        });
+        // The pointer really stayed at (100, 100), or only the reading was late.
+        for (moved_to, expected) in [((103, 100), (123, 100)), ((123, 100), (123, 100))] {
+            // Draws the right edge of the circle, so the offset is (20, 0).
+            let mut turn = 0;
+            let mut variation = RunVariation::new(&settings, |max| {
+                turn += 1;
+                if turn % 2 == 1 {
+                    max
+                } else {
+                    max / 2
+                }
+            });
+            let press = placed(&mut variation, &down(0, 0), 0, (100, 100));
+            assert_eq!(press, (120, 100));
+            settled(&mut variation, (100, 100));
+            variation.begin_run();
+            assert_eq!(
+                placed(&mut variation, &down(0, 0), 0, moved_to),
+                expected,
+                "{moved_to:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_move_during_the_click_is_not_taken_for_a_screen_edge() {
         let settings = config(|config| config.use_current_position = true);
         let mut variation = RunVariation::new(&settings, |max| max);
@@ -723,6 +820,22 @@ mod tests {
         assert_eq!(placed(&mut variation, &down(0, 0), 0, (0, 47)), (-2, 47));
     }
 
+    /// Follows the pointer for a press at `point` that was placed at `seen`.
+    fn follow(
+        point: Point,
+        seen: Point,
+        pointer: impl FnMut() -> Result<Point, String>,
+        check: impl Fn(Point) -> Result<(), String>,
+    ) -> Result<(Point, Point), String> {
+        let mut at_pointer = AtPointer {
+            seen,
+            offset: difference(point, seen),
+            last: None,
+        };
+        let point = follow_pointer(&mut at_pointer, pointer, check)?;
+        Ok((point, at_pointer.seen))
+    }
+
     #[test]
     fn a_random_offset_never_brings_the_pointer_back_into_the_target() {
         let check = |point: Point| {
@@ -733,12 +846,12 @@ mod tests {
             }
         };
         // The user is 60 pixels off the target, and the offset would undo that.
-        assert!(follow_pointer((480, 0), (560, 0), || Ok((560, 0)), check).is_err());
-        assert!(follow_pointer((400, 0), (480, 0), || Ok((560, 0)), check).is_err());
+        assert!(follow((480, 0), (560, 0), || Ok((560, 0)), check).is_err());
+        assert!(follow((400, 0), (480, 0), || Ok((560, 0)), check).is_err());
         // An offset may not leave the target either.
-        assert!(follow_pointer((510, 0), (480, 0), || Ok((480, 0)), check).is_err());
+        assert!(follow((510, 0), (480, 0), || Ok((480, 0)), check).is_err());
         assert_eq!(
-            follow_pointer((470, 0), (480, 0), || Ok((490, 0)), check),
+            follow((470, 0), (480, 0), || Ok((490, 0)), check),
             Ok(((480, 0), (490, 0)))
         );
     }
@@ -755,10 +868,7 @@ mod tests {
             checked.borrow_mut().push(point);
             Ok(())
         };
-        assert_eq!(
-            follow_pointer((0, 0), (0, 0), read, check),
-            Ok(((30, 0), (30, 0)))
-        );
+        assert_eq!(follow((0, 0), (0, 0), read, check), Ok(((30, 0), (30, 0))));
         assert_eq!(*checked.borrow(), [(10, 0), (20, 0), (30, 0)]);
 
         // A pointer that never rests fails the run only when it leaves the target.
@@ -775,7 +885,7 @@ mod tests {
                     Err("off target".to_string())
                 }
             };
-            let result = follow_pointer((0, 0), (0, 0), read, check);
+            let result = follow((0, 0), (0, 0), read, check);
             assert_eq!(result.is_ok(), allowed);
         }
     }

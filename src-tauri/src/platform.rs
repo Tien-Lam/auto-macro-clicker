@@ -543,16 +543,16 @@ pub(crate) fn nearest_screen_point(point: (i32, i32)) -> (i32, i32) {
 }
 
 /// Like `play_step`, for a pointer action whose position came from the pointer
-/// itself. The user may be moving it, so that is not a reason to refuse. `seen`
-/// is where the pointer was then, and becomes where it was at dispatch.
+/// itself. The user may be moving it, so that is not a reason to refuse.
+/// `pointer` gets the position that it had at dispatch.
 #[cfg(windows)]
 pub(crate) fn play_step_at_pointer(
     target: &TargetSpec,
     step: &InputStep,
-    seen: &mut (i32, i32),
+    pointer: &mut crate::run_settings::AtPointer,
     is_cancelled: &dyn Fn() -> bool,
 ) -> Result<bool, DispatchError> {
-    selected::play_step_at_pointer(target, step, seen, is_cancelled)
+    selected::play_step_at_pointer(target, step, pointer, is_cancelled)
         .map_err(DispatchError::definitely_not_dispatched)
 }
 
@@ -560,7 +560,7 @@ pub(crate) fn play_step_at_pointer(
 pub(crate) fn play_step_at_pointer(
     target: &TargetSpec,
     step: &InputStep,
-    _seen: &mut (i32, i32),
+    _pointer: &mut crate::run_settings::AtPointer,
     is_cancelled: &dyn Fn() -> bool,
 ) -> Result<bool, DispatchError> {
     play_step(target, step, is_cancelled)

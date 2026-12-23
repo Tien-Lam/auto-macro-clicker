@@ -32,7 +32,7 @@ use crate::{
         DispatchError, InputBackend, PermissionBackend, PlatformPayloadBackend, RecorderBackend,
         TargetBackend,
     },
-    run_settings::{at_point, follow_pointer},
+    run_settings::{at_point, follow_pointer, AtPointer},
     schema_v2::{validate_backend_platform_payload, MacroPlatform, SchemaV2PlatformPayload},
 };
 
@@ -1396,7 +1396,7 @@ pub(crate) fn nearest_screen_point((x, y): (i32, i32)) -> (i32, i32) {
 pub(crate) fn play_step_at_pointer(
     target: &TargetSpec,
     step: &InputStep,
-    seen: &mut (i32, i32),
+    pointer: &mut AtPointer,
     is_cancelled: impl Fn() -> bool,
 ) -> Result<bool, String> {
     let input = match step {
@@ -1407,9 +1407,6 @@ pub(crate) fn play_step_at_pointer(
     };
 
     before_play_step(target, step)?;
-    let Some(point) = mouse_point_for_step(step) else {
-        return play_step(target, step, is_cancelled);
-    };
     let ensure_target = |point| match target {
         TargetSpec::Window {
             hwnd,
@@ -1422,13 +1419,12 @@ pub(crate) fn play_step_at_pointer(
         }
         _ => Ok(()),
     };
-    let (point, user_point) = follow_pointer(point, *seen, cursor_position, ensure_target)?;
+    let point = follow_pointer(pointer, cursor_position, ensure_target)?;
     if is_cancelled() {
         return Ok(false);
     }
-    *seen = user_point;
 
-    if point != user_point {
+    if point != pointer.seen {
         if unsafe { SetCursorPos(point.0, point.1) } == 0 {
             return Err(last_os_error("SetCursorPos"));
         }

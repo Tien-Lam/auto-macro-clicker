@@ -140,7 +140,9 @@ export function SimpleClickerPanel({ selected, disabled, onCreate, onUpdate }: {
         {number("Random distance (px)", "randomRadius", 0, MAX_RANDOM_RADIUS_PX)}
       </div>
       <p className="playback-help">
-        {form.atPointer && "Use the start delay to move the pointer from Run to the place to click. "}
+        {form.atPointer
+          ? "Use the start delay to move the pointer from Run to the place to click. "
+          : "Keep the mouse still while it clicks: moving it can stop the run. "}
         Each click also takes time to check, so very short intervals run slower than set.
         Ctrl+Alt+Esc always stops clicking.
         {current && selected.playback.durationMs ? " The Stop after limit of this macro also ends it." : ""}
