@@ -992,4 +992,62 @@ mod windows_tests {
             .unwrap_err()
             .contains("cancelled"));
     }
+
+    /// Run this after changing the engine, its model or the picture cleanup:
+    /// `cargo test --release --lib text_recognition -- --ignored --nocapture`
+    #[test]
+    #[ignore = "accuracy measurement over 960 pictures"]
+    fn small_text_in_common_fonts_is_read_accurately() {
+        let samples = [
+            ("Gold: 1,234", Some(1234.0)),
+            ("HP 73/100", None),
+            ("Inventory full", None),
+            ("99%", Some(99.0)),
+            ("7", Some(7.0)),
+            ("42", Some(42.0)),
+            ("-15", Some(-15.0)),
+            ("3.14", Some("3.14".parse().unwrap())),
+            ("12:45", None),
+            ("Level 8", Some(8.0)),
+            ("Connection lost", None),
+            ("OK", None),
+            ("$1,299.50", Some(1299.5)),
+            ("Save changes?", None),
+            ("0", Some(0.0)),
+            ("Wave 101", Some(101.0)),
+        ];
+        let bare = |text: &str| text.split_whitespace().collect::<String>();
+        let (mut total, mut right, mut numbers, mut refused) = (0, 0, 0, 0);
+        let (mut misread, mut wrong_numbers) = (Vec::new(), Vec::new());
+        let start = std::time::Instant::now();
+        for font in ["Segoe UI", "Consolas", "Arial", "Tahoma"] {
+            for height in [12, 14, 16, 20, 28] {
+                // Black on white, light grey on dark grey and yellow on dark red.
+                for (ink, paper) in [(0, 0xFFFFFF), (0xE8E8E8, 0x202020), (0x66E0FF, 0x1F1F7A)] {
+                    for (sample, value) in samples {
+                        let frame = drawn(sample, font, height, ink, paper);
+                        let text = recognize(&frame, &|| false).unwrap();
+                        total += 1;
+                        if bare(&text.text()) == bare(sample) {
+                            right += 1;
+                        } else {
+                            misread.push((sample, text.text(), font, height));
+                        }
+                        let Some(value) = value else { continue };
+                        numbers += 1;
+                        match text.number(Position::Only, DecimalMark::Point) {
+                            Ok(number) if number.value == value => {}
+                            Ok(number) => wrong_numbers.push((sample, number.value, font, height)),
+                            Err(_) => refused += 1,
+                        }
+                    }
+                }
+            }
+        }
+        println!("{right} of {total} right in {:?}", start.elapsed());
+        println!("{refused} of {numbers} numbers refused, wrong: {wrong_numbers:?}");
+        println!("misread: {misread:?}");
+        assert!(wrong_numbers.is_empty());
+        assert!(right * 100 >= total * 95);
+    }
 }
