@@ -2649,3 +2649,7 @@ mod tests {
         assert!(error.contains("no longer matches the selected process instance"));
     }
 }
+#[cfg(test)]
+pub(crate) fn probe_identity() -> (String, String) {
+    process_identity(std::process::id()).map(|i| (i.exe_path, i.started_at)).unwrap()
+}

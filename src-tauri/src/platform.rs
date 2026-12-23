@@ -951,3 +951,5 @@ mod tests {
             .contains("refuses windows macro payload"));
     }
 }
+#[cfg(all(test, windows))]
+pub(crate) use selected::probe_identity;
