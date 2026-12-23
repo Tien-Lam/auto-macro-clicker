@@ -411,7 +411,7 @@ fn native_harness_refuses_window_target_mouse_point_outside_target() {
         .expect_err("mouse step outside the selected target should be refused");
 
     assert!(
-        error.contains("refusing to inject") && error.contains("mouse point 0,0 is outside target"),
+        error.contains("Playback stopped before") && error.contains("the point 0,0 is not on"),
         "route-guard error should explain that the mouse point is outside the target, got: {error}"
     );
 
@@ -725,7 +725,7 @@ fn native_harness_releases_held_key_and_stops_if_foreground_lost_before_recorded
         .expect_err("foreground loss before a recorded held release should stop playback");
 
     assert!(
-        error.contains("KeyUp") && error.contains("is not foreground"),
+        error.contains("releasing") && error.contains("is no longer in front"),
         "foreground-loss error should point at the recorded held release step, got: {error}"
     );
 
@@ -878,7 +878,7 @@ fn native_harness_refuses_to_inject_after_foreground_loss() {
         .expect_err("foreground loss should stop playback before SendInput runs");
 
     assert!(
-        error.contains("refusing to inject") && error.contains("is not foreground"),
+        error.contains("Playback stopped before") && error.contains("is no longer in front"),
         "foreground-loss error should explain why injection was refused, got: {error}"
     );
 
