@@ -19,7 +19,6 @@ use std::{
 const MAX_PIXELS: usize = 16_000_000;
 const MAX_REFERENCE_PIXELS: usize = 262_144;
 const MAX_STORE_BYTES: u64 = 64 * 1024 * 1024;
-const MATCH_BUDGET: usize = 80_000_000;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -348,78 +347,6 @@ pub(crate) struct MatchResult {
     pub x: Option<i32>,
     pub y: Option<i32>,
 }
-/// Exhaustive translation-only search. Early rejection is an exact lower bound
-/// on RGB error. Budget exhaustion is an error, never a negative match.
-pub(crate) fn match_reference(
-    frame: &Raster,
-    reference: &Raster,
-    threshold: u8,
-    cancelled: &dyn Fn() -> bool,
-) -> Result<MatchResult, String> {
-    let pixels = frame.rect.validate()?;
-    if frame.rgba.len() != pixels * 4 {
-        return Err("capture returned invalid pixel data".into());
-    }
-    let w = reference.rect.width as usize;
-    let h = reference.rect.height as usize;
-    if w > frame.rect.width as usize || h > frame.rect.height as usize {
-        return Err("reference is larger than the search area".into());
-    }
-    let limit = (100 - threshold as u64) * 255 * 3 * w as u64 * h as u64;
-    let mut budget = MATCH_BUDGET;
-    for y in 0..=frame.rect.height as usize - h {
-        for x in 0..=frame.rect.width as usize - w {
-            if cancelled() {
-                return Err("visual evaluation cancelled".into());
-            }
-            let mut error = 0u64;
-            let mut opaque = true;
-            'candidate: for ry in 0..h {
-                for rx in 0..w {
-                    if budget == 0 {
-                        return Err(
-                            "visual search budget exceeded; use a smaller region or reference"
-                                .into(),
-                        );
-                    }
-                    budget -= 1;
-                    let a = ((y + ry) * frame.rect.width as usize + x + rx) * 4;
-                    let b = (ry * w + rx) * 4;
-                    if frame.rgba[a + 3] != 255 {
-                        opaque = false;
-                        break 'candidate;
-                    }
-                    for channel in 0..3 {
-                        error +=
-                            frame.rgba[a + channel].abs_diff(reference.rgba[b + channel]) as u64;
-                    }
-                    if error * 100 > limit {
-                        break 'candidate;
-                    }
-                    if budget.is_multiple_of(4096) && cancelled() {
-                        return Err("visual evaluation cancelled".into());
-                    }
-                }
-            }
-            if opaque && error * 100 <= limit {
-                return Ok(MatchResult {
-                    matched: true,
-                    similarity_percent: Some(
-                        100.0 - error as f64 * 100.0 / (255.0 * 3.0 * w as f64 * h as f64),
-                    ),
-                    x: Some(frame.rect.x + x as i32),
-                    y: Some(frame.rect.y + y as i32),
-                });
-            }
-        }
-    }
-    Ok(MatchResult {
-        matched: false,
-        similarity_percent: None,
-        x: None,
-        y: None,
-    })
-}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "platform", rename_all = "lowercase", deny_unknown_fields)]
@@ -663,32 +590,6 @@ mod tests {
             },
             rgba: pixels.iter().flatten().copied().collect(),
         }
-    }
-    #[test]
-    fn exact_translation_negative_threshold_and_cancellation() {
-        let reference = raster(1, &[[100, 100, 100, 255]]);
-        let frame = raster(2, &[[0, 0, 0, 255], [100, 100, 100, 255]]);
-        let result = match_reference(&frame, &reference, 100, &|| false).unwrap();
-        assert!(result.matched);
-        assert_eq!(result.x, Some(-4));
-        assert_eq!(result.similarity_percent, Some(100.0));
-        let frame = raster(1, &[[90, 90, 90, 255]]);
-        assert!(
-            !match_reference(&frame, &reference, 97, &|| false)
-                .unwrap()
-                .matched
-        );
-        assert!(
-            match_reference(&frame, &reference, 96, &|| false)
-                .unwrap()
-                .matched
-        );
-        assert!(match_reference(&frame, &reference, 96, &|| true).is_err());
-        assert!(
-            !match_reference(&raster(1, &[[100, 100, 100, 0]]), &reference, 1, &|| false)
-                .unwrap()
-                .matched
-        );
     }
     #[test]
     fn strict_reference_and_forward_only_branches() {
