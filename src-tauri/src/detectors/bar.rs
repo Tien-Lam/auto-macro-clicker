@@ -151,9 +151,10 @@ impl BarDetector {
             }
         }
         let (misfits, end) = best;
-        // Nothing is filled. That is 0% only if the start of the bar is seen to
-        // be empty: anything else there could be hiding the last of the fill.
-        if end == 0 && (self.empty_color.is_none() || !empty(&lines[0])) {
+        // This is 0% only if the start of the bar is seen to be empty and no
+        // line is filled: anything else there could be hiding the last of the fill.
+        if end == 0 && (self.empty_color.is_none() || !empty(&lines[0]) || lines.iter().any(filled))
+        {
             let start = match self.direction {
                 Direction::Right | Direction::Down => 0,
                 Direction::Left | Direction::Up => length - 1,
@@ -275,6 +276,7 @@ mod tests {
     fn something_unknown_at_the_start_is_not_an_empty_bar() {
         let reason = percent(true, &[(10, TEXT), (90, EMPTY)]).unwrap_err();
         assert!(reason.ends_with("shows #ffffff"), "{reason}");
+        assert!(percent(true, &[(5, EMPTY), (5, FULL), (90, EMPTY)]).is_err());
         let pixels = row(&[(90, EMPTY), (10, TEXT)]);
         for (direction, width) in [(Direction::Left, 100), (Direction::Up, 1)] {
             let result = detector(direction, false).measure(&frame(width, &pixels), &|| false);

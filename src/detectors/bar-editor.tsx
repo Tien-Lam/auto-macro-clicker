@@ -10,7 +10,7 @@ export function BarDetectorEditor({ detector, area, onChange }: { detector: BarD
   return <>
     <p className="inline-help">Bar area: {rect.x}, {rect.y}, {rect.width} × {rect.height}</p>
     <button className="secondary-button" type="button" onClick={() => onChange({ ...detector, scope: { kind: "region", rect: area } })}>Use capture area as the bar</button>
-    <p className="playback-help">Cover only the inside of the bar, from its empty end to its full end.</p>
+    <p className="playback-help">Cover only the inside of the bar, from its empty end to its full end. Leave out any border.</p>
     <label className="field"><span>Bar fills towards</span><select value={detector.direction} onChange={(event) => onChange({ ...detector, direction: event.target.value as BarDirection })}><option value="right">The right</option><option value="left">The left</option><option value="up">The top</option><option value="down">The bottom</option></select></label>
     <ColorField label="Filled color" value={detector.color} onChange={(color) => onChange({ ...detector, color })} />
     <label className="toggle"><input type="checkbox" checked={emptyColor !== undefined} aria-describedby={emptyHelpId} onChange={(event) => onChange(event.target.checked ? { ...detector, emptyColor: detector.color === "#808080" ? "#404040" : "#808080" } : withoutEmptyColor)} />Also check the empty color</label>
