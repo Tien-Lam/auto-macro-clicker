@@ -14,6 +14,7 @@ use parking_lot::Mutex;
 use uuid::Uuid;
 use windows_sys::Win32::{
     Foundation::{CloseHandle, BOOL, FILETIME, HWND, LPARAM, LRESULT, POINT, TRUE, WPARAM},
+    Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED},
     System::Threading::{
         GetCurrentThreadId, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW,
         PROCESS_QUERY_LIMITED_INFORMATION,
@@ -114,7 +115,6 @@ struct RecordingCapture {
     macro_id: String,
     session_id: String,
     steps: Vec<InputStep>,
-    error: Option<String>,
 }
 
 struct HookThread {
@@ -133,7 +133,7 @@ struct RecordingContext {
     session_id: String,
     preview: CallbackIngress<InputStep>,
     interruption: CallbackIngress<String>,
-    error: Option<String>,
+    stopped_early: bool,
     started_at: Instant,
     recorded_elapsed_ms: u64,
     steps: Vec<InputStep>,
@@ -141,13 +141,11 @@ struct RecordingContext {
 
 impl RecordingContext {
     fn append(&mut self, step: InputStep, now: Instant) {
-        if self.error.is_some() {
+        if self.stopped_early {
             return;
         }
         if self.steps.len() >= MAX_RECORDED_STEPS {
-            self.interrupt(format!(
-                "recording stopped accepting input after {MAX_RECORDED_STEPS} steps; discard it and record a shorter sequence"
-            ));
+            self.interrupt(format!("the {MAX_RECORDED_STEPS} step limit was reached"));
             return;
         }
 
@@ -164,17 +162,19 @@ impl RecordingContext {
 
         if let Err(error) = self.preview.try_enqueue(step) {
             self.interrupt(match error {
-                CallbackEnqueueError::Full =>
-                    "recording preview queue overflowed; discard the recording and retry".into(),
-                CallbackEnqueueError::Closed =>
-                    "recording preview delivery stopped unexpectedly; discard the recording and retry".into(),
+                CallbackEnqueueError::Full => {
+                    "input arrived faster than the preview could show it".into()
+                }
+                CallbackEnqueueError::Closed => "the recording preview stopped unexpectedly".into(),
             });
         }
     }
 
-    fn interrupt(&mut self, error: String) {
-        self.error = Some(error.clone());
-        let _ = self.interruption.try_enqueue(error);
+    /// Stop accepting input but keep what was captured. `steps` is always a
+    /// complete, ordered prefix, so the user can still finish and save it.
+    fn interrupt(&mut self, reason: String) {
+        self.stopped_early = true;
+        let _ = self.interruption.try_enqueue(reason);
     }
 }
 
@@ -207,7 +207,7 @@ impl Recorder {
             session_id: session_id.clone(),
             preview,
             interruption,
-            error: None,
+            stopped_early: false,
             started_at: Instant::now(),
             recorded_elapsed_ms: 0,
             steps: Vec::new(),
@@ -297,7 +297,6 @@ impl Recorder {
                 macro_id: context.macro_id,
                 session_id: context.session_id,
                 steps: context.steps,
-                error: context.error,
             })
             .ok_or_else(|| "recording context was unavailable during stop".to_string())?;
 
@@ -361,9 +360,6 @@ impl Recorder {
                 "recording belongs to macro '{}', not '{}'",
                 context.macro_id, expected_macro_id
             ));
-        }
-        if let Some(error) = &context.error {
-            return Err(error.clone());
         }
         Ok(context.steps.clone())
     }
@@ -481,9 +477,6 @@ impl RecordingCapture {
                 "recording belongs to macro '{}', not '{}'; select the original macro or discard the recording",
                 self.macro_id, expected_macro_id
             ));
-        }
-        if let Some(error) = &self.error {
-            return Err(error.clone());
         }
         Ok(self.steps.clone())
     }
@@ -762,8 +755,36 @@ impl InputBackend for Backend {
     }
 }
 
-unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+unsafe fn is_selectable_target(hwnd: HWND) -> bool {
     if IsWindowVisible(hwnd) == 0 || GetWindowTextLengthW(hwnd) == 0 {
+        return false;
+    }
+    // The desktop is a visible titled window but can never be a target.
+    if hwnd == GetShellWindow() {
+        return false;
+    }
+    let mut process_id = 0u32;
+    GetWindowThreadProcessId(hwnd, &mut process_id);
+    if process_id == std::process::id() {
+        return false;
+    }
+    if GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW != 0 {
+        return false;
+    }
+    // DWM cloaks suspended Store apps and windows on other virtual desktops
+    // while they still count as visible. Keep the window if DWM cannot answer.
+    let mut cloaked = 0u32;
+    let known = DwmGetWindowAttribute(
+        hwnd,
+        DWMWA_CLOAKED as u32,
+        (&mut cloaked as *mut u32).cast(),
+        size_of::<u32>() as u32,
+    ) == 0;
+    !(known && cloaked != 0)
+}
+
+unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    if !is_selectable_target(hwnd) {
         return TRUE;
     }
 
@@ -1545,7 +1566,7 @@ mod tests {
                 session_id: "session-owned".into(),
                 preview,
                 interruption,
-                error: None,
+                stopped_early: false,
                 started_at: Instant::now(),
                 recorded_elapsed_ms: 0,
                 steps: Vec::new(),
@@ -1569,16 +1590,19 @@ mod tests {
         .unwrap()
     }
 
-    fn assert_context_error_blocks_finalization(context: &RecordingContext) {
+    fn assert_early_stop_keeps_captured_steps(context: &RecordingContext) {
         let capture = RecordingCapture {
             macro_id: context.macro_id.clone(),
             session_id: context.session_id.clone(),
             steps: context.steps.clone(),
-            error: context.error.clone(),
         };
+        assert!(context.stopped_early);
         assert_eq!(
-            capture.steps_for(&context.macro_id).unwrap_err(),
-            *context.error.as_ref().unwrap()
+            capture
+                .steps_for_finalization(&context.macro_id, &context.session_id)
+                .unwrap()
+                .len(),
+            context.steps.len()
         );
     }
 
@@ -1602,7 +1626,7 @@ mod tests {
             1_000
         );
         assert_eq!(context.recorded_elapsed_ms, 1_000);
-        assert!(context.error.is_none());
+        assert!(!context.stopped_early);
         assert_eq!(interruption_rx.try_recv(), Err(mpsc::TryRecvError::Empty));
     }
 
@@ -1622,12 +1646,12 @@ mod tests {
             context.steps.iter().map(InputStep::delay_ms).sum::<u64>(),
             100
         );
-        assert!(context.error.is_none());
+        assert!(!context.stopped_early);
         assert_eq!(interruption_rx.try_recv(), Err(mpsc::TryRecvError::Empty));
     }
 
     #[test]
-    fn recording_full_preview_queue_interrupts_once_and_blocks_further_capture() {
+    fn recording_full_preview_queue_interrupts_once_and_keeps_captured_steps() {
         let (mut context, preview_rx, interruption_rx) = owned_recording_context(1);
         let started_at = context.started_at;
         context.append(recorded_move(), started_at);
@@ -1636,10 +1660,9 @@ mod tests {
         let error = interruption_rx
             .try_recv()
             .expect("full queue must interrupt recording");
-        assert!(error.contains("preview queue overflowed"));
-        assert_eq!(context.error.as_ref(), Some(&error));
+        assert!(error.contains("faster than the preview"));
         assert_eq!(context.steps.len(), 2);
-        assert_context_error_blocks_finalization(&context);
+        assert_early_stop_keeps_captured_steps(&context);
 
         preview_rx.try_recv().unwrap();
         context.append(recorded_move(), started_at + Duration::from_millis(2));
@@ -1653,7 +1676,7 @@ mod tests {
     }
 
     #[test]
-    fn recording_closed_preview_queue_interrupts_and_blocks_further_capture() {
+    fn recording_closed_preview_queue_interrupts_and_keeps_captured_steps() {
         let (mut context, preview_rx, interruption_rx) = owned_recording_context(1);
         let started_at = context.started_at;
         drop(preview_rx);
@@ -1662,9 +1685,8 @@ mod tests {
         let error = interruption_rx
             .try_recv()
             .expect("closed queue must interrupt recording");
-        assert!(error.contains("preview delivery stopped unexpectedly"));
-        assert_eq!(context.error.as_ref(), Some(&error));
-        assert_context_error_blocks_finalization(&context);
+        assert!(error.contains("preview stopped unexpectedly"));
+        assert_early_stop_keeps_captured_steps(&context);
 
         context.append(recorded_move(), started_at + Duration::from_millis(1));
         assert_eq!(context.steps.len(), 1);
@@ -1684,16 +1706,15 @@ mod tests {
                 .try_recv()
                 .expect("all accepted steps are previewed");
         }
-        assert!(context.error.is_none());
+        assert!(!context.stopped_early);
         assert_eq!(context.steps.len(), MAX_RECORDED_STEPS);
 
         context.append(recorded_move(), started_at + Duration::from_secs(1));
         let error = interruption_rx
             .try_recv()
             .expect("step limit must interrupt recording");
-        assert!(error.contains(&format!("after {MAX_RECORDED_STEPS} steps")));
-        assert_eq!(context.error.as_ref(), Some(&error));
-        assert_context_error_blocks_finalization(&context);
+        assert!(error.contains(&format!("{MAX_RECORDED_STEPS} step limit")));
+        assert_early_stop_keeps_captured_steps(&context);
 
         context.append(recorded_move(), started_at + Duration::from_secs(2));
         assert_eq!(context.steps.len(), MAX_RECORDED_STEPS);
@@ -2099,7 +2120,6 @@ mod tests {
             macro_id: "macro-1".into(),
             session_id: "session-1".into(),
             steps: steps.clone(),
-            error: None,
         });
         assert!(draft.is_pending());
         let pending = draft.get().unwrap();
@@ -2112,7 +2132,6 @@ mod tests {
             macro_id: "macro-1".into(),
             session_id: "session-2".into(),
             steps: Vec::new(),
-            error: None,
         });
         draft.clear();
         assert!(!draft.is_pending());
@@ -2124,7 +2143,6 @@ mod tests {
             macro_id: "macro-1".into(),
             session_id: "session-1".into(),
             steps: Vec::new(),
-            error: None,
         };
 
         assert!(capture.steps_for("macro-1").is_ok());
@@ -2136,12 +2154,20 @@ mod tests {
     }
 
     #[test]
+    fn target_list_never_offers_this_process() {
+        for target in list_targets().unwrap() {
+            if let TargetWindow::Windows { process_id, .. } = target {
+                assert_ne!(process_id, std::process::id());
+            }
+        }
+    }
+
+    #[test]
     fn captured_recording_rejects_a_stale_session_identity() {
         let capture = RecordingCapture {
             macro_id: "macro-1".into(),
             session_id: "session-2".into(),
             steps: Vec::new(),
-            error: None,
         };
 
         assert!(capture
@@ -2152,24 +2178,6 @@ mod tests {
             .expect_err("stale finalization must not consume a newer recording");
         assert!(error.contains("session-1"));
         assert!(error.contains("session-2"));
-    }
-
-    #[test]
-    fn captured_recording_preserves_callback_overflow_as_a_fail_closed_error() {
-        let capture = RecordingCapture {
-            macro_id: "macro-1".into(),
-            session_id: "session-1".into(),
-            steps: vec![InputStep::Wait {
-                id: "captured-before-overflow".into(),
-                enabled: true,
-                delay_ms: 0,
-                duration_ms: 1,
-            }],
-            error: Some("recording preview queue overflowed".into()),
-        };
-
-        let error = capture.steps_for("macro-1").unwrap_err();
-        assert!(error.contains("queue overflowed"));
     }
 
     #[test]
@@ -2184,7 +2192,6 @@ mod tests {
                 delay_ms: 5,
                 duration_ms: 10,
             }],
-            error: None,
         });
 
         let steps = recorder.preview_steps_for("macro-a").unwrap();
