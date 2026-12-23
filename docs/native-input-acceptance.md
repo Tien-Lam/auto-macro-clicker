@@ -36,12 +36,13 @@ behavior; a condition reached while input is held must fail and release it.
 
 Open the screen picker from a mouse step on a desktop with several displays, one
 at a negative position and with different scaling. Confirm that the app hides,
+a second click right after the button does not reach the window behind the app,
 the instructions, magnifier and crosshair are readable on every display, and a
 picked point matches where playback then clicks. Pick a capture area for a
 visual condition and confirm the reference shows exactly that area. Repeat with the arrow keys,
 Tab and Enter only. Confirm that Esc, `Ctrl+Alt+Esc`, Alt+Tab and disconnecting a
 display each close the picker without changing the step, that the app window
-returns to the front in its earlier size, and that a held Enter or Esc does
+comes back in its earlier size (behind the other window after Alt+Tab), and that a held Enter or Esc does
 nothing to the step editor. The picker must refuse to open while a macro records
 or plays, and macro triggers must not start a run while it is open.
 

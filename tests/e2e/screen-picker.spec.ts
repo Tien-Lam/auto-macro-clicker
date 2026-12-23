@@ -34,6 +34,17 @@ test("a cancelled or failed pick keeps the typed position", async ({ page }) => 
   await expect(page.getByLabel("X coordinate")).toHaveValue("7");
 });
 
+test("a pick that finishes after the editor closed changes nothing", async ({ page }) => {
+  await editFirstStep(page, "?mockScreenPickDelay=1");
+  await pickPoint(page).click();
+  await expect(page.getByRole("button", { name: "Picking on screen…" })).toHaveAttribute("aria-disabled", "true");
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(700);
+  await expect(page.getByRole("dialog", { name: "Edit step" })).toHaveCount(0);
+  await page.getByLabel("Edit step 1", { exact: true }).click();
+  await expect(page.getByLabel("X coordinate")).toHaveValue("840");
+});
+
 test("only steps with a position offer the picker", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "Place insertion cursor at end", exact: true }).click();
@@ -70,7 +81,6 @@ test("the picker control is accessible and fits at the minimum window size", asy
   expect(await dialog.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
   const results = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze();
   expect(results.violations).toEqual([]);
-  await page.screenshot({ path: "/tmp/editor.png" });
 });
 
 test("fills a condition's capture area and captures it", async ({ page }) => {

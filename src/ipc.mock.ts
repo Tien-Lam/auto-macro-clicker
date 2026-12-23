@@ -547,6 +547,7 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       if (mockPlayback.state !== "idle" || mockRecordingMacroId || mockFinalCandidateRecording.active) throw new Error("Stop recording and playback first");
       if (mockQuery.has("mockScreenPickFailure")) throw new Error("cannot copy the desktop");
       if (mockQuery.has("mockScreenPickCancelled")) return null as T;
+      if (mockQuery.has("mockScreenPickDelay")) await new Promise((resolve) => setTimeout(resolve, 500));
       const selections: Record<ScreenPickMode, ScreenSelection> = {
         point: { kind: "point", x: -1200, y: 340 },
         area: { kind: "area", rect: { x: -1200, y: 340, width: 80, height: 40 } },

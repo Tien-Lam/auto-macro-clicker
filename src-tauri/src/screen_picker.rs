@@ -384,12 +384,11 @@ mod native {
         cell::Cell,
         mem::{size_of, zeroed},
         ptr::{null, null_mut},
-        thread,
         time::{Duration, Instant},
     };
     use windows_sys::Win32::{
         Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
-        Graphics::Gdi::*,
+        Graphics::{Dwm::DwmFlush, Gdi::*},
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             HiDpi::{
@@ -411,6 +410,7 @@ mod native {
     const MAX_DESKTOP_PIXELS: i64 = 64 * 1024 * 1024;
     const CELLS: i32 = 15;
     const CANCELLED: &str = "screen picker cancelled";
+    const DISPLAYS_CHANGED: &str = "the displays changed while picking; try again";
 
     const BLACK: COLORREF = 0x0000_0000;
     const WHITE: COLORREF = 0x00FF_FFFF;
@@ -464,21 +464,24 @@ mod native {
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Option<Selection>, String> {
         let _dpi = DpiAware::enter()?;
+        // Take the foreground while this app still has it. Once the app is
+        // hidden, Windows may refuse, and clicks would reach other programs.
+        let shield = Shield::open(mode)?;
         let app = HiddenApp::hide(app_window)?;
-        let deadline = Instant::now() + SETTLE;
-        while Instant::now() < deadline {
-            if cancelled() {
-                return Err(CANCELLED.into());
-            }
-            thread::sleep(Duration::from_millis(10));
+        if !shield.wait(SETTLE, cancelled)? {
+            return Ok(None);
         }
-        let desktop = Desktop::capture()?;
-        let overlay = Overlay::open(&desktop, mode)?;
-        let result = overlay.run(cancelled);
+        let desktop = shield.capture()?;
+        let result = Overlay {
+            hwnd: shield.0,
+            desktop: &desktop,
+            mode,
+        }
+        .run(cancelled);
         // Show the app while the picker still owns the foreground. Otherwise
         // Windows gives focus to another program.
         drop(app);
-        drop(overlay);
+        drop(shield);
         result
     }
 
@@ -557,6 +560,18 @@ mod native {
         1
     }
 
+    /// Position and size of the rectangle around every display.
+    fn desktop_bounds() -> (i32, i32, i32, i32) {
+        unsafe {
+            (
+                GetSystemMetrics(SM_XVIRTUALSCREEN),
+                GetSystemMetrics(SM_YVIRTUALSCREEN),
+                GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                GetSystemMetrics(SM_CYVIRTUALSCREEN),
+            )
+        }
+    }
+
     struct Desktop {
         x: i32,
         y: i32,
@@ -579,10 +594,7 @@ mod native {
                 {
                     return Err("cannot find the visible displays".into());
                 }
-                let x = GetSystemMetrics(SM_XVIRTUALSCREEN);
-                let y = GetSystemMetrics(SM_YVIRTUALSCREEN);
-                let width = GetSystemMetrics(SM_CXVIRTUALSCREEN);
-                let height = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+                let (x, y, width, height) = desktop_bounds();
                 if width <= 0 || height <= 0 {
                     return Err("the desktop has no visible pixels".into());
                 }
@@ -726,18 +738,16 @@ mod native {
         area: Option<RECT>,
     }
 
-    struct Overlay<'a> {
-        hwnd: HWND,
-        desktop: &'a Desktop,
-        mode: PickMode,
-    }
-    impl Drop for Overlay<'_> {
+    /// The picker's window. It starts out all but invisible: it already takes
+    /// the mouse and keyboard while the desktop behind it can still change.
+    struct Shield(HWND);
+    impl Drop for Shield {
         fn drop(&mut self) {
-            unsafe { DestroyWindow(self.hwnd) };
+            unsafe { DestroyWindow(self.0) };
         }
     }
-    impl<'a> Overlay<'a> {
-        fn open(desktop: &'a Desktop, mode: PickMode) -> Result<Self, String> {
+    impl Shield {
+        fn open(mode: PickMode) -> Result<Self, String> {
             unsafe {
                 let class = wide("AutoMacroClickerScreenPicker");
                 let title = wide(instructions(mode));
@@ -750,15 +760,16 @@ mod native {
                 // Fails harmlessly when an earlier pick registered the class.
                 RegisterClassExW(&definition);
                 WINDOW_EVENT.set(None);
+                let (x, y, width, height) = desktop_bounds();
                 let hwnd = CreateWindowExW(
-                    WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+                    WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
                     class.as_ptr(),
                     title.as_ptr(),
                     WS_POPUP,
-                    desktop.x,
-                    desktop.y,
-                    desktop.width,
-                    desktop.height,
+                    x,
+                    y,
+                    width,
+                    height,
                     null_mut(),
                     null_mut(),
                     instance,
@@ -770,20 +781,101 @@ mod native {
                         std::io::Error::last_os_error()
                     ));
                 }
-                let overlay = Self {
-                    hwnd,
-                    desktop,
-                    mode,
-                };
+                let shield = Self(hwnd);
+                // Windows sends the mouse through a window with opacity 0.
+                shield.set_opacity(1)?;
                 if SetTimer(hwnd, 1, TICK_MS, None) == 0 {
                     return Err("cannot watch for the emergency stop while picking".into());
                 }
                 ShowWindow(hwnd, SW_SHOW);
                 SetForegroundWindow(hwnd);
-                Ok(overlay)
+                let deadline = Instant::now() + FOREGROUND_TIMEOUT;
+                while GetForegroundWindow() != hwnd {
+                    if Instant::now() >= deadline {
+                        return Err(
+                            "Windows did not let the screen picker come to the front; try again"
+                                .into(),
+                        );
+                    }
+                    shield.next_message()?;
+                }
+                Ok(shield)
             }
         }
 
+        fn set_opacity(&self, opacity: u8) -> Result<(), String> {
+            if unsafe { SetLayeredWindowAttributes(self.0, 0, opacity, LWA_ALPHA) } == 0 {
+                return Err("cannot show the screen picker".into());
+            }
+            Ok(())
+        }
+
+        /// Discards input, because there is nothing to pick from yet. Returns
+        /// `false` when the window was closed.
+        fn wait(&self, time: Duration, cancelled: &dyn Fn() -> bool) -> Result<bool, String> {
+            let deadline = Instant::now() + time;
+            while Instant::now() < deadline {
+                self.next_message()?;
+                if !still_open(self.0, cancelled)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+
+        /// The timer keeps this from blocking for longer than one tick.
+        fn next_message(&self) -> Result<(), String> {
+            unsafe {
+                let mut message: MSG = zeroed();
+                if GetMessageW(&mut message, null_mut(), 0, 0) <= 0 {
+                    return Err("the screen picker stopped unexpectedly".into());
+                }
+                DispatchMessageW(&message);
+            }
+            Ok(())
+        }
+
+        /// Copies the desktop without this window, then makes the window opaque.
+        fn capture(&self) -> Result<Desktop, String> {
+            let bounds = desktop_bounds();
+            self.set_opacity(0)?;
+            // The first flush can finish a frame that began before the change.
+            unsafe {
+                DwmFlush();
+                DwmFlush();
+            }
+            let desktop = Desktop::capture()?;
+            if bounds != (desktop.x, desktop.y, desktop.width, desktop.height) {
+                return Err(DISPLAYS_CHANGED.into());
+            }
+            self.set_opacity(255)?;
+            unsafe { InvalidateRect(self.0, null(), 0) };
+            Ok(desktop)
+        }
+    }
+
+    /// `false` when the user closed the picker, an error when it must stop.
+    fn still_open(hwnd: HWND, cancelled: &dyn Fn() -> bool) -> Result<bool, String> {
+        if cancelled() {
+            return Err(CANCELLED.into());
+        }
+        match WINDOW_EVENT.take() {
+            Some(WindowEvent::Closed) => return Ok(false),
+            Some(WindowEvent::DisplaysChanged) => return Err(DISPLAYS_CHANGED.into()),
+            None => {}
+        }
+        if unsafe { GetForegroundWindow() } != hwnd {
+            return Err("picking stopped because another window came to the front".into());
+        }
+        Ok(true)
+    }
+
+    struct Overlay<'a> {
+        hwnd: HWND,
+        desktop: &'a Desktop,
+        mode: PickMode,
+    }
+    impl Overlay<'_> {
         fn run(&self, cancelled: &dyn Fn() -> bool) -> Result<Option<Selection>, String> {
             let mut pointer = POINT { x: 0, y: 0 };
             unsafe { GetCursorPos(&mut pointer) };
@@ -796,8 +888,6 @@ mod native {
                     .collect(),
                 (pointer.x, pointer.y),
             )?;
-            let opened = Instant::now();
-            let mut focused = false;
             // Keys act when released. The key-up would otherwise reach the app
             // window, where Enter reopens the picker and Esc closes the editor.
             let mut held_key = None;
@@ -806,24 +896,8 @@ mod native {
                 if unsafe { GetMessageW(&mut message, null_mut(), 0, 0) } <= 0 {
                     return Err("the screen picker stopped unexpectedly".into());
                 }
-                if cancelled() {
-                    return Err(CANCELLED.into());
-                }
-                match WINDOW_EVENT.take() {
-                    Some(WindowEvent::Closed) => return Ok(None),
-                    Some(WindowEvent::DisplaysChanged) => {
-                        return Err("the displays changed while picking; try again".into())
-                    }
-                    None => {}
-                }
-                if unsafe { GetForegroundWindow() } == self.hwnd {
-                    focused = true;
-                } else if focused {
-                    return Err("picking stopped because another window came to the front".into());
-                } else if opened.elapsed() >= FOREGROUND_TIMEOUT {
-                    return Err(
-                        "Windows did not let the screen picker come to the front; try again".into(),
-                    );
+                if !still_open(self.hwnd, cancelled)? {
+                    return Ok(None);
                 }
                 if message.hwnd != self.hwnd {
                     unsafe { DispatchMessageW(&message) };
@@ -1170,14 +1244,19 @@ mod native {
             cancelled: &dyn Fn() -> bool,
         ) -> (Desktop, Result<Option<Selection>, String>) {
             let _dpi = DpiAware::enter().unwrap();
-            let desktop = Desktop::capture().unwrap();
-            let overlay = Overlay::open(&desktop, mode).unwrap();
+            let shield = Shield::open(mode).unwrap();
+            let desktop = shield.capture().unwrap();
             for (message, wparam, (x, y)) in messages {
                 let lparam = (*x & 0xFFFF) | (*y << 16);
-                unsafe { PostMessageW(overlay.hwnd, *message, *wparam, lparam as LPARAM) };
+                unsafe { PostMessageW(shield.0, *message, *wparam, lparam as LPARAM) };
             }
-            let result = overlay.run(cancelled);
-            drop(overlay);
+            let result = Overlay {
+                hwnd: shield.0,
+                desktop: &desktop,
+                mode,
+            }
+            .run(cancelled);
+            drop(shield);
             (desktop, result)
         }
         fn running() -> bool {
@@ -1247,6 +1326,34 @@ mod native {
                 &|| true,
             );
             assert_eq!(result.unwrap_err(), CANCELLED);
+        }
+
+        #[test]
+        fn emergency_stop_closes_an_idle_picker_and_the_wait_before_it() {
+            let _one = one_picker();
+            let started = Instant::now();
+            let stop = || started.elapsed() > Duration::from_millis(200);
+            assert_eq!(drive(PickMode::Point, &[], &stop).1.unwrap_err(), CANCELLED);
+            let shield = Shield::open(PickMode::Point).unwrap();
+            assert_eq!(shield.wait(SETTLE, &stop).unwrap_err(), CANCELLED);
+        }
+
+        #[test]
+        fn input_before_the_picture_is_ready_picks_nothing() {
+            let _one = one_picker();
+            let shield = Shield::open(PickMode::Point).unwrap();
+            unsafe { PostMessageW(shield.0, WM_LBUTTONDOWN, 0, 0) };
+            assert_eq!(shield.wait(SETTLE, &running), Ok(true));
+            let desktop = shield.capture().unwrap();
+            for (message, key) in [(WM_LBUTTONUP, 0), (WM_CLOSE, 0)] {
+                unsafe { PostMessageW(shield.0, message, key, 0) };
+            }
+            let overlay = Overlay {
+                hwnd: shield.0,
+                desktop: &desktop,
+                mode: PickMode::Point,
+            };
+            assert_eq!(overlay.run(&running), Ok(None));
         }
 
         /// Run by hand to look at the picker: set AMC_PICK_MODE to point, area

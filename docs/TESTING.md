@@ -135,6 +135,10 @@ remain the responsibility of the disposable hosted installer smoke workflow.
 
 ## Interactive Windows harness
 
+The normal Windows unit tests briefly open the real screen picker, which covers
+every display and takes focus. They post messages to that window only and send no
+input; leave the desktop alone while they run.
+
 The ignored harness in `src-tauri/tests/windows_native_input.rs` creates disposable Win32 windows and sends real keyboard/mouse input. Run it only in an interactive Windows session where brief focus and pointer changes are acceptable.
 
 Native harness command:
