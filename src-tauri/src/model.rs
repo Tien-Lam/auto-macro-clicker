@@ -1,6 +1,7 @@
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+use crate::timestamp::UtcTimestamp;
 
 pub const CURRENT_MACRO_SCHEMA_VERSION: u32 = 1;
 pub const UNVERSIONED_LEGACY_SCHEMA_VERSION: u32 = 1;
@@ -17,13 +18,13 @@ pub struct MacroProfile {
     pub playback: PlaybackConfig,
     pub steps: Vec<InputStep>,
     pub notes: String,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: UtcTimestamp,
+    pub updated_at: UtcTimestamp,
 }
 
 impl MacroProfile {
     pub fn empty(name: impl Into<String>) -> Self {
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
         Self {
             schema_version: CURRENT_MACRO_SCHEMA_VERSION,
             id: Uuid::new_v4().to_string(),

@@ -10,6 +10,7 @@ mod playback;
 pub mod schema_v2;
 mod shortcut;
 mod storage;
+pub mod timestamp;
 mod triggers;
 mod visual;
 mod visual_capture;

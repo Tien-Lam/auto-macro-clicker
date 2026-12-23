@@ -8,6 +8,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::shortcut::{parse_shortcut, ShortcutPlatform};
+use crate::timestamp::UtcTimestamp;
 
 pub const MACRO_SCHEMA_VERSION_V2: u32 = 2;
 pub const JSON_SAFE_UNSIGNED_INTEGER_MAX: u64 = 9_007_199_254_740_991;
@@ -1110,12 +1111,9 @@ fn require_nonempty(value: &str, field: &str) -> Result<(), String> {
     }
 }
 
-fn parse_timestamp(
-    value: &str,
-    field: &str,
-) -> Result<chrono::DateTime<chrono::FixedOffset>, String> {
-    chrono::DateTime::parse_from_rfc3339(value)
-        .map_err(|_| format!("{field} must be an RFC 3339 timestamp"))
+fn parse_timestamp(value: &str, field: &str) -> Result<UtcTimestamp, String> {
+    UtcTimestamp::parse_rfc3339(value)
+        .ok_or_else(|| format!("{field} must be an RFC 3339 timestamp"))
 }
 
 pub fn classify_stored_schema_v2_pointer(
