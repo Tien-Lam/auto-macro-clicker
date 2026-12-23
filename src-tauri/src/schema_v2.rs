@@ -949,6 +949,40 @@ pub fn inspect_macro_import(raw: &str) -> Result<MacroImportInspection, String> 
     Ok(MacroImportInspection { schema_version })
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MacroImportEntry {
+    pub name: String,
+    pub raw: String,
+    /// The macro store could not load this entry without dropping data.
+    pub unreadable: bool,
+}
+
+/// Split an "Export all" list into its entries. Each entry keeps its exact
+/// source text, so later validation sees what the file really contained. An
+/// entry with duplicate fields or invalid numbers is marked, not fatal, because
+/// it must not block the others.
+pub fn split_macro_import(raw: &str) -> Result<Vec<MacroImportEntry>, String> {
+    let entries: Vec<Box<serde_json::value::RawValue>> = serde_json::from_str(raw)
+        .map_err(|_| "import must contain a list of macro profiles".to_owned())?;
+    Ok(entries
+        .into_iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            let name = serde_json::from_str::<Value>(entry.get())
+                .ok()
+                .and_then(|value| value.get("name")?.as_str().map(str::to_owned))
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| format!("Entry {}", index + 1));
+            MacroImportEntry {
+                name,
+                raw: entry.get().to_owned(),
+                unreadable: reject_duplicate_json_fields(entry.get()).is_err(),
+            }
+        })
+        .collect())
+}
+
 /// Serde's ordinary struct deserializers reject duplicate declared fields, but
 /// the custom target discriminator must inspect a `Value` before selecting its
 /// concrete variant. Reject duplicates recursively before that conversion so a
@@ -1292,6 +1326,29 @@ mod tests {
             inspect_macro_import(r#"{"schemaVersion":2,"schemaVersion":1}"#)
                 .unwrap_err()
                 .contains("duplicate")
+        );
+    }
+
+    #[test]
+    fn exported_lists_split_into_exact_entries_and_reject_other_shapes() {
+        let raw = r#"[{"name":"One","n":18446744073709551616}, {"schemaVersion":2,"id":"two"}, 7]"#;
+        let entries = split_macro_import(raw).unwrap();
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].name, "One");
+        assert_eq!(entries[0].raw, r#"{"name":"One","n":18446744073709551616}"#);
+        assert_eq!(entries[1].name, "Entry 2");
+        assert_eq!(entries[2].raw, "7");
+        assert!(split_macro_import(r#"{"name":"One"}"#).is_err());
+        let mixed = split_macro_import(
+            r#"[{"name":"Twice","id":"a","id":"b"}, {"name":"Huge","n":1e999}, {"name":"Good"}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            mixed
+                .iter()
+                .map(|entry| entry.unreadable)
+                .collect::<Vec<_>>(),
+            [true, true, false]
         );
     }
 

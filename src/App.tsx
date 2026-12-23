@@ -27,6 +27,7 @@ import {
   X,
 } from "lucide-react";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { SetStateAction } from "react";
 import {
   exportInactiveSchemaV2,
   exportInactiveSchemaV1,
@@ -34,6 +35,7 @@ import {
   getPlatformCapabilities,
   importSchemaV2,
   inspectMacroImport,
+  splitMacroImport,
   invoke,
   listen,
   listInactiveSchemaV2,
@@ -43,14 +45,16 @@ import {
   requestPlatformCapability,
   retryInputCleanup,
 } from "./ipc";
+import type { DeleteMacroResult } from "./ipc";
 import { InactiveSchemaV2Workspace } from "./inactive-schema-v2-workspace";
 import { InactiveSchemaV1Workspace } from "./inactive-schema-v1-workspace";
 import { MacroBundlePanel } from "./macro-bundle-panel";
 import { VisualConditionsPanel } from "./visual-conditions-panel";
 import { VisualConditionsDraftProvider } from "./visual-condition-drafts";
 import { SessionRecoveryPanel, SessionRecoveryProvider, useSessionRecovery } from "./session-recovery-provider";
-import { editorConfiguration, recoverySourceRevision } from "./session-recovery";
+import { editorConfiguration, recoverableConfiguration, recoverySourceRevision } from "./session-recovery";
 import { TimelineEditingTools } from "./timeline-editing-tools";
+import { WindowedRows } from "./windowed-rows";
 import { MacroDiagnosticsPanel } from "./macro-diagnostics-panel";
 import { MacroPreviewPanel } from "./macro-preview-panel";
 import { LibraryControls, LibraryMetadataEditor } from "./library-controls";
@@ -68,7 +72,7 @@ import {
   targetAvailability,
 } from "./capability-policy";
 import { nativeSafetyStates, platformProductLabel } from "./platform-ux";
-import { emergencyStopDisplay } from "./shortcut";
+import { emergencyStopDisplay, hotkeyBlocksTyping } from "./shortcut";
 import {
   createEmptyMacro,
   createInputStep,
@@ -115,8 +119,10 @@ import type {
 
 const clampMs = (value: string): number => {
   const parsed = Number(value);
-  return Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed) : 0;
+  return Number.isFinite(parsed) && parsed >= 0 ? Math.min(Math.round(parsed), Number.MAX_SAFE_INTEGER) : 0;
 };
+
+const RECORDED_PREVIEW_BATCH_MS = 50;
 
 const errorMessage = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
@@ -159,15 +165,18 @@ const mergeRecordingSteps = (...groups: InputStep[][]): InputStep[] => {
   return [...byId.values()];
 };
 
+/** The largest run count the backend can store. */
+const U32_MAX = 4_294_967_295;
+
 const clampRunCount = (value: string): number => {
   const parsed = Number(value);
-  return Number.isFinite(parsed) ? Math.max(1, Math.round(parsed)) : 1;
+  return Number.isFinite(parsed) ? Math.min(Math.max(1, Math.round(parsed)), U32_MAX) : 1;
 };
 
 const optionalPositiveMs = (value: string): number | null => {
   if (value.trim() === "") return null;
   const parsed = Number(value);
-  return Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed) : null;
+  return Number.isFinite(parsed) && parsed > 0 ? Math.min(Math.max(1, Math.round(parsed)), Number.MAX_SAFE_INTEGER) : null;
 };
 
 const recordingEditLabel = (edit: RecordingEdit): string => {
@@ -277,7 +286,27 @@ function Workbench() {
   const [recordingPending, setRecordingPending] = useState(false);
   const [candidateRecordingBlocked, setCandidateRecordingBlocked] = useState(false);
   const [playbackPending, setPlaybackPending] = useState(false);
-  const [recordedPreview, setRecordedPreview] = useState<InputStep[]>([]);
+  const [recordedPreview, updateRecordedPreview] = useState<InputStep[]>([]);
+  const recordedStepQueue = useRef<InputStep[]>([]);
+  const recordedStepTimer = useRef<number | null>(null);
+  /** Mouse movement can arrive a thousand times a second, so draw it in batches. */
+  const queueRecordedStep = useCallback((step: InputStep) => {
+    recordedStepQueue.current.push(step);
+    recordedStepTimer.current ??= window.setTimeout(() => {
+      const queued = recordedStepQueue.current;
+      recordedStepQueue.current = [];
+      recordedStepTimer.current = null;
+      updateRecordedPreview((items) => [...items, ...queued]);
+    }, RECORDED_PREVIEW_BATCH_MS);
+  }, []);
+  /** Replace the preview. An updater still sees steps that are queued but not drawn. */
+  const setRecordedPreview = useCallback((next: SetStateAction<InputStep[]>) => {
+    if (recordedStepTimer.current !== null) window.clearTimeout(recordedStepTimer.current);
+    recordedStepTimer.current = null;
+    const queued = recordedStepQueue.current;
+    recordedStepQueue.current = [];
+    updateRecordedPreview(typeof next === "function" ? (items) => next([...items, ...queued]) : next);
+  }, []);
   const [playback, setPlayback] = useState<PlaybackStatus>({
     state: "idle",
     macroId: null,
@@ -493,8 +522,9 @@ function Workbench() {
       if (!selected) return;
       const next = { ...updater(selected), updatedAt: new Date().toISOString() };
       const source = storedProfiles.current.get(selected.id);
-      if (source && JSON.stringify(editorConfiguration(source)) !== JSON.stringify(editorConfiguration(next))) {
-        captureRecovery({ id: `configuration:${selected.id}`, kind: "configuration", sourceId: selected.id, sourceRevision: recoverySourceRevision(source), label: source.name, draft: editorConfiguration(next) });
+      const recoverable = source && recoverableConfiguration(next, source);
+      if (source && recoverable && JSON.stringify(editorConfiguration(source)) !== JSON.stringify(recoverable)) {
+        captureRecovery({ id: `configuration:${selected.id}`, kind: "configuration", sourceId: selected.id, sourceRevision: recoverySourceRevision(source), label: source.name, draft: recoverable });
       } else removeRecovery(`configuration:${selected.id}`);
       if (source && JSON.stringify(source.steps) !== JSON.stringify(next.steps)) {
         captureRecovery({ id: `timeline:${selected.id}`, kind: "timeline", sourceId: selected.id, sourceRevision: recoverySourceRevision(source), label: source.name, draft: next.steps });
@@ -749,7 +779,7 @@ function Workbench() {
     Promise.all([
       listen<RecordingEvent>("recording:event", (event) => {
         if (event.payload.sessionId === recordingSessionRef.current) {
-          setRecordedPreview((items) => [...items, event.payload.step]);
+          queueRecordedStep(event.payload.step);
           return;
         }
         const buffered = recordingPreviewBuffer.current.get(event.payload.sessionId) ?? [];
@@ -979,13 +1009,15 @@ function Workbench() {
 
   const deleteSelected = async () => {
     if (!selected || stepMutationPending.current) return;
+    if (!window.confirm(`Delete the macro "${selected.name}"? This cannot be undone.`)) return;
     stepMutationPending.current = true;
     setStepSavePending(true);
     try {
-      await invoke<boolean>("delete_macro", { id: selected.id });
+      const result = await invoke<DeleteMacroResult>("delete_macro", { id: selected.id });
       setMacros((items) => items.filter((item) => item.id !== selected.id));
       setSelectedId(null);
-      showStatus("Deleted");
+      if (result.warning) showError(result.warning);
+      else showStatus("Deleted");
     } catch (error) { showError(error); }
     finally {
       stepMutationPending.current = false;
@@ -1491,6 +1523,40 @@ function Workbench() {
 
   const importMacro = async (file: File) => {
     const raw = await file.text();
+    if (!raw.trimStart().startsWith("[")) {
+      await importMacroProfile(raw);
+      return;
+    }
+    // "Export all" writes a list. Import each entry on its own so that one
+    // unsupported macro cannot block or alter the others.
+    const entries = await splitMacroImport(raw);
+    if (entries.length === 0) throw new Error("Import failed: the selected file contains no macros.");
+    let imported = 0;
+    const failures: string[] = [];
+    // Keep other macro changes out until the whole list is done.
+    setBundleBusy(true);
+    try {
+      for (const entry of entries) {
+        try {
+          if (entry.unreadable) throw new Error("it contains data this version does not support");
+          await importMacroProfile(entry.raw, true);
+          imported += 1;
+        } catch (error) {
+          failures.push(`${entry.name}: ${errorMessage(error)}`);
+        }
+      }
+    } finally {
+      setBundleBusy(false);
+    }
+    const summary = `Imported ${imported} of ${entries.length} macros`;
+    // The list has no visual conditions, and the originals may still exist, so
+    // a copy must not take over a trigger.
+    const note = "Triggers are set to Manual, and visual conditions are not part of this file";
+    if (failures.length) showError(`${summary}. Not imported: ${failures.join("; ")}. ${note}.`);
+    else showStatus(`${summary}. ${note}.`);
+  };
+
+  const importMacroProfile = async (raw: string, resetTrigger = false) => {
     let inspection;
     try {
       inspection = await inspectMacroImport(raw);
@@ -1517,7 +1583,9 @@ function Workbench() {
     if (imported.kind === "schemaV2") {
       throw new Error("Import classification changed while processing schema v2 JSON.");
     }
-    const saved = await persistMacro(imported.profile);
+    const saved = await persistMacro(
+      resetTrigger ? { ...imported.profile, trigger: { kind: "manual" } } : imported.profile,
+    );
     // Import replaces the whole profile, not just the reversible step editor.
     setTimelineHistory(createEditorHistory<InputStep[]>());
     setSelectedInactiveKey(null);
@@ -2145,7 +2213,7 @@ function Workbench() {
               disabled={timelineEditingLocked || Boolean(stepEditor)} canUndo={Boolean(peekUndo(timelineHistory))} canRedo={Boolean(peekRedo(timelineHistory))} canPaste={inputClipboard.length > 0}
               onUndo={undoTimeline} onRedo={redoTimeline} onCopy={copyInput} onPaste={() => void pasteInput()} onDuplicate={() => void duplicateInput()}
               onApplyTiming={(steps) => commitSteps(steps, "Bulk timing applied")} />}
-            {visibleStepEntries.map(({ step, index }) => (
+            <WindowedRows items={visibleStepEntries} scrollRootSelector=".timeline" renderRow={({ step, index }) => (
               <Fragment key={step.id}>
                 {!recording && !stepQuery.trim() && (
                   <StepInsertionCursor
@@ -2168,7 +2236,7 @@ function Workbench() {
                   onDelete={() => deleteSteps(new Set([step.id]))}
                 />
               </Fragment>
-            ))}
+            )} />
             {selected && !recording && !stepQuery.trim() && (
               <StepInsertionCursor
                 index={selected.steps.length}
@@ -2666,8 +2734,15 @@ function Inspector({
             disabled={readonly}
             onChange={(event) => onTriggerChange({ kind: "hotkey", combo: event.target.value })}
             placeholder="Ctrl+Alt+P"
+            aria-describedby={hotkeyBlocksTyping(hotkeyCombo) ? "hotkey-typing-warning" : undefined}
           />
         </label>
+      )}
+      {triggerKind === "hotkey" && hotkeyBlocksTyping(hotkeyCombo) && (
+        <p id="hotkey-typing-warning" className="playback-help" role="status">
+          While this hotkey is bound, {hotkeyCombo.trim()} will run the macro and will not type in any app.
+          Add Ctrl, Alt or Win to avoid that.
+        </p>
       )}
 
       {triggerKind === "gamepadButton" && (

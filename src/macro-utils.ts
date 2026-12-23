@@ -290,10 +290,10 @@ function normalizeTarget(value: unknown): TargetSpec {
   return {
     kind: "window",
     hwnd: boundedInteger(value.hwnd, 0, 0, U64_JSON_MAX),
-    processId: boundedInteger(value.processId, 0, 0, U32_MAX),
-    exeName: stringValue(value.exeName, "unknown.exe"),
-    exePath: stringValue(value.exePath, ""),
-    processStartedAt: stringValue(value.processStartedAt, ""),
+    processId: boundedInteger(aliased(value, "processId", "process_id"), 0, 0, U32_MAX),
+    exeName: stringValue(aliased(value, "exeName", "exe_name"), "unknown.exe"),
+    exePath: stringValue(aliased(value, "exePath", "exe_path"), ""),
+    processStartedAt: stringValue(aliased(value, "processStartedAt", "process_started_at"), ""),
     title: stringValue(value.title, "Imported target"),
   };
 }
@@ -398,14 +398,14 @@ function normalizeStep(value: unknown, index: number): InputStep {
   const base = {
     id: crypto.randomUUID(),
     enabled: typeof value.enabled === "boolean" ? value.enabled : true,
-    delayMs: boundedInteger(value.delayMs, 0, 0, U64_JSON_MAX),
+    delayMs: boundedInteger(aliased(value, "delayMs", "delay_ms"), 0, 0, U64_JSON_MAX),
   };
 
   switch (value.type) {
     case "keyDown":
     case "keyUp": {
       const scanCode = strictBoundedInteger(
-        value.scanCode,
+        aliased(value, "scanCode", "scan_code"),
         0,
         0,
         U16_MAX,
@@ -451,7 +451,7 @@ function normalizeStep(value: unknown, index: number): InputStep {
         // legacy field at zero so schema-version 1 remains compatible.
         delayMs: 0,
         type: "wait",
-        durationMs: boundedInteger(value.durationMs, 500, 0, U64_JSON_MAX),
+        durationMs: boundedInteger(aliased(value, "durationMs", "duration_ms"), 500, 0, U64_JSON_MAX),
       };
     default:
       throw new Error(`Import failed: step ${index + 1} has unsupported type '${value.type}'.`);
@@ -484,6 +484,15 @@ function isSupportedGamepadButton(button: string): boolean {
   return SUPPORTED_GAMEPAD_BUTTONS.some(
     (supported) => supported.toLowerCase() === button.toLowerCase(),
   );
+}
+
+/**
+ * Older files spell some fields in snake_case, and the backend still reads
+ * them (the serde aliases in `model.rs`). Ignoring them here would replace a
+ * recorded delay or target identity with a default.
+ */
+function aliased(value: Record<string, unknown>, field: string, legacyField: string): unknown {
+  return value[field] === undefined ? value[legacyField] : value[field];
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

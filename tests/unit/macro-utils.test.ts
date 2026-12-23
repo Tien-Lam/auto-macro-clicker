@@ -130,6 +130,24 @@ describe("macro utilities", () => {
     });
   });
 
+  it("keeps the values of legacy snake_case fields", () => {
+    const macro = parseImportedMacroJson(
+      JSON.stringify({
+        target: { kind: "window", hwnd: 7, process_id: 42, exe_name: "app.exe", exe_path: "C:\\app.exe", process_started_at: "123", title: "App" },
+        steps: [
+          { type: "keyDown", delay_ms: 5000, vk: 65, scan_code: 30, label: "A" },
+          { type: "wait", delay_ms: 0, duration_ms: 123000 },
+        ],
+      }),
+    );
+
+    expect(macro.target).toEqual({
+      kind: "window", hwnd: 7, processId: 42, exeName: "app.exe", exePath: "C:\\app.exe", processStartedAt: "123", title: "App",
+    });
+    expect(macro.steps[0]).toMatchObject({ delayMs: 5000, scanCode: 30 });
+    expect(macro.steps[1]).toMatchObject({ durationMs: 123000 });
+  });
+
   it("normalizes playback timing to explicit runs and one Wait duration", () => {
     const macro = parseImportedMacroJson(
       JSON.stringify({
