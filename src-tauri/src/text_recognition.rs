@@ -1,5 +1,6 @@
-//! Turns captured pixels into text and numbers on this device. This module
-//! never captures the screen, injects input or sends pixels anywhere.
+//! Turns captured pixels into text and numbers on this device, with the
+//! Tesseract engine and English model built into the app. This module never
+//! captures the screen, injects input or sends pixels anywhere.
 //!
 //! Recognition can misread. A number that is missing, ambiguous or possibly
 //! misread is an error for the caller to report, never a value to act on.
@@ -9,20 +10,25 @@ use crate::visual::{Raster, Rect};
 /// Small screen text reads far better enlarged and away from the image edge.
 const MAX_SCALE: u32 = 3;
 const PADDING: u32 = 24;
-const MAX_ENLARGED_PIXELS: u64 = 20_000_000;
+const MAX_ENLARGED_PIXELS: u64 = 24_000_000;
 const MAX_NUMBER_DIGITS: usize = 15;
+/// Every wrong digit in the engine comparison on #269 that the other number
+/// rules let through scored below this, and 98% of right numbers above it.
+const MIN_NUMBER_CONFIDENCE: f32 = 76.0;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Word {
     pub text: String,
     /// Desktop pixels, always inside the captured area.
     pub rect: Rect,
+    /// How sure the engine is, from 0 to 100.
+    pub confidence: f32,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Line {
     pub words: Vec<Word>,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct RecognizedText {
     pub lines: Vec<Line>,
 }
@@ -36,13 +42,10 @@ pub(crate) fn recognize(
     if frame.rgba.len() != frame.rect.validate()? * 4 {
         return Err("capture returned invalid pixel data".into());
     }
-    let image = Enlarged::new(frame, native::max_dimension()?, cancelled)?;
-    let mut lines = native::recognize(&image, cancelled)?;
-    for line in &mut lines {
-        line.words.retain(|word| !word.text.trim().is_empty());
-    }
-    lines.retain(|line| !line.words.is_empty());
-    Ok(RecognizedText { lines })
+    let lines = engine::recognize(Enlarged::new(frame, cancelled)?, cancelled)?;
+    Ok(RecognizedText {
+        lines: lines.into_iter().flat_map(split_columns).collect(),
+    })
 }
 
 impl RecognizedText {
@@ -164,6 +167,24 @@ fn folded(text: &str) -> impl Iterator<Item = char> + '_ {
         .flat_map(char::to_lowercase)
 }
 
+/// Labels side by side, such as two buttons, are read as one line. A gap wider
+/// than twice the text height starts a new one.
+fn split_columns(words: Vec<Word>) -> Vec<Line> {
+    let mut lines: Vec<Line> = Vec::new();
+    for word in words {
+        let joined = lines.last_mut().filter(|line| {
+            let last = &line.words[line.words.len() - 1].rect;
+            let gap = i64::from(word.rect.x) - i64::from(last.x) - i64::from(last.width);
+            gap <= 2 * i64::from(last.height.max(word.rect.height))
+        });
+        match joined {
+            Some(line) => line.words.push(word),
+            None => lines.push(Line { words: vec![word] }),
+        }
+    }
+    lines
+}
+
 /// `words` must not be empty.
 fn bounds(words: &[Word]) -> Rect {
     let left = words.iter().map(|w| w.rect.x).min().unwrap();
@@ -230,9 +251,12 @@ fn line_numbers(
                     .is_some_and(|i| letters[i].is_alphanumeric());
             // Letters touching digits are often misread digits: "1O0", "l5".
             let misread_before = before.is_some_and(|c| {
-                matches!(c, '.' | ',' | '|' | '!') || "oqdilszbg".contains(c.to_ascii_lowercase())
+                matches!(c, '.' | ',' | '|' | '!') || "oqdilszbga".contains(c.to_ascii_lowercase())
             });
-            if misread_before || letters.get(at).is_some_and(|c| c.is_alphabetic()) {
+            if word.confidence < MIN_NUMBER_CONFIDENCE
+                || misread_before
+                || letters.get(at).is_some_and(|c| c.is_alphabetic())
+            {
                 return Err(unclear());
             }
             let value = parse_digits(&letters[start..end], mark).ok_or_else(unclear)?;
@@ -277,7 +301,7 @@ fn parse_digits(digits: &[char], mark: DecimalMark) -> Option<f64> {
     format!("{whole}.{fraction}").parse().ok()
 }
 
-/// A padded, enlarged, greyscale copy of a frame, ready for recognition.
+/// Dark text on white, enlarged and padded, ready for recognition.
 struct Enlarged {
     width: u32,
     height: u32,
@@ -286,19 +310,12 @@ struct Enlarged {
     source: Rect,
 }
 impl Enlarged {
-    fn new(
-        frame: &Raster,
-        max_dimension: u32,
-        cancelled: &dyn Fn() -> bool,
-    ) -> Result<Self, String> {
+    fn new(frame: &Raster, cancelled: &dyn Fn() -> bool) -> Result<Self, String> {
         let (width, height) = (frame.rect.width, frame.rect.height);
         let padded = |size: u32, scale: u32| size as u64 * scale as u64 + 2 * PADDING as u64;
         let scale = (1..=MAX_SCALE)
             .rev()
-            .find(|scale| {
-                let (width, height) = (padded(width, *scale), padded(height, *scale));
-                width.max(height) <= max_dimension as u64 && width * height <= MAX_ENLARGED_PIXELS
-            })
+            .find(|scale| padded(width, *scale) * padded(height, *scale) <= MAX_ENLARGED_PIXELS)
             .ok_or("the area is too large to read text from; select a smaller area")?;
         let grey: Vec<u8> = frame
             .rgba
@@ -308,8 +325,12 @@ impl Enlarged {
                 _ => 0, // Gaps between displays hold no pixels.
             })
             .collect();
+        let grey = dark_on_white(&grey, width as usize);
+        if cancelled() {
+            return Err("text reading cancelled".into());
+        }
         let (out_width, out_height) = (padded(width, scale) as u32, padded(height, scale) as u32);
-        let mut out = vec![background(&grey, width as usize); (out_width * out_height) as usize];
+        let mut out = vec![255; (out_width * out_height) as usize];
         let columns = samples(width as usize, scale as usize);
         let rows = samples(height as usize, scale as usize);
         // Enlarge each source row sideways once, then blend rows downwards.
@@ -345,35 +366,144 @@ impl Enlarged {
     }
 
     /// Maps a box in this image back to desktop pixels inside the source.
-    /// The engine reports boxes as if the image had been turned upright, so
-    /// `angle` (degrees clockwise) turns them back around the image centre.
-    fn desktop_rect(&self, x: f64, y: f64, width: f64, height: f64, angle: f64) -> Rect {
-        let (sin, cos) = angle.to_radians().sin_cos();
-        let (cx, cy) = (self.width as f64 / 2.0, self.height as f64 / 2.0);
-        let corners = [
-            (x, y),
-            (x + width, y),
-            (x, y + height),
-            (x + width, y + height),
-        ]
-        .map(|(x, y)| (x - cx, y - cy))
-        .map(|(x, y)| (cx + x * cos - y * sin, cy + x * sin + y * cos));
-        let span = |values: [f64; 4], size: u32| {
-            let source = |v: f64| (v - PADDING as f64) / self.scale as f64;
-            let low = values.iter().copied().fold(f64::INFINITY, f64::min);
-            let high = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    fn desktop_rect(&self, (left, top, right, bottom): (i32, i32, i32, i32)) -> Rect {
+        let span = |low: i32, high: i32, size: u32| {
+            let source = |v: i32| (v - PADDING as i32) as f64 / self.scale as f64;
             let start = (source(low).floor() as i64).clamp(0, size as i64 - 1);
             let end = (source(high).ceil() as i64).clamp(start + 1, size as i64);
             (start as i32, (end - start) as u32)
         };
-        let (left, width) = span(corners.map(|c| c.0), self.source.width);
-        let (top, height) = span(corners.map(|c| c.1), self.source.height);
+        let (x, width) = span(left, right, self.source.width);
+        let (y, height) = span(top, bottom, self.source.height);
         Rect {
-            x: self.source.x + left,
-            y: self.source.y + top,
+            x: self.source.x + x,
+            y: self.source.y + y,
             width,
             height,
         }
+    }
+}
+
+/// Rewrites a greyscale screen area as dark text on white. Screens mix light
+/// text on dark panels with dark text on light ones, and their frames look
+/// like letters, both of which make the engine miss whole labels.
+///
+/// Large areas of even colour are background and turn white. Every other pixel
+/// becomes as dark as it differs from the background beside it.
+fn dark_on_white(grey: &[u8], width: usize) -> Vec<u8> {
+    const EVEN: u8 = 3;
+    const MIN_BACKGROUND: usize = 800;
+    const MIN_INK: u8 = 16;
+    let height = grey.len() / width;
+    let mut even = Groups::new(grey.len());
+    for at in 0..grey.len() {
+        if at % width > 0 && grey[at].abs_diff(grey[at - 1]) <= EVEN {
+            even.join(at, at - 1);
+        }
+        if at >= width && grey[at].abs_diff(grey[at - width]) <= EVEN {
+            even.join(at, at - width);
+        }
+    }
+    let mut areas = vec![0usize; grey.len()];
+    (0..grey.len()).for_each(|at| areas[even.root(at)] += 1);
+    let min_area = MIN_BACKGROUND.min(grey.len() / 4);
+    let page = background(grey, width);
+    let mut ink = vec![0u8; grey.len()];
+    for y in 0..height {
+        let row = y * width..(y + 1) * width;
+        let is_background: Vec<bool> = row
+            .clone()
+            .map(|at| areas[even.root(at)] >= min_area)
+            .collect();
+        // Until the first background pixel, use that one.
+        let first = is_background.iter().position(|b| *b);
+        let mut level = first.map_or(page, |x| grey[row.start + x]);
+        for (x, at) in row.enumerate() {
+            if is_background[x] {
+                level = grey[at];
+            } else {
+                ink[at] = grey[at].abs_diff(level);
+            }
+        }
+    }
+    remove_frames(&mut ink, width, MIN_INK);
+    ink.iter().map(|level| 255 - level).collect()
+}
+
+/// Erases connected ink that is a long thin rule or a hollow outline.
+fn remove_frames(ink: &mut [u8], width: usize, min_ink: u8) {
+    const LONG: usize = 40;
+    const THIN: usize = 3;
+    const MIN_OUTLINE: usize = 12;
+    let mut shapes = Groups::new(ink.len());
+    for at in 0..ink.len() {
+        if ink[at] <= min_ink {
+            continue;
+        }
+        let x = at % width;
+        if x > 0 && ink[at - 1] > min_ink {
+            shapes.join(at, at - 1);
+        }
+        if at >= width {
+            for above in
+                (at - width - usize::from(x > 0))..=(at - width + usize::from(x + 1 < width))
+            {
+                if ink[above] > min_ink {
+                    shapes.join(at, above);
+                }
+            }
+        }
+    }
+    struct Shape {
+        left: usize,
+        right: usize,
+        top: usize,
+        bottom: usize,
+        pixels: usize,
+    }
+    let mut found: std::collections::HashMap<usize, Shape> = std::collections::HashMap::new();
+    for at in (0..ink.len()).filter(|at| ink[*at] > min_ink) {
+        let (x, y) = (at % width, at / width);
+        let shape = found.entry(shapes.root(at)).or_insert(Shape {
+            left: x,
+            right: x,
+            top: y,
+            bottom: y,
+            pixels: 0,
+        });
+        shape.left = shape.left.min(x);
+        shape.right = shape.right.max(x);
+        shape.bottom = y;
+        shape.pixels += 1;
+    }
+    found.retain(|_, shape| {
+        let (w, h) = (shape.right - shape.left + 1, shape.bottom - shape.top + 1);
+        w.max(h) > LONG && w.min(h) <= THIN
+            || w.min(h) > MIN_OUTLINE && shape.pixels * 100 < w * h * 12
+    });
+    for at in 0..ink.len() {
+        if ink[at] > min_ink && found.contains_key(&shapes.root(at)) {
+            ink[at] = 0;
+        }
+    }
+}
+
+/// Groups of connected pixels (a union-find forest).
+struct Groups(Vec<u32>);
+impl Groups {
+    fn new(pixels: usize) -> Self {
+        Self((0..pixels as u32).collect())
+    }
+    fn root(&mut self, mut at: usize) -> usize {
+        while self.0[at] as usize != at {
+            self.0[at] = self.0[self.0[at] as usize];
+            at = self.0[at] as usize;
+        }
+        at
+    }
+    fn join(&mut self, a: usize, b: usize) {
+        let (a, b) = (self.root(a), self.root(b));
+        self.0[a.max(b)] = a.min(b) as u32;
     }
 }
 
@@ -415,103 +545,123 @@ fn samples(size: usize, scale: usize) -> Vec<([usize; 4], [f32; 4])> {
 }
 
 #[cfg(windows)]
-mod native {
-    use super::{Enlarged, Line, Word};
+mod engine {
+    use super::{Enlarged, Word};
+    use parking_lot::Mutex;
     use std::{
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            mpsc::{self, RecvTimeoutError},
+            Arc,
+        },
         thread,
         time::{Duration, Instant},
     };
-    use windows::{
-        core::Error,
-        Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap},
-        Media::Ocr::OcrEngine,
-        Storage::Streams::DataWriter,
-    };
+    use tesseract_rs::{TessPageSegMode, TesseractAPI, TesseractError};
 
-    /// `AsyncStatus::Started`, which the `windows` crate does not re-export.
-    const STARTED: i32 = 0;
     const TIME_LIMIT: Duration = Duration::from_secs(10);
+    /// Loading the model takes longer than reading a small area, so keep it.
+    static ENGINE: Mutex<Option<TesseractAPI>> = Mutex::new(None);
 
-    fn failed(error: Error) -> String {
-        format!("Windows could not read text: {error}")
-    }
-
-    pub fn max_dimension() -> Result<u32, String> {
-        OcrEngine::MaxImageDimension().map_err(failed)
-    }
-
-    pub fn recognize(image: &Enlarged, cancelled: &dyn Fn() -> bool) -> Result<Vec<Line>, String> {
-        // Windows answers "no engine" with success and an empty result.
-        let engine = OcrEngine::TryCreateFromUserProfileLanguages().map_err(|error| {
-            if error.code().is_ok() {
-                "Windows has no text recognition installed for your languages; add a language with optical character recognition in Windows Settings".into()
-            } else {
-                failed(error)
-            }
-        })?;
-        let bitmap = (|| {
-            let writer = DataWriter::new()?;
-            writer.WriteBytes(&image.grey)?;
-            SoftwareBitmap::CreateCopyFromBuffer(
-                &writer.DetachBuffer()?,
-                BitmapPixelFormat::Gray8,
-                image.width as i32,
-                image.height as i32,
-            )
-        })()
-        .map_err(failed)?;
-        let operation = engine.RecognizeAsync(&bitmap).map_err(failed)?;
+    /// The engine cannot be interrupted, so it runs on its own thread and this
+    /// returns as soon as it is cancelled. An abandoned read ends by itself, and
+    /// any reads that were waiting for it give up without starting.
+    pub fn recognize(
+        image: Enlarged,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<Vec<Word>>, String> {
+        let (sender, result) = mpsc::channel();
+        let abandoned = Arc::new(AtomicBool::new(false));
+        let gave_up = abandoned.clone();
+        thread::Builder::new()
+            .name("text-recognition".into())
+            .spawn(move || {
+                let mut engine = ENGINE.lock();
+                if !gave_up.load(Ordering::SeqCst) {
+                    let read = read(&mut engine, &image);
+                    if read.is_err() {
+                        *engine = None; // Start afresh after any failure.
+                    }
+                    let _ = sender.send(read);
+                }
+            })
+            .map_err(|error| format!("text reading could not start: {error}"))?;
         let deadline = Instant::now() + TIME_LIMIT;
-        while operation.Status().map_err(failed)?.0 == STARTED {
+        loop {
             let stopped = cancelled();
             if stopped || Instant::now() >= deadline {
-                let _ = operation.Cancel();
+                abandoned.store(true, Ordering::SeqCst);
                 return Err(if stopped {
                     "text reading cancelled".into()
                 } else {
-                    "text reading timed out; select a smaller area".into()
+                    "text reading took too long; select a smaller area".into()
                 });
             }
-            thread::sleep(Duration::from_millis(2));
+            match result.recv_timeout(Duration::from_millis(5)) {
+                Ok(read) => return read.map_err(|error| format!("text reading failed: {error}")),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err("text reading ended unexpectedly".into())
+                }
+            }
         }
-        if cancelled() {
-            return Err("text reading cancelled".into());
+    }
+
+    fn read(
+        engine: &mut Option<TesseractAPI>,
+        image: &Enlarged,
+    ) -> Result<Vec<Vec<Word>>, TesseractError> {
+        if engine.is_none() {
+            let new = TesseractAPI::new();
+            new.init_embedded("eng")?;
+            new.set_page_seg_mode(TessPageSegMode::PSM_SINGLE_BLOCK)?;
+            *engine = Some(new);
         }
-        let result = operation.GetResults().map_err(failed)?;
-        // The angle is absent when the engine found no text to measure.
-        let angle = result.TextAngle().and_then(|a| a.Value()).unwrap_or(0.0);
-        (|| {
-            result
-                .Lines()?
-                .into_iter()
-                .map(|line| {
-                    let words = line.Words()?.into_iter().map(|word| {
-                        let r = word.BoundingRect()?;
-                        let [x, y, w, h] = [r.X, r.Y, r.Width, r.Height].map(f64::from);
-                        Ok(Word {
-                            text: word.Text()?.to_string(),
-                            rect: image.desktop_rect(x, y, w, h, angle),
-                        })
-                    });
-                    Ok(Line {
-                        words: words.collect::<Result<_, Error>>()?,
-                    })
-                })
-                .collect::<Result<_, Error>>()
-        })()
-        .map_err(failed)
+        let engine = engine.as_ref().ok_or(TesseractError::InitError)?;
+        let (width, height) = (image.width as i32, image.height as i32);
+        engine.set_image(&image.grey, width, height, 1, width)?;
+        engine.set_source_resolution(96 * image.scale as i32)?;
+        // One row per word: level, page, block, paragraph, line, word, left,
+        // top, width, height, confidence, text. Other levels are not words.
+        let table = engine.get_tsv_text(0)?;
+        let mut lines: Vec<Vec<Word>> = Vec::new();
+        let mut current = "";
+        for row in table.lines().filter(|row| row.starts_with("5\t")) {
+            let word = parse_row(row).ok_or(TesseractError::OcrError)?;
+            // Everything up to the fifth tab names the line.
+            let line = row
+                .match_indices('\t')
+                .nth(4)
+                .map_or(row, |(end, _)| &row[..end]);
+            if line != current {
+                lines.push(Vec::new());
+                current = line;
+            }
+            let ([left, top, width, height], confidence, text) = word;
+            if let (Some(line), false) = (lines.last_mut(), text.trim().is_empty()) {
+                line.push(Word {
+                    text: text.trim().into(),
+                    rect: image.desktop_rect((left, top, left + width, top + height)),
+                    confidence,
+                });
+            }
+        }
+        Ok(lines)
+    }
+
+    fn parse_row(row: &str) -> Option<([i32; 4], f32, &str)> {
+        let mut fields = row.splitn(12, '\t').skip(6);
+        let mut number = || fields.next()?.parse::<f32>().ok();
+        let place = [number()?, number()?, number()?, number()?].map(|v| v as i32);
+        Some((place, number()?, fields.next()?))
     }
 }
 
 #[cfg(not(windows))]
-mod native {
-    use super::{Enlarged, Line};
-    const UNAVAILABLE: &str = "reading text is only available on Windows";
-    pub fn max_dimension() -> Result<u32, String> {
-        Err(UNAVAILABLE.into())
-    }
-    pub fn recognize(_: &Enlarged, _: &dyn Fn() -> bool) -> Result<Vec<Line>, String> {
-        Err(UNAVAILABLE.into())
+mod engine {
+    use super::{Enlarged, Word};
+    pub fn recognize(_: Enlarged, _: &dyn Fn() -> bool) -> Result<Vec<Vec<Word>>, String> {
+        Err("reading text is only available on Windows".into())
     }
 }
 
@@ -535,6 +685,7 @@ mod tests {
                 Word {
                     text: text.into(),
                     rect,
+                    confidence: 95.0,
                 }
             });
             Line {
@@ -665,34 +816,72 @@ mod tests {
     }
 
     #[test]
-    fn enlarging_keeps_levels_and_maps_boxes_back_to_the_desktop() {
-        let mut frame = plain(20, 10, 200);
-        let image = Enlarged::new(&frame, 10_000, &|| false).unwrap();
+    fn uncertain_digits_are_never_numbers_but_uncertain_words_do_not_matter() {
+        let mut text = read(&["Level 8"]);
+        text.lines[0].words[0].confidence = 10.0;
+        let number = |text: &RecognizedText| text.number(Position::Only, DecimalMark::Point);
+        assert_eq!(number(&text).unwrap().value, 8.0);
+        text.lines[0].words[1].confidence = 60.0;
+        assert_eq!(number(&text), Err(NumberError::Unclear("8".into())));
+    }
+
+    #[test]
+    fn labels_far_apart_are_separate_lines() {
+        let mut words = read(&["Save changes Cancel"]).lines.remove(0).words;
+        words[2].rect.x += 40;
+        let text = RecognizedText {
+            lines: split_columns(words),
+        };
+        assert_eq!(text.text(), "Save changes\nCancel");
+        assert!(text.find("changes cancel", false).is_none());
+    }
+
+    #[test]
+    fn enlarging_keeps_ink_and_maps_boxes_back_to_the_desktop() {
+        let mut frame = plain(20, 10, 40);
+        let image = Enlarged::new(&frame, &|| false).unwrap();
         assert_eq!((image.scale, image.width, image.height), (3, 108, 78));
-        assert!(image.grey.iter().all(|level| *level == 200));
+        assert!(image.grey.iter().all(|level| *level == 255));
         // The word covers source pixels 5..15 across and 2..8 down.
-        let rect = image.desktop_rect(39.0, 30.0, 30.0, 18.0, 0.0);
+        let rect = image.desktop_rect((39, 30, 69, 48));
         assert_eq!((rect.x, rect.y, rect.width, rect.height), (-95, 42, 10, 6));
-        let rect = image.desktop_rect(39.0, 30.0, 30.0, 18.0, 90.0);
-        assert_eq!((rect.width, rect.height), (6, 10));
-        let rect = image.desktop_rect(-500.0, 0.0, 9000.0, 1.0, 0.0);
+        let rect = image.desktop_rect((-500, 0, 9000, 1));
         assert!(frame.rect.contains(&rect));
 
-        frame.rgba[(3 * 20 + 4) * 4..][..3].fill(0);
-        let image = Enlarged::new(&frame, 10_000, &|| false).unwrap();
+        frame.rgba[(3 * 20 + 4) * 4..][..3].fill(240);
+        let image = Enlarged::new(&frame, &|| false).unwrap();
         let at = |x: usize, y: usize| image.grey[(24 + y) * 108 + 24 + x];
-        assert_eq!((at(4 * 3 + 1, 3 * 3 + 1), at(0, 0)), (0, 200));
+        assert!(at(4 * 3 + 1, 3 * 3 + 1) < 60);
+        assert_eq!(at(0, 0), 255);
+    }
+
+    #[test]
+    fn light_and_dark_panels_both_become_dark_on_white_without_frames() {
+        // A dark panel with a light border on a white page, 100 by 60.
+        let mut grey = vec![255u8; 100 * 60];
+        for y in 10..50 {
+            for x in 10..90 {
+                let border = y == 10 || y == 49 || x == 10 || x == 89;
+                grey[y * 100 + x] = if border { 120 } else { 30 };
+            }
+        }
+        grey[5 * 100 + 50..][..6].fill(0); // Dark mark on the page.
+        grey[30 * 100 + 50..][..6].fill(230); // Light mark on the panel.
+        let clean = dark_on_white(&grey, 100);
+        let ink: Vec<usize> = (0..clean.len()).filter(|at| clean[*at] < 200).collect();
+        let marks: Vec<usize> = (550..556).chain(3050..3056).collect();
+        assert_eq!(ink, marks);
     }
 
     #[test]
     fn large_areas_use_a_smaller_scale_or_are_refused() {
-        let scale = |width, height, limit| {
-            Enlarged::new(&plain(width, height, 0), limit, &|| false).map(|image| image.scale)
+        let scale = |width, height| {
+            Enlarged::new(&plain(width, height, 0), &|| false).map(|image| image.scale)
         };
-        assert_eq!(scale(2560, 1440, 10_000), Ok(2));
-        assert_eq!(scale(400, 10, 1_000), Ok(2));
-        assert!(scale(1_000, 10, 1_000).unwrap_err().contains("too large"));
-        let cancelled = Enlarged::new(&plain(20, 10, 0), 10_000, &|| true);
+        assert_eq!(scale(1000, 100), Ok(3));
+        assert_eq!(scale(2736, 1824), Ok(2));
+        assert_eq!(scale(4000, 4000), Ok(1));
+        let cancelled = Enlarged::new(&plain(20, 10, 0), &|| true);
         assert!(cancelled.err().unwrap().contains("cancelled"));
     }
 
@@ -703,7 +892,7 @@ mod tests {
     }
 }
 
-/// Runs the recognizer built into Windows on text that Windows draws.
+/// Reads text that Windows itself draws.
 #[cfg(all(test, windows))]
 mod windows_tests {
     use super::*;
@@ -711,7 +900,7 @@ mod windows_tests {
     use windows_sys::Win32::Graphics::Gdi::*;
 
     /// Draws text with its top left corner 10 pixels into the area.
-    fn drawn(text: &str, height: i32, ink: u32, paper: u32) -> Raster {
+    fn drawn(text: &str, font_name: &str, height: i32, ink: u32, paper: u32) -> Raster {
         let rect = Rect {
             x: -300,
             y: 70,
@@ -732,7 +921,7 @@ mod windows_tests {
             let mut font: LOGFONTW = std::mem::zeroed();
             font.lfHeight = -height;
             font.lfQuality = CLEARTYPE_QUALITY;
-            for (to, from) in font.lfFaceName.iter_mut().zip("Segoe UI".encode_utf16()) {
+            for (to, from) in font.lfFaceName.iter_mut().zip(font_name.encode_utf16()) {
                 *to = from;
             }
             let font = CreateFontIndirectW(&font);
@@ -781,7 +970,7 @@ mod windows_tests {
     fn reads_small_text_on_light_and_dark_backgrounds() {
         for height in [12, 16, 24] {
             for (ink, paper) in [(0x000000, 0xFFFFFF), (0xE8E8E8, 0x202020)] {
-                let frame = drawn("Inventory full 1,234", height, ink, paper);
+                let frame = drawn("Inventory full 1,234", "Segoe UI", height, ink, paper);
                 let text = recognize(&frame, &|| false).unwrap();
                 let found = text.find("full", true);
                 let found = found.unwrap_or_else(|| panic!("{height}px read {:?}", text.text()));
@@ -799,32 +988,41 @@ mod windows_tests {
 
     #[test]
     fn an_empty_area_has_no_text_and_cancelling_is_not_a_result() {
-        let empty = recognize(&drawn("", 16, 0, 0xFFFFFF), &|| false).unwrap();
+        let empty = recognize(&drawn("", "Segoe UI", 16, 0, 0xFFFFFF), &|| false).unwrap();
         assert!(empty.lines.is_empty());
-        let frame = drawn("Inventory full", 16, 0, 0xFFFFFF);
+        let frame = drawn("Inventory full", "Segoe UI", 16, 0, 0xFFFFFF);
         assert!(recognize(&frame, &|| true)
             .unwrap_err()
             .contains("cancelled"));
     }
 
     #[test]
-    fn temporary_timing() {
-        for (width, height) in [(300, 60), (800, 600), (1920, 1080), (2736, 1824), (3840, 2160)] {
-            let small = drawn("Inventory full 1,234", 16, 0, 0xFFFFFF);
-            let mut rgba = vec![255u8; width * height * 4];
-            for y in 0..height {
-                for x in 0..width {
-                    let from = ((y % 50) * 260 + x % 260) * 4;
-                    rgba[(y * width + x) * 4..][..4].copy_from_slice(&small.rgba[from..][..4]);
+    fn temporary_corpus() {
+        let (mut ok, mut total, mut numbers, mut refused) = (0, 0, 0, 0);
+        let mut missed = std::collections::BTreeMap::<(String, String), i32>::new();
+        let mut wrong = vec![];
+        let start = std::time::Instant::now();
+        for font in ["Segoe UI", "Consolas", "Arial", "Tahoma"] {
+            for height in [12, 14, 16, 20, 28] {
+                for (ink, paper) in [(0, 0xFFFFFF), (0xE8E8E8, 0x202020), (0x66E0FF, 0x1F1F7A)] {
+                    for (text, value) in [("Gold: 1,234", Some(1234.0)), ("HP 73/100", None), ("Inventory full", None), ("99%", Some(99.0)), ("7", Some(7.0)), ("42", Some(42.0)), ("-15", Some(-15.0)), ("3.14", Some(3.14)), ("12:45", None), ("Level 8", Some(8.0)), ("Connection lost", None), ("OK", None), ("$1,299.50", Some(1299.5)), ("Save changes?", None), ("0", Some(0.0)), ("Wave 101", Some(101.0))] {
+                        let read = recognize(&drawn(text, font, height, ink, paper), &|| false).unwrap();
+                        let bare = |s: &str| s.split_whitespace().collect::<String>();
+                        total += 1;
+                        if bare(&read.text()) == bare(text) { ok += 1 } else { *missed.entry((text.into(), read.text())).or_default() += 1 }
+                        if let Some(value) = value {
+                            numbers += 1;
+                            match read.number(Position::Only, DecimalMark::Point) {
+                                Ok(n) if n.value == value => {}
+                                Ok(n) => wrong.push((text, n.value, font, height)),
+                                Err(_) => refused += 1,
+                            }
+                        }
+                    }
                 }
             }
-            let rect = Rect { x: 0, y: 0, width: width as u32, height: height as u32 };
-            let frame = Raster { rect, rgba };
-            let start = std::time::Instant::now();
-            let image = Enlarged::new(&frame, 10_000, &|| false).unwrap();
-            let enlarged = start.elapsed();
-            let text = recognize(&frame, &|| false);
-            println!("timing {width}x{height} scale {} enlarge {enlarged:?} total {:?} lines {:?}", image.scale, start.elapsed() - enlarged, text.map(|t| (t.lines.len(), t.lines.iter().filter(|l| l.words.iter().any(|w| w.text == "1,234")).count())));
         }
+        println!("corpus {ok}/{total} numbers {numbers} refused {refused} wrong {wrong:?} in {:?}", start.elapsed());
+        println!("corpus missed {missed:?}");
     }
 }
