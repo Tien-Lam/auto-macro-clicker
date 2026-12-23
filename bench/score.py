@@ -1,3 +1,5 @@
+import sys
+sys.stdout.reconfigure(line_buffering=True)
 import json,subprocess,os,re,collections,concurrent.futures as cf,time
 rows=json.load(open('out/results.json',encoding='utf-8-sig'))
 def run(a):
@@ -6,13 +8,14 @@ T=r'C:\Program Files\Tesseract-OCR\tesseract.exe'
 def job(r):
     for k,p in(('x1','out/'),('x3','out/x3_')):
         r['tess_'+k]=run([T,p+r['file'],'-','--psm','6'])
-        r['ocrs_'+k]=run(['ocrs',p+r['file']])
-run(['ocrs','out/x3_0000.png'])
-t=time.time()
-with cf.ThreadPoolExecutor(4) as e:list(e.map(job,rows))
-print('bundled engines seconds',round(time.time()-t))
+        r['ocrs_'+k]=if len(sys.argv)>1:
+    run(['ocrs',p+r['file']])
+    run(['ocrs','out/x3_0000.png'])
+    t=time.time()
+    with cf.ThreadPoolExecutor(4) as e:list(e.map(job,rows))
+    print('bundled engines seconds',round(time.time()-t))
 n=lambda s:re.sub(r'\s+','',s or '')
-eng=['x1','x1pad','x2pad','x3pad','x4pad','tess_x1','tess_x3','ocrs_x1','ocrs_x3']
+eng=['x1','x1pad','x2pad','x3pad','x4pad']+(['tess_x1','tess_x3','ocrs_x1','ocrs_x3'] if len(sys.argv)>1 else [])
 def table(name,f):
     g=collections.defaultdict(list)
     for r in rows:g[f(r)].append(r)

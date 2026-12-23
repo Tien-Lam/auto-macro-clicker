@@ -12,6 +12,7 @@ mod playback;
 pub mod schema_v2;
 mod shortcut;
 mod storage;
+mod text_recognition;
 pub mod timestamp;
 mod triggers;
 mod visual;
