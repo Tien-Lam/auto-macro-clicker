@@ -155,6 +155,9 @@ impl ShortcutKeys {
     }
 }
 
+/// Longer than a normal tap on a key.
+const KEPT_KEY_RELEASE_LIMIT: Duration = Duration::from_millis(300);
+
 /// Shared by the hotkey thread and the key watch.
 static HOTKEY_PRESSES: Mutex<HotkeyPresses> = Mutex::new(HotkeyPresses::new());
 
@@ -273,6 +276,7 @@ impl EmergencyKeyWatch {
             }
             KEPT_SHORTCUT_AT.store(0, Ordering::SeqCst);
             forget_last_sent_press();
+            hotkey_presses().forget_kept_keys();
             *watched = Some(Watched {
                 keys: ShortcutKeys::default(),
                 on_shortcut: Box::new(on_shortcut),
@@ -295,6 +299,18 @@ impl EmergencyKeyWatch {
                 *watched().lock() = None;
                 Err(error)
             }
+        }
+    }
+}
+
+impl EmergencyKeyWatch {
+    /// Ends the watch after a run. If a key that Windows never saw is still down,
+    /// this first waits for its release, which only the watch can see. Without
+    /// that, the next tap on the key could be taken for a repeat.
+    pub(crate) fn finish(self) {
+        let deadline = Instant::now() + KEPT_KEY_RELEASE_LIMIT;
+        while hotkey_presses().has_kept_key() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
         }
     }
 }

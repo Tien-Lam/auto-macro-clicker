@@ -1863,9 +1863,14 @@ fn start_after_current(
             dispatch.press(&macro_id, source, None, snapshot);
         }
     };
-    trigger_dispatch
-        .playback
-        .start_after_current(&binding.macro_id, vk, Box::new(start));
+    if let Err(error) = trigger_dispatch.playback.start_after_current(
+        &binding.macro_id,
+        vk,
+        crate::emergency_keys::last_sent_press(),
+        Box::new(start),
+    ) {
+        let _ = trigger_dispatch.app.emit("error", error);
+    }
 }
 
 #[cfg(windows)]

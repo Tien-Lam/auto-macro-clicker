@@ -5,6 +5,8 @@
 //! before it does. Each run has an `ended` flag that is also the playback
 //! cancel flag, so ending it works before, during and after the start.
 
+#[cfg(any(windows, test))]
+use std::collections::VecDeque;
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -251,6 +253,10 @@ const KEY_STATE_DELAY: Duration = Duration::from_millis(100);
 #[cfg(any(windows, test))]
 const SAME_PRESS_MS: u32 = 150;
 
+/// More presses than can wait to be read.
+#[cfg(any(windows, test))]
+const MAX_REPORTED: usize = 32;
+
 /// Decides which hotkey reports are new presses. `MOD_NOREPEAT` is not enough,
 /// because Windows reports a held key as new once a macro has sent another key.
 #[cfg(any(windows, test))]
@@ -263,8 +269,10 @@ pub(crate) struct HotkeyPresses {
     /// while a macro holds a modifier that they do not have.
     watched: Vec<HotkeyKeys>,
     watched_presses: Vec<(HotkeyKeys, u32)>,
-    /// The latest press of each key that the key watch reported.
-    reported: Vec<(u32, u32)>,
+    /// The latest presses that the key watch reported.
+    reported: VecDeque<(u32, u32)>,
+    /// Keys that were kept from Windows and that the user still holds.
+    kept: Vec<u32>,
 }
 
 #[cfg(any(windows, test))]
@@ -274,7 +282,8 @@ impl HotkeyPresses {
             waiting: Vec::new(),
             watched: Vec::new(),
             watched_presses: Vec::new(),
-            reported: Vec::new(),
+            reported: VecDeque::new(),
+            kept: Vec::new(),
         }
     }
 
@@ -313,18 +322,30 @@ impl HotkeyPresses {
         if !self.is_waiting(keys.vk) {
             self.waiting.push((keys.vk, Some(now + KEY_STATE_DELAY)));
             self.watched_presses.push((keys, time));
-            self.reported.retain(|(vk, _)| *vk != keys.vk);
-            self.reported.push((keys.vk, time));
+            self.reported.truncate(MAX_REPORTED - 1);
+            self.reported.push_front((keys.vk, time));
         }
         if keep {
             // Windows does not learn that a kept key is down.
             self.distrust_key_state(keys.vk, now);
+            if !self.kept.contains(&keys.vk) {
+                self.kept.push(keys.vk);
+            }
         }
         keep
     }
 
     pub(crate) fn on_user_release(&mut self, vk: u32) {
         self.waiting.retain(|(waiting, _)| *waiting != vk);
+        self.kept.retain(|kept| *kept != vk);
+    }
+
+    pub(crate) fn has_kept_key(&self) -> bool {
+        !self.kept.is_empty()
+    }
+
+    pub(crate) fn forget_kept_keys(&mut self) {
+        self.kept.clear();
     }
 
     /// A macro that sends a key also changes what Windows says about a key that
@@ -537,7 +558,13 @@ mod tests {
         presses.on_user_release(F20.vk);
         assert!(!presses.accept(F20.vk, 1_001));
         assert!(presses.take_watched_presses().is_empty());
-        assert!(presses.accept(F20.vk, 1_300));
+
+        // Two presses can wait before Windows' reports of them are read.
+        assert!(!presses.on_user_down(F20, 0, 1_200, now));
+        presses.on_user_release(F20.vk);
+        assert!(!presses.accept(F20.vk, 1_001));
+        assert!(!presses.accept(F20.vk, 1_201));
+        assert!(presses.accept(F20.vk, 1_400));
     }
 
     #[test]
@@ -550,6 +577,10 @@ mod tests {
         // The next repeat reaches Windows once the macro has ended.
         presses.update(now, |_| false);
         assert!(!presses.accept(F20.vk, 1_530));
+        assert!(presses.has_kept_key());
+        presses.on_user_release(F20.vk);
+        assert!(!presses.has_kept_key());
+        assert!(presses.accept(F20.vk, 1_700));
 
         let user_holds_shift = HotkeyKeys {
             modifiers: SHIFT,
