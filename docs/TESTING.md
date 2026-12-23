@@ -134,7 +134,8 @@ dimensions, and NSIS bundle references. An actual installer build and lifecycle
 remain the responsibility of the disposable hosted installer smoke workflow.
 
 Text recognition tests in `src-tauri/src/text_recognition.rs` read text that Windows
-itself draws, so they run only on Windows. The first Windows build downloads the
+itself draws, so they run only on Windows. After changing the engine, its model or
+the picture cleanup, also run the ignored accuracy test in that file. The first Windows build downloads the
 pinned Tesseract and Leptonica sources and the English model, checks their
 hashes, and compiles them with CMake and the Visual Studio C++ tools. A
 cross-check from Linux with the `x86_64-pc-windows-gnu` target needs
