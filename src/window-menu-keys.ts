@@ -16,6 +16,6 @@ export function ignoreWindowMenuKeys(target: Window): void {
   const ignore = (event: KeyboardEvent) => {
     if (selectsWindowMenu(event)) event.preventDefault();
   };
-  target.addEventListener("keydown", ignore);
-  target.addEventListener("keyup", ignore);
+  target.addEventListener("keydown", ignore, true);
+  target.addEventListener("keyup", ignore, true);
 }
