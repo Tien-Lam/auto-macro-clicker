@@ -355,20 +355,39 @@ fn difference(left: Point, right: Point) -> Point {
     )
 }
 
-/// Moves a step that was placed at the pointer along with the pointer, which
-/// went from `seen` to `actual` since then.
+/// A pointer that never rests is followed this many times before the click.
+const MAX_FOLLOWS: usize = 8;
+
+/// Follows the pointer from `seen`, for a step that was placed at it, until it
+/// has not moved since the target was checked. Returns the step's position and
+/// where the user has the pointer. `check` must refuse a point off the target.
+/// It gets both points, because a random offset must not bring a pointer back
+/// that the user moved off the target.
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
-pub(crate) fn follow_pointer(step: &InputStep, seen: Point, actual: Point) -> InputStep {
-    let moved = difference(actual, seen);
-    match step {
-        InputStep::MouseDown { x, y, .. }
-        | InputStep::MouseUp { x, y, .. }
-        | InputStep::Wheel { x, y, .. } => at_point(step.clone(), offset_point((*x, *y), moved)),
-        _ => step.clone(),
+pub(crate) fn follow_pointer(
+    point: Point,
+    seen: Point,
+    mut pointer: impl FnMut() -> Result<Point, String>,
+    check: impl Fn(Point) -> Result<(), String>,
+) -> Result<(Point, Point), String> {
+    let mut actual = pointer()?;
+    let mut follows = 1;
+    loop {
+        let placed = offset_point(point, difference(actual, seen));
+        check(actual)?;
+        if placed != actual {
+            check(placed)?;
+        }
+        let checked = std::mem::replace(&mut actual, pointer()?);
+        if actual == checked || follows == MAX_FOLLOWS {
+            return Ok((placed, checked));
+        }
+        follows += 1;
     }
 }
 
-fn at_point(mut step: InputStep, point: Point) -> InputStep {
+/// The pointer step, at another point.
+pub(crate) fn at_point(mut step: InputStep, point: Point) -> InputStep {
     if let InputStep::MouseMove { x, y, .. }
     | InputStep::MouseDown { x, y, .. }
     | InputStep::MouseUp { x, y, .. }
@@ -698,6 +717,53 @@ mod tests {
         placed(&mut variation, &up(0, 0), 0, (0, 47));
         variation.begin_run();
         assert_eq!(placed(&mut variation, &down(0, 0), 0, (0, 47)), (-2, 47));
+    }
+
+    #[test]
+    fn a_random_offset_never_brings_the_pointer_back_into_the_target() {
+        let check = |point: Point| {
+            if point.0 < 500 {
+                Ok(())
+            } else {
+                Err("off target".to_string())
+            }
+        };
+        // The user is 60 pixels off the target, and the offset would undo that.
+        assert!(follow_pointer((480, 0), (560, 0), || Ok((560, 0)), check).is_err());
+        assert!(follow_pointer((400, 0), (480, 0), || Ok((560, 0)), check).is_err());
+        // An offset may not leave the target either.
+        assert!(follow_pointer((510, 0), (480, 0), || Ok((480, 0)), check).is_err());
+        assert_eq!(
+            follow_pointer((470, 0), (480, 0), || Ok((490, 0)), check),
+            Ok(((480, 0), (490, 0)))
+        );
+    }
+
+    #[test]
+    fn the_target_is_checked_again_after_every_move() {
+        let reads = std::cell::Cell::new(0);
+        let read = || {
+            reads.set(reads.get() + 1);
+            Ok((reads.get().min(3) * 10, 0))
+        };
+        let checked = std::cell::RefCell::new(Vec::new());
+        let check = |point| {
+            checked.borrow_mut().push(point);
+            Ok(())
+        };
+        assert_eq!(
+            follow_pointer((0, 0), (0, 0), read, check),
+            Ok(((30, 0), (30, 0)))
+        );
+        assert_eq!(*checked.borrow(), [(10, 0), (20, 0), (30, 0)]);
+
+        // A pointer that never rests does not fail the run.
+        let mut x = 0;
+        let read = || {
+            x += 1;
+            Ok((x, 0))
+        };
+        assert!(follow_pointer((0, 0), (0, 0), read, |_| Ok(())).is_ok());
     }
 
     #[test]

@@ -255,10 +255,11 @@ refuses them.
   their `x` and `y`. They are sent without a position, so without a random
   distance the app never moves the pointer. As with a real mouse, a release goes
   where the pointer is, even if the user moved it after the press. A selected
-  target is checked at the pointer just before each input. If the pointer jumps
-  to another window in the instant after that check, one input can go there, and
-  the next check stops the run. Enabled `mouseMove` steps cannot run together with
-  this setting.
+  target is checked at the pointer just before each input, and the run stops when
+  the pointer is off it. A button that is down is then released where the pointer
+  is, which can be another window. If the pointer jumps to another window in the
+  instant after a check, one press can go there too, followed by its release.
+  Enabled `mouseMove` steps cannot run together with this setting.
 - `randomDelayMs`: the longest random extra wait, drawn again before each new key
   or button press. There is none before a release, while any input is held, or
   before the next press of a double-click. A `typeText`, `keyPress` or `click` step

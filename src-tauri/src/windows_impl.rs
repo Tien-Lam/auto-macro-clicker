@@ -1399,18 +1399,6 @@ pub(crate) fn play_step_at_pointer(
     seen: &mut (i32, i32),
     is_cancelled: impl Fn() -> bool,
 ) -> Result<bool, String> {
-    /// A pointer that never rests is followed this many times before the click.
-    const MAX_FOLLOWS: usize = 8;
-
-    let ensure_target = |step: &InputStep| match target {
-        TargetSpec::Window {
-            hwnd,
-            title,
-            exe_name,
-            ..
-        } => ensure_mouse_point_targets_window(*hwnd as HWND, title, exe_name, step),
-        _ => Ok(()),
-    };
     let input = match step {
         InputStep::MouseDown { button, .. } => mouse_button_input(*button, true),
         InputStep::MouseUp { button, .. } => mouse_button_input(*button, false),
@@ -1419,32 +1407,24 @@ pub(crate) fn play_step_at_pointer(
     };
 
     before_play_step(target, step)?;
-    // The checks take time. Repeat the last one until the pointer has not moved
-    // since it was read, so that the click is checked where it lands.
-    let mut placed = step.clone();
-    let mut checked = *seen;
-    for _ in 0..MAX_FOLLOWS {
-        let actual = cursor_position()?;
-        if actual == checked {
-            break;
-        }
-        checked = actual;
-        placed = follow_pointer(step, *seen, actual);
-        ensure_target(&placed)?;
-    }
+    let Some(point) = mouse_point_for_step(step) else {
+        return play_step(target, step, is_cancelled);
+    };
+    let ensure_target = |(x, y)| ensure_actual_cursor_targets_window(target, step, POINT { x, y });
+    let (point, user_point) = follow_pointer(point, *seen, cursor_position, ensure_target)?;
     if is_cancelled() {
         return Ok(false);
     }
-    *seen = checked;
+    *seen = user_point;
 
-    if let Some((x, y)) = mouse_point_for_step(&placed).filter(|point| *point != checked) {
-        if unsafe { SetCursorPos(x, y) } == 0 {
+    if point != user_point {
+        if unsafe { SetCursorPos(point.0, point.1) } == 0 {
             return Err(last_os_error("SetCursorPos"));
         }
         // A screen edge or the user can put the pointer elsewhere.
         let landed = cursor_position()?;
-        if landed != (x, y) {
-            ensure_target(&follow_pointer(&placed, (x, y), landed))?;
+        if landed != point {
+            ensure_target(landed)?;
         }
     }
     send_input(input)?;

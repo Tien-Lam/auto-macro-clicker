@@ -1470,7 +1470,7 @@ mod tests {
     use crate::model::{new_step_id, InputStep, MouseButton};
 
     use super::*;
-    use crate::run_settings::follow_pointer;
+    use crate::run_settings::{at_point, follow_pointer};
 
     struct InjectedPlaybackMechanics {
         calls: Arc<Mutex<Vec<String>>>,
@@ -2391,6 +2391,7 @@ mod tests {
         on_action: Box<dyn Fn(usize) + Send + Sync>,
         /// Where the user moves the pointer while the target is being checked.
         user_move: Option<UserMove>,
+        is_target: fn((i32, i32)) -> bool,
     }
 
     impl PointerMechanics {
@@ -2401,6 +2402,7 @@ mod tests {
                 releases: AtomicUsize::new(0),
                 on_action: Box::new(on_action),
                 user_move: None,
+                is_target: |_| true,
             }
         }
 
@@ -2454,10 +2456,24 @@ mod tests {
                 let mut pointer = self.pointer.lock();
                 *pointer = user_move(self.actions.lock().len(), *pointer);
             }
-            let actual = *self.pointer.lock();
-            let step = follow_pointer(step, *seen, actual);
-            *seen = actual;
-            self.record(&step)
+            let (InputStep::MouseDown { x, y, .. } | InputStep::MouseUp { x, y, .. }) = step else {
+                panic!("unexpected step {step:?}");
+            };
+            let (point, user_point) = follow_pointer(
+                (*x, *y),
+                *seen,
+                || self.pointer_position(),
+                |point| {
+                    if (self.is_target)(point) {
+                        Ok(())
+                    } else {
+                        Err("off target".into())
+                    }
+                },
+            )
+            .map_err(DispatchError::definitely_not_dispatched)?;
+            *seen = user_point;
+            self.record(&at_point(step.clone(), point))
         }
     }
 
@@ -2602,6 +2618,37 @@ mod tests {
                 .collect();
             assert_eq!(points, expected);
             assert_eq!(*mechanics.pointer.lock(), AWAY);
+        }
+    }
+
+    #[test]
+    fn a_jump_off_the_target_stops_the_run_and_releases_the_button() {
+        for radius in [None, Some(100)] {
+            for (jump_before, releases) in [(2, 0), (3, 1)] {
+                let mut profile = clicker(0, 0);
+                profile.playback.repeat_count = Some(4);
+                profile.playback.use_current_position = true;
+                profile.playback.random_radius_px = radius;
+                let mut mechanics = PointerMechanics::new((300, 100), |_| {});
+                // The jump is shorter than the random distance.
+                mechanics.is_target = |point| point.0 < 401;
+                mechanics.user_move = Some(if jump_before == 2 {
+                    |done, pointer| if done == 2 { (410, 100) } else { pointer }
+                } else {
+                    |done, pointer| if done == 3 { (410, 100) } else { pointer }
+                });
+                run_profile_with_mechanics(
+                    profile,
+                    PlaybackCancel::new(),
+                    Arc::new(AtomicBool::new(false)),
+                    &mechanics,
+                    |_| Ok(()),
+                )
+                .unwrap_err();
+                assert_eq!(mechanics.actions.lock().len(), jump_before);
+                assert_eq!(mechanics.releases.load(Ordering::SeqCst), releases);
+                assert_eq!(*mechanics.pointer.lock(), (410, 100));
+            }
         }
     }
 

@@ -44,7 +44,8 @@ export function RunSettingsFields({ macro, disabled, onPatch }: {
     <p className="playback-help">
       Random settings add variation. The wait is added before each new key or button press, and
       each click lands within the distance of its position. A press and its release, and both
-      halves of a double click, stay together. Keep the whole distance on the screen and inside
+      halves of a double click, stay together, except that a click at the current pointer position
+      is released where the pointer is by then. Keep the whole distance on the screen and inside
       the selected target window: a click outside can stop the macro.
     </p>
   </fieldset>;
