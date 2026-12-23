@@ -6,7 +6,8 @@
 //! sign, a slash or the bar of a 5, or by taking a 7 for a 1. A number that is
 //! missing, ambiguous or visibly uncertain is an error for the caller to report,
 //! never a value to act on. That leaves about 1 wrong number in 200 accepted ones
-//! on hard test pictures, mostly in text of 13 pixels or less.
+//! on hard test pictures, mostly in text of 13 pixels or less. Zeros with a slash
+//! or dot are cleaned first; below about 14 pixels they can still be read as 8.
 //!
 //! An area should hold text of about one size. Small text beside much larger
 //! text is often missed, and then "the only number" may not be the only one.
@@ -20,6 +21,8 @@ mod engine {
         Err("reading text is only available on Windows".into())
     }
 }
+
+mod slashed_zero;
 
 use crate::visual::{Raster, Rect};
 #[cfg(windows)]
@@ -284,6 +287,18 @@ fn is_currency(letter: char) -> bool {
     matches!(letter, '$' | '\u{a3}' | '\u{a5}' | '\u{20a0}'..='\u{20cf}')
 }
 
+/// Whether a sign next to a digit belongs there. Any other, as in "25@" or
+/// "~$5", is probably a misread digit or minus sign.
+fn may_precede_digits(letter: char) -> bool {
+    letter.is_alphabetic()
+        || is_minus(letter)
+        || is_currency(letter)
+        || "+#([/:=<>*\u{d7}\"'".contains(letter)
+}
+fn may_follow_digits(letter: char) -> bool {
+    is_minus(letter) || is_currency(letter) || "%/:;)]+=<>*?\"'".contains(letter)
+}
+
 /// Letters that digits are often misread as: "1O0", "l5", "A2".
 fn looks_like_digit(letter: char) -> bool {
     matches!(letter, '|' | '!') || "oqdilszbga".contains(letter.to_ascii_lowercase())
@@ -296,6 +311,22 @@ fn may_be_digits(words: &[Word], index: usize) -> bool {
         at.and_then(|at| words.get(at))
             .is_some_and(|w| w.text == "/")
     };
+    let digit = |at: Option<usize>, last: bool| {
+        let text = at.and_then(|at| words.get(at)).map(|w| w.text.as_str());
+        let mut letters = text.unwrap_or("").chars();
+        let letter = if last {
+            letters.next_back()
+        } else {
+            letters.next()
+        };
+        letter.is_some_and(|c| c.is_ascii_digit())
+    };
+    // "25 @" is a misread "250" whose last digit came loose.
+    if word.text.chars().all(|c| "@&\u{a9}\u{ae}".contains(c))
+        && (digit(index.checked_sub(1), true) || digit(Some(index + 1), false))
+    {
+        return true;
+    }
     word.text.chars().count() <= 3
         && word.text.chars().all(looks_like_digit)
         && (word.confidence < MIN_NUMBER_CONFIDENCE
@@ -327,15 +358,13 @@ fn line_numbers(
             .iter()
             .find(|c| !is_currency(**c))
             .is_some_and(|c| c.is_ascii_digit());
-        let loose = |c: &char| is_minus(*c) || is_currency(*c);
+        let minus = |c: &char| is_minus(*c) || *c == '~';
+        let loose = |c: &char| minus(c) || is_currency(*c);
         let after_number = index > 0
             && line.words[index - 1]
                 .text
                 .ends_with(|c: char| c.is_ascii_digit());
-        if !after_number
-            && next_is_number
-            && letters.iter().all(loose)
-            && letters.iter().any(|c| is_minus(*c))
+        if !after_number && next_is_number && letters.iter().all(loose) && letters.iter().any(minus)
         {
             return Err(unclear_pair());
         }
@@ -414,8 +443,9 @@ fn line_numbers(
             if other_negative
                 || unclear_minus
                 || lost_point
-                || before.is_some_and(|c| matches!(c, '.' | ',') || looks_like_digit(c))
-                || after.is_some_and(|c| c.is_alphabetic() || looks_like_digit(*c))
+                || before.is_some_and(|c| !may_precede_digits(c) || looks_like_digit(c))
+                || sign_end < start && sign_end > 0 && letters[sign_end - 1] == '~'
+                || after.is_some_and(|c| !may_follow_digits(*c))
             {
                 return Err(unclear());
             }
@@ -526,6 +556,10 @@ impl Enlarged {
                 let value: f32 = (0..4).map(|i| source[i][x] * weights[i]).sum();
                 *pixel = value.round() as u8; // Float casts saturate.
             }
+        }
+        slashed_zero::open_zeros(&mut out, out_width as usize, cancelled);
+        if cancelled() {
+            return Err("text reading cancelled".into());
         }
         Ok(Self {
             width: out_width,
@@ -888,6 +922,12 @@ mod tests {
             "3. 14",
             ".5",
             "- 15",
+            "25@ ms",
+            "25 @ ms",
+            "25@",
+            "~$5.00",
+            "~ 5",
+            "25\u{b0}",
             "Gold - 15",
             "Balance -$ 5",
             "1234567890123456",
