@@ -1534,7 +1534,9 @@ fn process_hotkey_messages(
             if msg.message == WM_HOTKEY {
                 let id = msg.wParam as i32;
                 if id == emergency_stop_id && emergency_stop_registered {
-                    let _ = emergency_stop.signal_emergency();
+                    if !crate::emergency_keys::take_already_handled_press() {
+                        let _ = emergency_stop.signal_emergency();
+                    }
                 } else if let (Some(binding), Some((generation, trigger_revision))) = (
                     registered.get(&id),
                     trigger_event_snapshot(
