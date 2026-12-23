@@ -14,7 +14,7 @@ export function ScheduleNotice({
   onError: (error: unknown) => void;
 }) {
   const [status, setStatus] = useState<ScheduleStatus | null>(null);
-  const [dismissedRevision, setDismissedRevision] = useState(-1);
+  const [dismissedUntil, setDismissedUntil] = useState("");
   const [pending, setPending] = useState(false);
   const revision = useRef(-1);
 
@@ -67,16 +67,25 @@ export function ScheduleNotice({
     );
   }
 
-  const skip = status.lastSkip;
-  const skipped = skip && macros.find((macro) => macro.id === skip.macroId);
-  if (!skip || !skipped || dismissedRevision === status.revision) return null;
+  const skipped = status.skips.flatMap((skip) => {
+    const macro = macros.find((item) => item.id === skip.macroId);
+    return macro && skip.skippedAt > dismissedUntil ? [{ ...skip, name: macro.name }] : [];
+  });
+  if (skipped.length === 0) return null;
   return (
     <div className="capability-alert schedule-notice" role="status">
-      <span>
-        Skipped the {new Date(skip.skippedAt).toLocaleTimeString([], { timeStyle: "short" })} start
-        of {skipped.name}: {skip.reason}.
-      </span>
-      <button className="secondary-button" onClick={() => setDismissedRevision(status.revision)}>
+      <div>
+        {skipped.map((skip) => (
+          <p key={skip.macroId}>
+            Skipped the {new Date(skip.skippedAt).toLocaleTimeString([], { timeStyle: "short" })} start
+            of {skip.name}: {skip.reason}.
+          </p>
+        ))}
+      </div>
+      <button
+        className="secondary-button"
+        onClick={() => setDismissedUntil(new Date().toISOString())}
+      >
         Dismiss
       </button>
     </div>

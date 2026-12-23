@@ -429,6 +429,15 @@ h2 {
   overflow-wrap: anywhere;
 }
 
+.schedule-notice > div {
+  max-height: 96px;
+  overflow-y: auto;
+}
+
+.schedule-notice p {
+  margin: 0;
+}
+
 .inactive-workspace {
   display: flex;
   min-width: 0;

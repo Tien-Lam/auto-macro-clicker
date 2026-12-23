@@ -1510,7 +1510,7 @@ fn play_macro(
     );
     if run.kind == RunKind::Schedule {
         match &result {
-            Ok(_) => state.triggers.schedules().started(),
+            Ok(_) => state.triggers.schedules().started(&id),
             Err(reason) => state.triggers.schedules().skipped(&id, reason.clone()),
         }
     }

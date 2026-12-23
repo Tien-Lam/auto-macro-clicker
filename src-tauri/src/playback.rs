@@ -26,6 +26,7 @@ pub struct PlaybackRuntime {
 }
 
 struct PlaybackInner {
+    last_macro_id: Option<String>,
     status: PlaybackStatus,
     cancel: Option<PlaybackCancel>,
     paused: Option<Arc<AtomicBool>>,
@@ -133,6 +134,7 @@ impl Default for PlaybackRuntime {
     fn default() -> Self {
         Self {
             inner: Arc::new(Mutex::new(PlaybackInner {
+                last_macro_id: None,
                 status: PlaybackStatus {
                     state: PlaybackState::Idle,
                     macro_id: None,
@@ -196,6 +198,7 @@ impl PlaybackRuntime {
                 }
 
                 inner.status = status.clone();
+                inner.last_macro_id = status.macro_id.clone();
                 inner.cancel = Some(cancel.clone());
                 inner.paused = Some(paused.clone());
                 inner.completion = Some(completion.clone());
@@ -292,6 +295,15 @@ impl PlaybackRuntime {
         self.status()
     }
 
+    /// Whether this macro is the one that runs or ran last. Like
+    /// `on_trigger_press`, this must not hold up the hotkey thread.
+    #[cfg(windows)]
+    pub(crate) fn is_latest_macro(&self, macro_id: &str) -> bool {
+        self.inner
+            .try_lock_for(Duration::from_millis(50))
+            .is_none_or(|inner| inner.last_macro_id.as_deref() == Some(macro_id))
+    }
+
     /// Reports what a hotkey or button press finds, and stops the macro if it
     /// is the one that runs and `stop` is set.
     pub(crate) fn on_trigger_press(
@@ -316,6 +328,15 @@ impl PlaybackRuntime {
         let Some(mut inner) = self.inner.try_lock_for(Duration::from_millis(50)) else {
             return PlaybackAtPress::Stopping;
         };
+        // A released hold or an emergency stop cancels the run before its state
+        // changes.
+        if inner
+            .cancel
+            .as_ref()
+            .is_some_and(PlaybackCancel::is_cancelled)
+        {
+            return PlaybackAtPress::Stopping;
+        }
         match inner.status.state {
             PlaybackState::Stopping => PlaybackAtPress::Stopping,
             PlaybackState::Running | PlaybackState::Paused
@@ -1954,6 +1975,17 @@ mod tests {
             assert!(cancel.is_cancelled());
             assert_eq!(press("a", true), (PlaybackAtPress::Stopping, vec![]));
             assert_eq!(press("b", true), (PlaybackAtPress::Stopping, vec![]));
+        }
+
+        let released = PlaybackCancel::new();
+        released.request();
+        {
+            let mut inner = runtime.inner.lock();
+            inner.status.state = PlaybackState::Running;
+            inner.cancel = Some(released);
+        }
+        for macro_id in ["a", "b"] {
+            assert_eq!(press(macro_id, false), (PlaybackAtPress::Stopping, vec![]));
         }
 
         let _stop_in_progress = runtime.inner.lock();

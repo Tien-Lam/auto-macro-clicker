@@ -753,7 +753,8 @@ pub struct ScheduleStatus {
     pub revision: u64,
     /// A safety stop happened and the user has not allowed schedules since.
     pub paused: bool,
-    pub last_skip: Option<ScheduleSkip>,
+    /// The latest skipped start of each macro that has not started since.
+    pub skips: Vec<ScheduleSkip>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

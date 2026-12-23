@@ -224,15 +224,15 @@ const typedStatusContract = {
     triggerRun: 3,
   },
   scheduleStatuses: [
-    { revision: 0, paused: true, lastSkip: null },
+    { revision: 0, paused: true, skips: [] },
     {
       revision: 1,
       paused: false,
-      lastSkip: {
+      skips: [{
         macroId: "macro-1",
         reason: "another macro was running or starting",
         skippedAt: "2026-12-23T09:30:00Z",
-      },
+      }],
     },
   ],
   emergencyStopStatus: {

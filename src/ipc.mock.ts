@@ -289,7 +289,7 @@ let mockTriggerHealth: TriggerHealthStatus = {
 let mockScheduleStatus: ScheduleStatus = {
   revision: 0,
   paused: new URLSearchParams(window.location.search).has("mockSchedulesPaused"),
-  lastSkip: null,
+  skips: [],
 };
 let mockLastTriggerRun = 0;
 /** The one trigger run that may still start or is running. */
@@ -1094,7 +1094,7 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       return structuredClone(mockScheduleStatus) as T;
     case "allow_schedules":
       assertCurrentEmergencyGeneration(args);
-      publishMockSchedules({ paused: false, lastSkip: null });
+      publishMockSchedules({ paused: false, skips: [] });
       return structuredClone(mockScheduleStatus) as T;
     case "list_targets":
       mockTargetListCalls += 1;
@@ -1553,17 +1553,18 @@ export function releaseMockTrigger(macroId: string): void {
 
 export function runMockSchedule(macroId: string): void {
   if (mockScheduleStatus.paused) return;
+  const otherSkips = mockScheduleStatus.skips.filter((skip) => skip.macroId !== macroId);
   if (mockRecording || mockPlayback.state !== "idle") {
     publishMockSchedules({
-      lastSkip: {
+      skips: [...otherSkips, {
         macroId,
         reason: "another macro was running or starting",
         skippedAt: new Date().toISOString(),
-      },
+      }],
     });
     return;
   }
-  if (mockScheduleStatus.lastSkip) publishMockSchedules({ lastSkip: null });
+  if (otherSkips.length < mockScheduleStatus.skips.length) publishMockSchedules({ skips: otherSkips });
   requestMockTriggerRun(macroId, "schedule");
 }
 

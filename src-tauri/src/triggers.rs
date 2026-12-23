@@ -1734,9 +1734,12 @@ fn process_hotkey_messages(
                     ),
                 ) {
                     let vk = (msg.lParam as u32 >> 16) & 0xFFFF;
-                    if crate::emergency_keys::is_own_press(vk, msg.time)
-                        || binding.mode.is_some() && !held.accepts_press(vk)
-                    {
+                    // A plain start hotkey of another macro still works, because
+                    // macros made with 1.1.0 can use it to start each other.
+                    let sent_by_macro = crate::emergency_keys::is_own_press(vk, msg.time)
+                        && (binding.mode.is_some()
+                            || trigger_dispatch.playback.is_latest_macro(&binding.macro_id));
+                    if sent_by_macro || binding.mode.is_some() && !held.accepts_press(vk) {
                         continue;
                     }
                     if let Some(ended) = trigger_dispatch.press(

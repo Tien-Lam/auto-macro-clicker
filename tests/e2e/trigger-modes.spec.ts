@@ -116,6 +116,15 @@ test("a busy app skips a scheduled start visibly instead of queueing it", async 
   const notice = page.locator(".schedule-notice");
   await expect(notice).toContainText("another macro was running or starting");
   await expect(playback(page)).toContainText("Playback: idle");
+  // Another macro's start must not hide this skip.
+  await page.evaluate(async () => {
+    const { invoke, runMockSchedule } = await import("/src/ipc.mock.ts" as string);
+    const [macro] = await invoke("list_macros");
+    await invoke("save_macro", { macroProfile: { ...macro, id: "other-schedule", name: "Other" } });
+    runMockSchedule("other-schedule");
+  });
+  await expect(playback(page)).toContainText("Playback: running");
+  await expect(notice).toContainText("another macro was running or starting");
   await notice.getByRole("button", { name: "Dismiss" }).click();
   await expect(notice).toHaveCount(0);
 });

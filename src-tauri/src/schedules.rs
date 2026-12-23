@@ -64,6 +64,7 @@ fn parse_time(time: &str) -> Option<u16> {
 struct LocalTime {
     date: (u16, u16, u16),
     minute: u16,
+    second: u16,
 }
 
 #[cfg(windows)]
@@ -73,6 +74,7 @@ fn local_time() -> Option<LocalTime> {
     Some(LocalTime {
         date: (now.wYear, now.wMonth, now.wDay),
         minute: now.wHour * 60 + now.wMinute,
+        second: now.wSecond,
     })
 }
 
@@ -89,6 +91,7 @@ enum Timer {
     },
     Daily {
         minute: u16,
+        checked: Option<LocalTime>,
         handled_on: Option<(u16, u16, u16)>,
     },
 }
@@ -97,6 +100,24 @@ struct Planned {
     macro_id: String,
     schedule: TriggerSchedule,
     timer: Timer,
+}
+
+/// A start whose time has come, or has passed without the app noticing.
+#[derive(Debug, PartialEq, Eq)]
+struct Due {
+    macro_id: String,
+    on_time: bool,
+}
+
+/// Returns whether the daily time came between two checks, and if so whether
+/// it is still that time now.
+fn daily_due(minute: u16, checked: LocalTime, now: LocalTime) -> Option<bool> {
+    let passed = match now.date.cmp(&checked.date) {
+        std::cmp::Ordering::Equal => checked.minute < minute && minute <= now.minute,
+        std::cmp::Ordering::Greater => minute <= now.minute || checked.minute < minute,
+        std::cmp::Ordering::Less => false,
+    };
+    passed.then_some(now.minute == minute && u64::from(now.second) <= LATE_LIMIT.as_secs())
 }
 
 #[derive(Default)]
@@ -137,11 +158,8 @@ impl Planner {
                     };
                     Timer::Daily {
                         minute,
-                        // Setting a schedule during its own minute must not
-                        // start the macro at once.
-                        handled_on: local
-                            .filter(|local| local.minute == minute)
-                            .map(|local| local.date),
+                        checked: local,
+                        handled_on: None,
                     }
                 }
             };
@@ -161,10 +179,10 @@ impl Planner {
         }
     }
 
-    fn take_due(&mut self, now: Instant, local: Option<LocalTime>) -> Vec<String> {
+    fn take_due(&mut self, now: Instant, local: Option<LocalTime>) -> Vec<Due> {
         let mut due_macros = Vec::new();
         for planned in &mut self.planned {
-            let is_due = match &mut planned.timer {
+            let on_time = match &mut planned.timer {
                 Timer::Every { interval, due } => {
                     let Some(late) = now.checked_duration_since(*due) else {
                         continue;
@@ -178,17 +196,31 @@ impl Planner {
                     };
                     on_time
                 }
-                Timer::Daily { minute, handled_on } => match local {
-                    Some(local) if local.minute == *minute && *handled_on != Some(local.date) => {
-                        *handled_on = Some(local.date);
-                        true
+                Timer::Daily {
+                    minute,
+                    checked,
+                    handled_on,
+                } => {
+                    let Some(local) = local else {
+                        continue;
+                    };
+                    let due = checked
+                        .replace(local)
+                        .and_then(|checked| daily_due(*minute, checked, local));
+                    // A clock that is set back must not start it twice.
+                    if due.is_none() || *handled_on == Some(local.date) {
+                        continue;
                     }
-                    _ => false,
-                },
+                    if *minute <= local.minute {
+                        *handled_on = Some(local.date);
+                    }
+                    due == Some(true)
+                }
             };
-            if is_due {
-                due_macros.push(planned.macro_id.clone());
-            }
+            due_macros.push(Due {
+                macro_id: planned.macro_id.clone(),
+                on_time,
+            });
         }
         due_macros
     }
@@ -240,7 +272,8 @@ impl Pause {
 struct ScheduleState {
     planner: Planner,
     pause: Pause,
-    last_skip: Option<ScheduleSkip>,
+    /// The latest skipped start of each macro that has not started since.
+    skips: Vec<ScheduleSkip>,
     revision: u64,
 }
 
@@ -265,7 +298,7 @@ impl ScheduleRuntime {
             state: Arc::new(Mutex::new(ScheduleState {
                 planner: Planner::default(),
                 pause: Pause::open(marker, epoch.load(Ordering::SeqCst)),
-                last_skip: None,
+                skips: Vec::new(),
                 revision: 0,
             })),
             epoch,
@@ -282,8 +315,13 @@ impl ScheduleRuntime {
                 }
                 due
             };
-            for macro_id in due {
-                if let Err(reason) = start(&macro_id, epoch) {
+            for Due { macro_id, on_time } in due {
+                let result = if on_time {
+                    start(&macro_id, epoch)
+                } else {
+                    Err("the computer was asleep or the app was not responding".into())
+                };
+                if let Err(reason) = result {
                     worker.skipped(&macro_id, reason);
                 }
             }
@@ -306,7 +344,7 @@ impl ScheduleRuntime {
         ScheduleStatus {
             revision: state.revision,
             paused: state.pause.is_paused(self.epoch.load(Ordering::SeqCst)),
-            last_skip: state.last_skip.clone(),
+            skips: state.skips.clone(),
         }
     }
 
@@ -317,7 +355,8 @@ impl ScheduleRuntime {
 
     pub(crate) fn skipped(&self, macro_id: &str, reason: String) {
         let mut state = self.state.lock();
-        state.last_skip = Some(ScheduleSkip {
+        state.skips.retain(|skip| skip.macro_id != macro_id);
+        state.skips.push(ScheduleSkip {
             macro_id: macro_id.to_string(),
             reason,
             skipped_at: UtcTimestamp::now(),
@@ -325,9 +364,11 @@ impl ScheduleRuntime {
         self.changed(&mut state);
     }
 
-    pub(crate) fn started(&self) {
+    pub(crate) fn started(&self, macro_id: &str) {
         let mut state = self.state.lock();
-        if state.last_skip.take().is_some() {
+        let before = state.skips.len();
+        state.skips.retain(|skip| skip.macro_id != macro_id);
+        if state.skips.len() != before {
             self.changed(&mut state);
         }
     }
@@ -343,7 +384,7 @@ impl ScheduleRuntime {
         let mut state = self.state.lock();
         state.pause.allow(epoch)?;
         state.planner.restart_intervals(Instant::now());
-        state.last_skip = None;
+        state.skips.clear();
         self.changed(&mut state);
         Ok(self.status_of(&state))
     }
@@ -372,7 +413,19 @@ mod tests {
         Some(LocalTime {
             date: (2026, 12, day),
             minute,
+            second: 0,
         })
+    }
+
+    fn on_time(due: Vec<Due>) -> Vec<String> {
+        due.into_iter()
+            .filter(|due| due.on_time)
+            .map(|due| due.macro_id)
+            .collect()
+    }
+
+    fn missed(due: Vec<Due>) -> usize {
+        due.iter().filter(|due| !due.on_time).count()
     }
 
     fn seconds(value: u64) -> Duration {
@@ -402,9 +455,9 @@ mod tests {
         let mut planner = Planner::default();
         planner.refresh(&[every("a", 10_000)], start, None);
         assert!(planner.take_due(start + seconds(9), None).is_empty());
-        assert_eq!(planner.take_due(start + seconds(11), None), ["a"]);
+        assert_eq!(on_time(planner.take_due(start + seconds(11), None)), ["a"]);
         assert!(planner.take_due(start + seconds(19), None).is_empty());
-        assert_eq!(planner.take_due(start + seconds(20), None), ["a"]);
+        assert_eq!(on_time(planner.take_due(start + seconds(20), None)), ["a"]);
     }
 
     #[test]
@@ -412,9 +465,12 @@ mod tests {
         let start = Instant::now();
         let mut planner = Planner::default();
         planner.refresh(&[every("a", 10_000)], start, None);
-        assert!(planner.take_due(start + seconds(3_600), None).is_empty());
+        assert_eq!(missed(planner.take_due(start + seconds(3_600), None)), 1);
         assert!(planner.take_due(start + seconds(3_609), None).is_empty());
-        assert_eq!(planner.take_due(start + seconds(3_610), None), ["a"]);
+        assert_eq!(
+            on_time(planner.take_due(start + seconds(3_610), None)),
+            ["a"]
+        );
     }
 
     #[test]
@@ -427,10 +483,10 @@ mod tests {
             start + seconds(9),
             None,
         );
-        assert_eq!(planner.take_due(start + seconds(10), None), ["a"]);
+        assert_eq!(on_time(planner.take_due(start + seconds(10), None)), ["a"]);
         planner.refresh(&[every("a", 5_000)], start + seconds(11), None);
         assert!(planner.take_due(start + seconds(15), None).is_empty());
-        assert_eq!(planner.take_due(start + seconds(16), None), ["a"]);
+        assert_eq!(on_time(planner.take_due(start + seconds(16), None)), ["a"]);
         planner.refresh(&[], start + seconds(17), None);
         assert!(planner.take_due(start + seconds(60), None).is_empty());
     }
@@ -441,10 +497,11 @@ mod tests {
         let mut planner = Planner::default();
         planner.refresh(&[daily("a", "09:30")], now, at(1, 569));
         assert!(planner.take_due(now, at(1, 569)).is_empty());
-        assert_eq!(planner.take_due(now, at(1, 570)), ["a"]);
+        assert_eq!(on_time(planner.take_due(now, at(1, 570))), ["a"]);
         assert!(planner.take_due(now, at(1, 570)).is_empty());
-        assert!(planner.take_due(now, at(2, 600)).is_empty());
-        assert_eq!(planner.take_due(now, at(3, 570)), ["a"]);
+        assert_eq!(missed(planner.take_due(now, at(2, 600))), 1);
+        assert!(planner.take_due(now, at(2, 601)).is_empty());
+        assert_eq!(on_time(planner.take_due(now, at(3, 570))), ["a"]);
     }
 
     #[test]
@@ -453,7 +510,49 @@ mod tests {
         let mut planner = Planner::default();
         planner.refresh(&[daily("a", "09:30")], now, at(1, 570));
         assert!(planner.take_due(now, at(1, 570)).is_empty());
-        assert_eq!(planner.take_due(now, at(2, 570)), ["a"]);
+        assert_eq!(on_time(planner.take_due(now, at(2, 570))), ["a"]);
+    }
+
+    #[test]
+    fn daily_time_missed_during_sleep_is_reported_and_not_started_late() {
+        let late_in_minute = Some(LocalTime {
+            second: 45,
+            ..at(1, 570).unwrap()
+        });
+        // Woke later in the same minute, the next morning before the time, and
+        // the next day after it.
+        for woke in [late_in_minute, at(2, 100), at(2, 600)] {
+            let now = Instant::now();
+            let mut planner = Planner::default();
+            planner.refresh(&[daily("a", "09:30")], now, at(1, 540));
+            assert!(planner.take_due(now, at(1, 541)).is_empty());
+            assert_eq!(missed(planner.take_due(now, woke)), 1, "{woke:?}");
+            assert!(planner.take_due(now, woke).is_empty());
+            assert_eq!(on_time(planner.take_due(now, at(3, 570))), ["a"]);
+        }
+    }
+
+    #[test]
+    fn clock_set_back_does_not_start_twice_in_a_day() {
+        let now = Instant::now();
+        let mut planner = Planner::default();
+        planner.refresh(&[daily("a", "01:30")], now, at(1, 80));
+        assert_eq!(on_time(planner.take_due(now, at(1, 90))), ["a"]);
+        assert!(planner.take_due(now, at(1, 60)).is_empty());
+        assert!(planner.take_due(now, at(1, 90)).is_empty());
+    }
+
+    #[test]
+    fn schedules_due_together_are_all_returned() {
+        let start = Instant::now();
+        let mut planner = Planner::default();
+        planner.refresh(&[every("a", 10_000), every("b", 5_000)], start, None);
+        planner.restart_intervals(start);
+        assert_eq!(on_time(planner.take_due(start + seconds(5), None)), ["b"]);
+        assert_eq!(
+            on_time(planner.take_due(start + seconds(10), None)),
+            ["a", "b"]
+        );
     }
 
     #[test]
@@ -471,7 +570,7 @@ mod tests {
         planner.refresh(&[every("a", 10_000)], start, None);
         planner.restart_intervals(start + seconds(9));
         assert!(planner.take_due(start + seconds(18), None).is_empty());
-        assert_eq!(planner.take_due(start + seconds(19), None), ["a"]);
+        assert_eq!(on_time(planner.take_due(start + seconds(19), None)), ["a"]);
     }
 
     #[test]

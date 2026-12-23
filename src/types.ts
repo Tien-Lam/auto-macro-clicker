@@ -704,7 +704,8 @@ export interface ScheduleStatus {
   revision: number;
   /** A safety stop happened and the user has not allowed schedules since. */
   paused: boolean;
-  lastSkip: { macroId: string; reason: string; skippedAt: string } | null;
+  /** The latest skipped start of each macro that has not started since. */
+  skips: Array<{ macroId: string; reason: string; skippedAt: string }>;
 }
 
 export interface EmergencyStopStatus {

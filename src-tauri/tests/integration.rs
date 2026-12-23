@@ -613,16 +613,16 @@ fn windows_v1_ipc_status_and_event_shapes_match_the_shared_exact_fixture() {
         ScheduleStatus {
             revision: 0,
             paused: true,
-            last_skip: None,
+            skips: vec![],
         },
         ScheduleStatus {
             revision: 1,
             paused: false,
-            last_skip: Some(ScheduleSkip {
+            skips: vec![ScheduleSkip {
                 macro_id: "macro-1".into(),
                 reason: "another macro was running or starting".into(),
                 skipped_at: UtcTimestamp::parse_rfc3339("2026-12-23T09:30:00Z").unwrap(),
-            }),
+            }],
         },
     ];
     let emergency_stop_status = EmergencyStopStatus {
