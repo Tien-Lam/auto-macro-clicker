@@ -69,6 +69,7 @@ describe("optional run settings", () => {
     const count = (...steps: InputStep[]) => randomDelaysPerRun(macro({ randomDelayMs: 10 }, ...steps));
     expect(count(...click())).toBe(1);
     expect(count(...click(), ...click(100))).toBe(1);
+    expect(count(...click(), ...click(100), ...click(100))).toBe(2);
     expect(count(...click(), ...click(501))).toBe(2);
     expect(count(...click(), ...click(0, 50))).toBe(2);
     expect(count(createInputStep("keyDown"), ...click(), createInputStep("keyUp"), createInputStep("mouseMove"))).toBe(1);

@@ -73,7 +73,7 @@ export function randomDelaysPerRun({ playback, steps }: Pick<MacroProfile, "play
   const held = new Set<string>();
   let count = 0;
   let now = 0;
-  let lastPress: { button: string; x: number; y: number; at: number } | null = null;
+  let lastPress: { button: string; x: number; y: number; at: number; completesDoubleClick: boolean } | null = null;
   for (const step of steps) {
     if (!step.enabled) continue;
     now += step.type === "wait" ? step.durationMs : playback.timingMode === "fixed" ? playback.fixedStepDelayMs : step.delayMs;
@@ -86,11 +86,11 @@ export function randomDelaysPerRun({ playback, steps }: Pick<MacroProfile, "play
       }
     } else if (step.type === "mouseUp") held.delete(step.button);
     else if (step.type === "mouseDown") {
-      const repeatsClick = lastPress?.button === step.button && now - lastPress.at <= DOUBLE_CLICK_TIME_MS &&
+      const repeatsClick: boolean = lastPress !== null && lastPress.button === step.button && !lastPress.completesDoubleClick && now - lastPress.at <= DOUBLE_CLICK_TIME_MS &&
         Math.abs(step.x - lastPress.x) <= DOUBLE_CLICK_DISTANCE_PX && Math.abs(step.y - lastPress.y) <= DOUBLE_CLICK_DISTANCE_PX;
       if (held.size === 0 && !repeatsClick) count += 1;
       held.add(step.button);
-      lastPress = { button: step.button, x: step.x, y: step.y, at: now };
+      lastPress = { button: step.button, x: step.x, y: step.y, at: now, completesDoubleClick: repeatsClick };
     }
   }
   return count;

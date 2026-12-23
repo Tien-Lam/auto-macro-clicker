@@ -142,6 +142,7 @@ export function SimpleClickerPanel({ selected, disabled, onCreate, onUpdate }: {
       <p className="playback-help">
         {form.atPointer && "Use the start delay to move the pointer from Run to the place to click. "}
         Ctrl+Alt+Esc always stops clicking.
+        {current && selected.playback.durationMs ? " The Stop after limit of this macro also ends it." : ""}
       </p>
       {error && <p className="field-error" role="alert" id={errorId}>{error}</p>}
       <div className="button-row">

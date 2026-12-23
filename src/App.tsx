@@ -1033,8 +1033,9 @@ function Workbench() {
 
   const updateClicker = async (clicker: SimpleClicker) => {
     if (!selected) return;
-    const saved = await persistMacro(applySimpleClicker(selected, clicker));
-    setTimelineHistory((history) => pushEditorHistory(history, selected.steps, saved.steps, "Update clicker"));
+    await persistMacro(applySimpleClicker(selected, clicker));
+    // Undo restores only steps. Old steps with new run settings could click the wrong place.
+    setTimelineHistory(createEditorHistory<InputStep[]>());
   };
 
   const deleteSelected = async () => {

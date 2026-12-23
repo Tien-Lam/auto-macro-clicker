@@ -22,6 +22,8 @@ test("creates a clicker, runs it until stopped, and edits it", async ({ page }) 
   await panel.getByRole("button", { name: "Create clicker macro" }).click();
   await expect(page.locator(".macro-item.selected")).toContainText("Clicker");
   await expect(page.locator(".macro-diagnostics")).toContainText("No end, runs until stopped");
+  // There is no recorded point to return to, so only the clicker panel can set one.
+  await expect(page.locator(".run-settings").getByLabel("Click at the current pointer position")).toBeDisabled();
   const [created] = (await savedMacros(page)).filter((macro) => macro.name.startsWith("Clicker"));
   expect(created.playback).toMatchObject({ runUntilStopped: true, useCurrentPosition: true, repeatDelayMs: 50, randomRadiusPx: 3 });
   expect(created.playback).not.toHaveProperty("randomDelayMs");
@@ -44,6 +46,7 @@ test("creates a clicker, runs it until stopped, and edits it", async ({ page }) 
   await panel.getByLabel("Number of double clicks").fill("4");
   await panel.getByRole("button", { name: "Update selected clicker" }).click();
   await expect(page.locator(".macro-diagnostics")).toContainText("Runs: 4.");
+  await expect(page.getByRole("button", { name: "Undo", exact: false })).toBeDisabled();
   const updated = (await savedMacros(page)).find((macro) => macro.id === created.id)!;
   expect(updated.playback).not.toHaveProperty("runUntilStopped");
   expect(updated.steps).toHaveLength(4);

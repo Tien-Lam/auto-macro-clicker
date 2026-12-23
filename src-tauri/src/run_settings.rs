@@ -69,6 +69,8 @@ struct Press {
     recorded: Point,
     offset: Point,
     at: Duration,
+    /// The second press of a double-click. The next press is a new click.
+    completes_double_click: bool,
 }
 
 struct HeldButton {
@@ -94,6 +96,8 @@ pub(crate) struct RunVariation<R> {
     held: Vec<HeldButton>,
     last_press: Option<Press>,
     pointer: Option<PointerPlacement>,
+    /// The point of a click that was just placed and not read back yet.
+    settling: Option<Point>,
 }
 
 impl<R: FnMut(u64) -> u64> RunVariation<R> {
@@ -106,6 +110,7 @@ impl<R: FnMut(u64) -> u64> RunVariation<R> {
             held: Vec::new(),
             last_press: None,
             pointer: None,
+            settling: None,
         }
     }
 
@@ -165,8 +170,9 @@ impl<R: FnMut(u64) -> u64> RunVariation<R> {
                     .find(|held| held.button == *button)
                     .or(self.held.last())
                     .map(|held| held.offset);
+                let double_click_offset = self.double_click_offset(*button, recorded, now);
                 let offset = held_offset
-                    .or_else(|| self.double_click_offset(*button, recorded, now))
+                    .or(double_click_offset)
                     .unwrap_or_else(|| self.random_offset());
                 let base = if self.use_current_position {
                     self.anchor(pointer()?)
@@ -185,12 +191,14 @@ impl<R: FnMut(u64) -> u64> RunVariation<R> {
                     recorded,
                     offset,
                     at: now,
+                    completes_double_click: double_click_offset.is_some(),
                 });
                 if self.use_current_position {
                     self.pointer = Some(PointerPlacement {
                         anchor: base,
                         placed: point,
                     });
+                    self.settling = Some(point);
                 }
                 point
             }
@@ -201,7 +209,10 @@ impl<R: FnMut(u64) -> u64> RunVariation<R> {
                     .position(|held| held.button == *button)
                     .map(|index| self.held.remove(index));
                 match held {
-                    Some(held) if self.use_current_position => held.point,
+                    Some(held) if self.use_current_position => {
+                        self.settling = Some(held.point);
+                        held.point
+                    }
                     Some(held) => offset_point((*x, *y), held.offset),
                     None if self.use_current_position => pointer()?,
                     None => return Ok(None),
@@ -222,17 +233,30 @@ impl<R: FnMut(u64) -> u64> RunVariation<R> {
         Ok(Some(at_point(step.clone(), point)))
     }
 
-    /// Records where the pointer really is after a click. A screen edge can
-    /// stop it short, which must not look as if the user had moved it.
+    /// Records where the pointer really is after a step. A screen edge can stop
+    /// a click short by up to the random distance, which must not look as if the
+    /// user had moved the pointer. Any other difference is the user's.
     pub(crate) fn pointer_settled(&mut self, actual: Point) {
-        if let Some(pointer) = &mut self.pointer {
+        let Some(point) = self.settling.take() else {
+            return;
+        };
+        if !within(actual, point, self.radius_px.max(1)) {
+            self.pointer = None;
+        } else if let Some(pointer) = &mut self.pointer {
             pointer.placed = actual;
         }
     }
 
+    /// Where the user points. The last random offset is not part of that, but
+    /// every movement since the last click is.
     fn anchor(&self, actual: Point) -> Point {
         match &self.pointer {
-            Some(pointer) if within(actual, pointer.placed, 1) => pointer.anchor,
+            Some(pointer)
+                if self.radius_px > 0 && within(actual, pointer.placed, self.radius_px) =>
+            {
+                let moved = (actual.0 - pointer.placed.0, actual.1 - pointer.placed.1);
+                offset_point(pointer.anchor, moved)
+            }
             _ => actual,
         }
     }
@@ -247,6 +271,7 @@ impl<R: FnMut(u64) -> u64> RunVariation<R> {
             .as_ref()
             .filter(|press| {
                 press.button == button
+                    && !press.completes_double_click
                     && within(press.recorded, recorded, DOUBLE_CLICK_DISTANCE_PX)
                     && at.saturating_sub(press.at) <= DOUBLE_CLICK_TIME
             })
@@ -415,11 +440,15 @@ mod tests {
         let second = placed(&mut variation, &down(12, 9), 120, (0, 0));
         assert_eq!((second.0 - 12, second.1 - 9), (first.0 - 10, first.1 - 10));
         placed(&mut variation, &up(12, 9), 120, (0, 0));
-        // A later press at the same place is a new click.
-        assert!(variation.extra_delay(&down(12, 9), 501, at(120), false) > 0);
+        // A third press starts a new click, however soon it comes.
+        assert!(variation.extra_delay(&down(12, 9), 0, at(130), false) > 0);
+        placed(&mut variation, &down(12, 9), 130, (0, 0));
+        placed(&mut variation, &up(12, 9), 130, (0, 0));
+        // So does a press after the double-click time.
+        assert!(variation.extra_delay(&down(12, 9), 501, at(130), false) > 0);
         // So is the first press of the next run.
         variation.begin_run();
-        assert!(variation.extra_delay(&down(12, 9), 0, at(121), false) > 0);
+        assert!(variation.extra_delay(&down(12, 9), 0, at(131), false) > 0);
     }
 
     #[test]
@@ -482,6 +511,69 @@ mod tests {
         }
         variation.begin_run();
         assert_eq!(placed(&mut variation, &down(0, 0), 0, (300, 40)), (303, 43));
+    }
+
+    #[test]
+    fn a_click_after_a_scroll_lands_where_the_user_moved() {
+        for radius in [None, Some(5)] {
+            let settings = config(|config| {
+                config.use_current_position = true;
+                config.random_radius_px = radius;
+            });
+            let mut variation = RunVariation::new(&settings, |max| max / 2);
+            placed(&mut variation, &down(0, 0), 0, (100, 100));
+            placed(&mut variation, &up(0, 0), 0, (100, 100));
+            variation.pointer_settled((100, 100));
+            let wheel = InputStep::Wheel {
+                id: new_step_id(),
+                enabled: true,
+                delay_ms: 0,
+                delta: 120,
+                x: 0,
+                y: 0,
+            };
+            assert_eq!(placed(&mut variation, &wheel, 9, (900, 700)), (900, 700));
+            variation.pointer_settled((900, 700));
+            let click = placed(&mut variation, &down(0, 0), 900, (900, 700));
+            assert_eq!(click, (900, 700));
+        }
+    }
+
+    #[test]
+    fn slow_movement_between_clicks_is_followed_exactly() {
+        for radius in [None, Some(5)] {
+            let settings = config(|config| {
+                config.use_current_position = true;
+                config.random_radius_px = radius;
+            });
+            let mut turn = 0;
+            let mut variation = RunVariation::new(&settings, |max| {
+                turn += 1;
+                max / 2 + turn % 3
+            });
+            let mut pointer = (100, 100);
+            for moved in 1..=50 {
+                variation.begin_run();
+                pointer.0 += 1;
+                let press = placed(&mut variation, &down(0, 0), 0, pointer);
+                assert!(within(press, (100 + moved, 100), 3), "{press:?} at {moved}");
+                variation.pointer_settled(press);
+                pointer = press;
+            }
+        }
+    }
+
+    #[test]
+    fn a_move_during_the_click_is_not_taken_for_a_screen_edge() {
+        let settings = config(|config| config.use_current_position = true);
+        let mut variation = RunVariation::new(&settings, |max| max);
+        placed(&mut variation, &down(0, 0), 0, (100, 100));
+        placed(&mut variation, &up(0, 0), 0, (100, 100));
+        variation.pointer_settled((140, 100));
+        assert_eq!(
+            placed(&mut variation, &down(0, 0), 0, (140, 100)),
+            (140, 100)
+        );
     }
 
     #[test]

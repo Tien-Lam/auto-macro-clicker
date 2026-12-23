@@ -192,7 +192,8 @@ refuses them.
   steps stay exact.
 
 Presses of the same button count as one double-click when they are in the same
-run, at most 500 ms apart and at most 4 pixels apart.
+run, at most 500 ms apart and at most 4 pixels apart. A third press starts a new
+click.
 
 Values outside these limits are refused on save, import and playback. Settings
 that do not fit the enabled steps are refused when playback starts. Target checks

@@ -1357,7 +1357,8 @@ pub(crate) fn cursor_position() -> Result<(i32, i32), String> {
 
 /// Plays a button or wheel step at a point taken from the current pointer
 /// position. The target is checked at that point, and one event then moves
-/// there and acts, so a moving pointer cannot carry the action elsewhere.
+/// there and acts, so a moving pointer cannot carry the action away. Coordinate
+/// rounding can still move it by one pixel.
 pub(crate) fn play_step_at_pointer(
     target: &TargetSpec,
     step: &InputStep,
