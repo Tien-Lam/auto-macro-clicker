@@ -187,3 +187,52 @@ test("diagnostics disclose advisory checks, navigate steps, and do not start nat
   await expect(page.getByRole("button", { name: "Stop playback", exact: true })).toBeDisabled();
   await expect(page.locator(".recording-context")).toHaveCount(0);
 });
+
+test("keeps a very long timeline responsive and reachable", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator(".hidden-input")).toBeEnabled();
+  const steps = Array.from({ length: 10_000 }, (_, index) => ({ type: "mouseMove", x: index, y: 0, delayMs: 1 }));
+  await page.locator(".hidden-input").setInputFiles({
+    name: "long.macro.json", mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify({ name: "Long recording", steps })),
+  });
+  await expect(page.locator(".inspector-heading")).toContainText("10000 steps");
+  const rows = page.locator(".timeline-row");
+  await expect(rows.first()).toContainText("1");
+  expect(await rows.count()).toBeLessThan(400);
+
+  // The last step is reachable by scrolling, and editing still targets it.
+  const timeline = page.getByLabel("Macro timeline");
+  await expect(async () => {
+    await timeline.evaluate((element) => element.scrollTo(0, element.scrollHeight));
+    await expect(page.getByLabel("Select step 10000", { exact: true })).toBeInViewport({ timeout: 500 });
+  }).toPass();
+  await page.getByLabel("Wait before step 10000 (ms)").fill("25");
+  await expect(page.getByLabel("Wait before step 10000 (ms)")).toHaveValue("25");
+  expect(await rows.count()).toBeLessThan(400);
+
+  // Search spans every step, including ones that are not drawn.
+  await page.getByLabel("Search steps").fill("9876");
+  await expect(rows).toHaveCount(1);
+});
+
+test("step controls do not overlap at the minimum window size", async ({ page }) => {
+  await page.setViewportSize({ width: 1040, height: 680 });
+  await page.goto("/");
+  await expect(page.locator(".hidden-input")).toBeEnabled();
+  await page.locator(".hidden-input").setInputFiles({
+    name: "controls.macro.json", mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify({ name: "Controls", steps: [
+      { type: "wait", durationMs: 50, delayMs: 0 },
+      { type: "mouseMove", x: 1, y: 1, delayMs: 1 },
+    ] })),
+  });
+  const rows = page.locator(".timeline-row");
+  await expect(rows).toHaveCount(2);
+  const overlaps = await rows.evaluateAll((elements) => elements.flatMap((row) => {
+    const boxes = [...row.children].map((child) => child.getBoundingClientRect()).filter((box) => box.width > 0);
+    return boxes.flatMap((a, i) => boxes.slice(i + 1).filter((b) =>
+      a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1).map(() => i));
+  }));
+  expect(overlaps).toEqual([]);
+});

@@ -27,6 +27,7 @@ import {
   X,
 } from "lucide-react";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { SetStateAction } from "react";
 import {
   exportInactiveSchemaV2,
   exportInactiveSchemaV1,
@@ -51,6 +52,7 @@ import { VisualConditionsDraftProvider } from "./visual-condition-drafts";
 import { SessionRecoveryPanel, SessionRecoveryProvider, useSessionRecovery } from "./session-recovery-provider";
 import { editorConfiguration, recoverySourceRevision } from "./session-recovery";
 import { TimelineEditingTools } from "./timeline-editing-tools";
+import { WindowedRows } from "./windowed-rows";
 import { MacroDiagnosticsPanel } from "./macro-diagnostics-panel";
 import { MacroPreviewPanel } from "./macro-preview-panel";
 import { LibraryControls, LibraryMetadataEditor } from "./library-controls";
@@ -117,6 +119,8 @@ const clampMs = (value: string): number => {
   const parsed = Number(value);
   return Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed) : 0;
 };
+
+const RECORDED_PREVIEW_BATCH_MS = 50;
 
 const errorMessage = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
@@ -277,7 +281,27 @@ function Workbench() {
   const [recordingPending, setRecordingPending] = useState(false);
   const [candidateRecordingBlocked, setCandidateRecordingBlocked] = useState(false);
   const [playbackPending, setPlaybackPending] = useState(false);
-  const [recordedPreview, setRecordedPreview] = useState<InputStep[]>([]);
+  const [recordedPreview, updateRecordedPreview] = useState<InputStep[]>([]);
+  const recordedStepQueue = useRef<InputStep[]>([]);
+  const recordedStepTimer = useRef<number | null>(null);
+  /** Mouse movement can arrive a thousand times a second, so draw it in batches. */
+  const queueRecordedStep = useCallback((step: InputStep) => {
+    recordedStepQueue.current.push(step);
+    recordedStepTimer.current ??= window.setTimeout(() => {
+      const queued = recordedStepQueue.current;
+      recordedStepQueue.current = [];
+      recordedStepTimer.current = null;
+      updateRecordedPreview((items) => [...items, ...queued]);
+    }, RECORDED_PREVIEW_BATCH_MS);
+  }, []);
+  /** Replace the preview. An updater still sees steps that are queued but not drawn. */
+  const setRecordedPreview = useCallback((next: SetStateAction<InputStep[]>) => {
+    if (recordedStepTimer.current !== null) window.clearTimeout(recordedStepTimer.current);
+    recordedStepTimer.current = null;
+    const queued = recordedStepQueue.current;
+    recordedStepQueue.current = [];
+    updateRecordedPreview(typeof next === "function" ? (items) => next([...items, ...queued]) : next);
+  }, []);
   const [playback, setPlayback] = useState<PlaybackStatus>({
     state: "idle",
     macroId: null,
@@ -749,7 +773,7 @@ function Workbench() {
     Promise.all([
       listen<RecordingEvent>("recording:event", (event) => {
         if (event.payload.sessionId === recordingSessionRef.current) {
-          setRecordedPreview((items) => [...items, event.payload.step]);
+          queueRecordedStep(event.payload.step);
           return;
         }
         const buffered = recordingPreviewBuffer.current.get(event.payload.sessionId) ?? [];
@@ -2145,7 +2169,7 @@ function Workbench() {
               disabled={timelineEditingLocked || Boolean(stepEditor)} canUndo={Boolean(peekUndo(timelineHistory))} canRedo={Boolean(peekRedo(timelineHistory))} canPaste={inputClipboard.length > 0}
               onUndo={undoTimeline} onRedo={redoTimeline} onCopy={copyInput} onPaste={() => void pasteInput()} onDuplicate={() => void duplicateInput()}
               onApplyTiming={(steps) => commitSteps(steps, "Bulk timing applied")} />}
-            {visibleStepEntries.map(({ step, index }) => (
+            <WindowedRows items={visibleStepEntries} scrollRootSelector=".timeline" renderRow={({ step, index }) => (
               <Fragment key={step.id}>
                 {!recording && !stepQuery.trim() && (
                   <StepInsertionCursor
@@ -2168,7 +2192,7 @@ function Workbench() {
                   onDelete={() => deleteSteps(new Set([step.id]))}
                 />
               </Fragment>
-            ))}
+            )} />
             {selected && !recording && !stepQuery.trim() && (
               <StepInsertionCursor
                 index={selected.steps.length}
