@@ -187,3 +187,31 @@ test("diagnostics disclose advisory checks, navigate steps, and do not start nat
   await expect(page.getByRole("button", { name: "Stop playback", exact: true })).toBeDisabled();
   await expect(page.locator(".recording-context")).toHaveCount(0);
 });
+
+test("keeps a very long timeline responsive and reachable", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator(".hidden-input")).toBeEnabled();
+  const steps = Array.from({ length: 10_000 }, (_, index) => ({ type: "mouseMove", x: index, y: 0, delayMs: 1 }));
+  await page.locator(".hidden-input").setInputFiles({
+    name: "long.macro.json", mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify({ name: "Long recording", steps })),
+  });
+  await expect(page.locator(".inspector-heading")).toContainText("10000 steps");
+  const rows = page.locator(".timeline-row");
+  await expect(rows.first()).toContainText("1");
+  expect(await rows.count()).toBeLessThan(400);
+
+  // The last step is reachable by scrolling, and editing still targets it.
+  const timeline = page.getByLabel("Macro timeline");
+  await expect(async () => {
+    await timeline.evaluate((element) => element.scrollTo(0, element.scrollHeight));
+    await expect(page.getByLabel("Select step 10000", { exact: true })).toBeInViewport({ timeout: 500 });
+  }).toPass();
+  await page.getByLabel("Wait before step 10000 (ms)").fill("25");
+  await expect(page.getByLabel("Wait before step 10000 (ms)")).toHaveValue("25");
+  expect(await rows.count()).toBeLessThan(400);
+
+  // Search spans every step, including ones that are not drawn.
+  await page.getByLabel("Search steps").fill("9876");
+  await expect(rows).toHaveCount(1);
+});
