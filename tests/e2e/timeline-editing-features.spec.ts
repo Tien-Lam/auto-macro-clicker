@@ -216,6 +216,41 @@ test("keeps a very long timeline responsive and reachable", async ({ page }) => 
   await expect(rows).toHaveCount(1);
 });
 
+async function importMoves(page: Page, count: number) {
+  await page.goto("/");
+  await expect(page.locator(".hidden-input")).toBeEnabled();
+  const steps = Array.from({ length: count }, (_, index) => ({ type: "mouseMove", x: index, y: 0, delayMs: 1 }));
+  await page.locator(".hidden-input").setInputFiles({
+    name: "moves.macro.json", mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify({ name: "Moves", steps })),
+  });
+  await expect(page.locator(".inspector-heading")).toContainText(`${count} steps`);
+}
+
+for (const count of [150, 200]) {
+  test(`duplicating a step in a ${count} step macro keeps the view in place`, async ({ page }) => {
+    await importMoves(page, count);
+    const row = (step: number) => page.locator(".timeline-row").filter({ has: page.getByLabel(`Select step ${step}`, { exact: true }) });
+    await page.getByLabel("Select step 140", { exact: true }).check();
+    await row(138).evaluate((element) => element.scrollIntoView({ block: "start" }));
+    const before = (await row(138).boundingBox())!.y;
+
+    // Dispatched so that the click does not scroll to the toolbar.
+    await page.getByRole("button", { name: "Duplicate input", exact: true }).dispatchEvent("click");
+    await expect(page.locator(".inspector-heading")).toContainText(`${count + 1} steps`);
+    // Let the rows outside the view be swapped for placeholders.
+    if (count === 200) await expect.poll(() => page.locator(".timeline-row").count()).toBeLessThan(count);
+    expect(Math.abs((await row(138).boundingBox())!.y - before)).toBeLessThan(4);
+    await expect(row(141)).toBeInViewport();
+  });
+}
+
+test("jumping to the end of a long timeline reaches the last step", async ({ page }) => {
+  await importMoves(page, 1_000);
+  await page.getByLabel("Macro timeline").evaluate((element) => element.scrollTo(0, element.scrollHeight));
+  await expect(page.getByLabel("Select step 1000", { exact: true })).toBeInViewport();
+});
+
 test("step controls do not overlap at the minimum window size", async ({ page }) => {
   await page.setViewportSize({ width: 1040, height: 680 });
   await page.goto("/");
