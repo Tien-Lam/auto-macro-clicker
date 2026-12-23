@@ -40,7 +40,7 @@ foreach($font in $fonts){foreach($px in $sizes){foreach($t in $themes){foreach($
   $b=Render $text $font $px $t[1] $t[2] $hint
   $file="$('{0:d4}' -f $n).png";$b.Save("$pwd/out/$file")
   $row=[ordered]@{file=$file;text=$text;font=$font;px=$px;theme=$t[0];hint=$hint}
-  foreach($v in $variants){$i=if($v[1] -eq 1 -and $v[2] -eq 0){$b}else{Scale $b $v[1] $v[2]}
+  foreach($v in $variants){$i=if($v[1] -eq 1 -and $v[2] -eq 0){$b}else{Scale $b $v[1] $v[2]};if($v[0] -eq 'x3pad'){$i.Save("$pwd/out/x3_$file")}
     $w=[Diagnostics.Stopwatch]::StartNew();$row[$v[0]]=Ocr $i;$time[$v[0]]+=$w.Elapsed.TotalMilliseconds}
   $rows.Add([pscustomobject]$row);$n++}}}}
 $rows|ConvertTo-Json|Set-Content -Encoding utf8 out/results.json

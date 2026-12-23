@@ -7,13 +7,13 @@ permissions:
 jobs:
   bench:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - shell: powershell
         run: ./bench/bench.ps1
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: ocr-bench
-          path: out/
-          retention-days: 3
+      - shell: powershell
+        run: |
+          choco install tesseract -y --no-progress | Select-Object -Last 3
+          cargo install ocrs-cli --version 0.14.0 --locked
+          python -X utf8 bench/score.py
