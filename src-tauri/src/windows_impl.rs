@@ -1700,7 +1700,6 @@ fn windows_failure_detail(api: &str, fallback: &str, error: &std::io::Error) -> 
 }
 
 #[cfg(test)]
-#[allow(clippy::items_after_test_module)]
 mod tests {
     use std::sync::mpsc;
 
@@ -2651,7 +2650,6 @@ mod tests {
     }
 }
 #[cfg(test)]
-#[allow(clippy::items_after_test_module)]
 pub(crate) fn probe_identity() -> (String, String) {
     process_identity(std::process::id()).map(|i| (i.exe_path, i.started_at)).unwrap()
 }
