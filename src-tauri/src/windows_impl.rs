@@ -118,6 +118,18 @@ struct RecordingCapture {
     interrupted_reason: Option<String>,
 }
 
+impl From<RecordingContext> for RecordingCapture {
+    fn from(mut context: RecordingContext) -> Self {
+        context.release_held_inputs();
+        Self {
+            macro_id: context.macro_id,
+            session_id: context.session_id,
+            steps: context.steps,
+            interrupted_reason: context.interrupted_reason,
+        }
+    }
+}
+
 struct HookThread {
     thread_id: u32,
     join: Option<thread::JoinHandle<()>>,
@@ -178,10 +190,17 @@ impl RecordingContext {
     }
 
     /// Stop accepting input but keep what was captured, so the user can still
-    /// finish and save it. Capture can stop in the middle of a key press or a
-    /// drag, so release what is down. Otherwise every step after the recorded
-    /// part would be replayed with that input held.
+    /// finish and save it.
     fn interrupt(&mut self, reason: String) {
+        self.release_held_inputs();
+        self.interrupted_reason = Some(reason.clone());
+        let _ = self.interruption.try_enqueue(reason);
+    }
+
+    /// Capture can end in the middle of a key press or a drag, for example when
+    /// Enter is pressed on Stop Rec. Release what is down, because otherwise every
+    /// step after the recorded part would be replayed with that input held.
+    fn release_held_inputs(&mut self) {
         let pointer = self.steps.iter().rev().find_map(pointer_position);
         for release in std::mem::take(&mut self.held_releases).into_iter().rev() {
             self.steps.push(match (release, pointer) {
@@ -205,8 +224,6 @@ impl RecordingContext {
                 (release, _) => release,
             });
         }
-        self.interrupted_reason = Some(reason.clone());
-        let _ = self.interruption.try_enqueue(reason);
     }
 }
 
@@ -405,12 +422,7 @@ impl Recorder {
         let capture = recording_context()
             .lock()
             .take()
-            .map(|context| RecordingCapture {
-                macro_id: context.macro_id,
-                session_id: context.session_id,
-                steps: context.steps,
-                interrupted_reason: context.interrupted_reason,
-            })
+            .map(RecordingCapture::from)
             .ok_or_else(|| "recording context was unavailable during stop".to_string())?;
 
         Ok(capture)
@@ -1855,6 +1867,49 @@ mod tests {
             button: MouseButton::Left,
             x: 1,
             y: 2,
+        }
+    }
+
+    #[test]
+    fn normal_stop_releases_a_key_that_is_still_down() {
+        let key = |id: &str, down: bool| {
+            let (id, enabled, delay_ms) = (id.to_string(), true, 0);
+            let (vk, scan_code, extended, label) = (0x0D, 0x1C, false, "Enter".to_string());
+            if down {
+                InputStep::KeyDown {
+                    id,
+                    enabled,
+                    delay_ms,
+                    vk,
+                    scan_code,
+                    extended,
+                    label,
+                }
+            } else {
+                InputStep::KeyUp {
+                    id,
+                    enabled,
+                    delay_ms,
+                    vk,
+                    scan_code,
+                    extended,
+                    label,
+                }
+            }
+        };
+        for (released, expected) in [(false, 2), (true, 2)] {
+            let (mut context, _preview, _interruption) = owned_recording_context(8);
+            context.append(key("down", true), Instant::now());
+            if released {
+                context.append(key("up", false), Instant::now());
+            }
+            let capture = RecordingCapture::from(context);
+            assert_eq!(capture.steps.len(), expected);
+            assert!(matches!(
+                capture.steps[1],
+                InputStep::KeyUp { vk: 0x0D, .. }
+            ));
+            assert!(capture.interrupted_reason.is_none());
         }
     }
 
