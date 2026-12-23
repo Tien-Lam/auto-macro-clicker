@@ -18,8 +18,11 @@ const MAX_REPLY: usize = 16_000_000;
 /// Starts a reply. Anything the program prints before it is skipped.
 const REPLY: &str = "amc-text-reply";
 
+/// The engine needs more than the 1 MB that Windows gives a main thread.
+const STACK_SIZE: usize = 8 * 1024 * 1024;
+
 /// Kept between reads, because starting it takes longer than a small read. It
-/// ends by itself when this process does, because its input closes.
+/// ends when this process does, even during a read, because its input closes.
 static WORKER: Mutex<Option<Worker>> = Mutex::new(None);
 
 struct Worker {
@@ -97,7 +100,6 @@ fn request(
             None
         }
     };
-    let failed = |error: io::Error| format!("text reading failed: {error}");
     // Only one read runs at a time, and each ends soon after it is cancelled.
     let mut slot = loop {
         if let Some(reason) = stop() {
@@ -107,11 +109,32 @@ fn request(
             break slot;
         }
     };
-    // Any early return below drops the worker, which ends its process.
-    let mut worker = match slot.take() {
-        Some(worker) => worker,
-        None => Worker::start().map_err(failed)?,
-    };
+    if let Some(worker) = slot.take() {
+        match ask(worker, image, &stop) {
+            Ok((worker, table)) => {
+                *slot = Some(worker);
+                return Ok(table);
+            }
+            // The kept worker may have ended since the last read: try a new one.
+            Err(error) => stop().map_or(Ok(()), |_| Err(error))?,
+        }
+    }
+    let worker = Worker::start().map_err(failed)?;
+    let (worker, table) = ask(worker, image, &stop)?;
+    *slot = Some(worker);
+    Ok(table)
+}
+
+fn failed(error: io::Error) -> String {
+    format!("text reading failed: {error}")
+}
+
+/// Any error drops the worker, which ends its process.
+fn ask(
+    mut worker: Worker,
+    image: &Enlarged,
+    stop: &dyn Fn() -> Option<&'static str>,
+) -> Result<(Worker, String), String> {
     let mut pipes = worker.pipes.take().ok_or("text reading could not start")?;
     let mut message = Vec::with_capacity(image.grey.len() + 12);
     for field in [image.width, image.height, 96 * image.scale] {
@@ -138,8 +161,7 @@ fn request(
             Ok((reply, pipes)) => {
                 let table = reply.map_err(failed)?;
                 worker.pipes = Some(pipes);
-                *slot = Some(worker);
-                return Ok(table);
+                return Ok((worker, table));
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
@@ -172,52 +194,87 @@ fn read_reply(replies: &mut impl BufRead) -> io::Result<String> {
     }
 }
 
-/// The second copy: answers requests until its input closes.
+/// The second copy: answers requests until its input closes. Requests are read
+/// apart from the engine, so that closing the input also ends a running read.
 pub(crate) fn serve() -> io::Result<()> {
-    let (mut requests, mut replies) = (io::stdin().lock(), io::stdout().lock());
+    // If the engine fails, the app reports it. Windows must not show a dialog.
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Diagnostics::Debug as debug;
+        debug::SetErrorMode(debug::SEM_FAILCRITICALERRORS | debug::SEM_NOGPFAULTERRORBOX);
+    }
+    let (sender, requests) = mpsc::channel();
+    thread::Builder::new()
+        .stack_size(STACK_SIZE)
+        .spawn(move || {
+            let _ = answer(&requests);
+            end_process();
+        })?;
+    let mut input = io::stdin().lock();
+    while let Ok(request) = read_request(&mut input) {
+        if sender.send(request).is_err() {
+            break;
+        }
+    }
+    end_process()
+}
+
+/// Ends without the usual clean-up, which is unsafe while the engine runs.
+fn end_process() -> ! {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+        TerminateProcess(GetCurrentProcess(), 0);
+    }
+    std::process::exit(0)
+}
+
+struct Request {
+    width: u32,
+    height: u32,
+    resolution: u32,
+    grey: Vec<u8>,
+}
+
+fn read_request(input: &mut impl Read) -> io::Result<Request> {
+    let mut field = || {
+        let mut bytes = [0; 4];
+        input.read_exact(&mut bytes)?;
+        io::Result::Ok(u32::from_le_bytes(bytes))
+    };
+    let (width, height, resolution) = (field()?, field()?, field()?);
+    let pixels = (width as usize).saturating_mul(height as usize);
+    if pixels == 0 || pixels > MAX_PIXELS {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut grey = vec![0; pixels];
+    input.read_exact(&mut grey)?;
+    Ok(Request {
+        width,
+        height,
+        resolution,
+        grey,
+    })
+}
+
+fn answer(requests: &mpsc::Receiver<Request>) -> io::Result<()> {
+    let mut replies = io::stdout().lock();
     let mut engine = None;
-    loop {
-        let mut header = [0; 12];
-        match requests.read_exact(&mut header) {
-            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
-            result => result?,
-        }
-        let field = |at: usize| {
-            u32::from_le_bytes([header[at], header[at + 1], header[at + 2], header[at + 3]])
-        };
-        let (width, height, resolution) = (field(0), field(4), field(8));
-        let pixels = (width as usize).saturating_mul(height as usize);
-        if pixels == 0 || pixels > MAX_PIXELS {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        let mut grey = vec![0; pixels];
-        requests.read_exact(&mut grey)?;
-        let result = read(
-            &mut engine,
-            &grey,
-            width as i32,
-            height as i32,
-            resolution as i32,
-        );
-        let (kind, body) = match result {
+    for request in requests {
+        let (kind, body) = match read(&mut engine, &request) {
             Ok(table) => ("ok", table),
             Err(error) => ("error", error.to_string()),
         };
         write!(replies, "\n{REPLY} {kind} {}\n{body}", body.len())?;
         replies.flush()?;
         if kind != "ok" {
-            return Ok(()); // The next read starts afresh.
+            break; // The next read starts afresh.
         }
     }
+    Ok(())
 }
 
-fn read(
-    engine: &mut Option<TesseractAPI>,
-    grey: &[u8],
-    width: i32,
-    height: i32,
-    resolution: i32,
-) -> Result<String, TesseractError> {
+fn read(engine: &mut Option<TesseractAPI>, request: &Request) -> Result<String, TesseractError> {
     if engine.is_none() {
         let new = TesseractAPI::new();
         new.init_embedded("eng")?;
@@ -225,8 +282,9 @@ fn read(
         *engine = Some(new);
     }
     let engine = engine.as_ref().ok_or(TesseractError::InitError)?;
-    engine.set_image(grey, width, height, 1, width)?;
-    engine.set_source_resolution(resolution)?;
+    let (width, height) = (request.width as i32, request.height as i32);
+    engine.set_image(&request.grey, width, height, 1, width)?;
+    engine.set_source_resolution(request.resolution as i32)?;
     engine.get_tsv_text(0)
 }
 
@@ -299,6 +357,7 @@ mod tests {
             width,
             height,
             grey: (0..width * height).map(|_| noise()).collect(),
+            shrink: 1,
             scale: 1,
             source: Rect {
                 x: 0,
@@ -321,6 +380,34 @@ mod tests {
         assert!(error.contains("too long"), "{error}");
         request(&picture(40, 40), TIME_LIMIT, &|| false).unwrap();
         assert!(start.elapsed() < TIME_LIMIT, "{:?}", start.elapsed());
+
+        // A kept worker that ended by itself is replaced without an error.
+        let ended = |slot: &mut Option<Worker>| slot.as_mut().unwrap().process.kill();
+        ended(&mut WORKER.lock()).unwrap();
+        request(&picture(40, 40), TIME_LIMIT, &|| false).unwrap();
+    }
+
+    #[test]
+    fn a_running_read_ends_when_the_app_does() {
+        let mut worker = Worker::start().unwrap();
+        let Pipes {
+            mut requests,
+            replies,
+        } = worker.pipes.take().unwrap();
+        let slow = picture(3000, 3000);
+        for field in [slow.width, slow.height, 96] {
+            requests.write_all(&field.to_le_bytes()).unwrap();
+        }
+        requests.write_all(&slow.grey).unwrap();
+        thread::sleep(Duration::from_millis(500));
+        assert!(worker.process.try_wait().unwrap().is_none());
+        drop(requests); // Windows closes it when the app ends, however it ends.
+        let start = Instant::now();
+        while worker.process.try_wait().unwrap().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(3));
+            thread::sleep(Duration::from_millis(5));
+        }
+        drop(replies);
     }
 
     #[test]

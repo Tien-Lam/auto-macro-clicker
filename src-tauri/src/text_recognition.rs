@@ -2,9 +2,11 @@
 //! Tesseract engine and English model built into the app. This module never
 //! captures the screen, injects input or sends pixels anywhere.
 //!
-//! Recognition can misread, most often by losing a tiny decimal point, a slash or
-//! the bar of a 5. A number that is missing, ambiguous or visibly
-//! uncertain is an error for the caller to report, never a value to act on.
+//! Recognition can misread, most often by losing a tiny decimal point, a minus
+//! sign, a slash or the bar of a 5, or by taking a 7 for a 1. A number that is
+//! missing, ambiguous or visibly uncertain is an error for the caller to report,
+//! never a value to act on. That leaves about 1 wrong number in 200 accepted ones
+//! on hard test pictures, nearly all in text only 11 pixels high.
 #![allow(dead_code)] // Text conditions (#273) are the first caller.
 #[cfg(windows)]
 mod engine;
@@ -26,6 +28,9 @@ const SCALES: [u32; 3] = [3, 2, 1];
 /// A number is read at both sizes, because a digit that is misread with
 /// confidence at one is often read differently at the other.
 const NUMBER_SCALES: [u32; 2] = [3, 2];
+/// The engine misreads large letters. Taller words are shrunk to this height, in
+/// captured pixels, before they are enlarged like any other text.
+const MAX_WORD_HEIGHT: u32 = 16;
 const PADDING: u32 = 24;
 const MAX_ENLARGED_PIXELS: u64 = 24_000_000;
 const MAX_NUMBER_DIGITS: usize = 15;
@@ -55,7 +60,19 @@ pub(crate) fn recognize(
     frame: &Raster,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<RecognizedText, String> {
-    read_at(frame, &SCALES, cancelled)
+    let text = read_at(frame, 1, &SCALES, cancelled)?;
+    let mut heights: Vec<u32> = text.words().map(|word| word.rect.height).collect();
+    heights.sort_unstable();
+    match heights.get(heights.len() / 2) {
+        Some(&middle) if middle > MAX_WORD_HEIGHT => {
+            read_at(frame, shrink_for(middle), &SCALES, cancelled)
+        }
+        _ => Ok(text),
+    }
+}
+
+fn shrink_for(word_height: u32) -> u32 {
+    word_height.div_ceil(MAX_WORD_HEIGHT).max(1)
 }
 
 /// Reads a number twice, at two sizes, and refuses it unless both agree. The
@@ -66,12 +83,20 @@ pub(crate) fn recognize_number(
     mark: DecimalMark,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Result<Number, NumberError>, String> {
-    let first = read_at(frame, &NUMBER_SCALES[..1], cancelled)?;
+    let mut first = read_at(frame, 1, &NUMBER_SCALES[..1], cancelled)?;
+    let height = match first.number(position, mark) {
+        Ok(number) => Some(number.rect.height),
+        Err(_) => first.words().map(|word| word.rect.height).max(),
+    };
+    let shrink = shrink_for(height.unwrap_or(1));
+    if shrink > 1 {
+        first = read_at(frame, shrink, &NUMBER_SCALES[..1], cancelled)?;
+    }
     let number = match first.number(position, mark) {
         Ok(number) => number,
         Err(error) => return Ok(Err(error)),
     };
-    let second = read_at(frame, &NUMBER_SCALES[1..], cancelled)?;
+    let second = read_at(frame, shrink, &NUMBER_SCALES[1..], cancelled)?;
     Ok(match second.number(position, mark) {
         Ok(check) if check.value == number.value => Ok(number),
         _ => Err(NumberError::Unclear(first.text())),
@@ -80,19 +105,24 @@ pub(crate) fn recognize_number(
 
 fn read_at(
     frame: &Raster,
+    shrink: u32,
     scales: &[u32],
     cancelled: &dyn Fn() -> bool,
 ) -> Result<RecognizedText, String> {
     if frame.rgba.len() != frame.rect.validate()? * 4 {
         return Err("capture returned invalid pixel data".into());
     }
-    let lines = engine::recognize(&Enlarged::new(frame, scales, cancelled)?, cancelled)?;
+    let lines = engine::recognize(&Enlarged::new(frame, shrink, scales, cancelled)?, cancelled)?;
     Ok(RecognizedText {
         lines: lines.into_iter().flat_map(split_columns).collect(),
     })
 }
 
 impl RecognizedText {
+    fn words(&self) -> impl Iterator<Item = &Word> {
+        self.lines.iter().flat_map(|line| &line.words)
+    }
+
     pub fn text(&self) -> String {
         let line = |line: &Line| {
             let words: Vec<_> = line.words.iter().map(|word| word.text.as_str()).collect();
@@ -289,13 +319,17 @@ fn line_numbers(
             let next: String = next.iter().collect();
             NumberError::Unclear(format!("{} {next}", word.text))
         };
-        // "- 15" at the start of a line may be a minus sign that came loose.
+        // "- 15" may be a minus sign that came loose, except in "10 - 15".
         let next_is_number = next
             .iter()
             .find(|c| !is_currency(**c))
             .is_some_and(|c| c.is_ascii_digit());
         let loose = |c: &char| is_minus(*c) || is_currency(*c);
-        if index == 0
+        let after_number = index > 0
+            && line.words[index - 1]
+                .text
+                .ends_with(|c: char| c.is_ascii_digit());
+        if !after_number
             && next_is_number
             && letters.iter().all(loose)
             && letters.iter().any(|c| is_minus(*c))
@@ -316,10 +350,6 @@ fn line_numbers(
             return Err(unclear());
         }
         // "/0" and "© / 5" are what is left when the first number is misread.
-        let after_number = index > 0
-            && line.words[index - 1]
-                .text
-                .ends_with(|c: char| c.is_ascii_digit());
         let slash_word = |at: usize| line.words[at].text == "/";
         if letters[0] == '/' && !after_number
             || index > 0
@@ -433,13 +463,21 @@ struct Enlarged {
     width: u32,
     height: u32,
     grey: Vec<u8>,
+    shrink: u32,
     scale: u32,
     source: Rect,
 }
 impl Enlarged {
-    /// Uses the first of `scales` that fits.
-    fn new(frame: &Raster, scales: &[u32], cancelled: &dyn Fn() -> bool) -> Result<Self, String> {
-        let (width, height) = (frame.rect.width, frame.rect.height);
+    /// Averages squares of `shrink` pixels, then enlarges by the first of
+    /// `scales` that fits.
+    fn new(
+        frame: &Raster,
+        shrink: u32,
+        scales: &[u32],
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Self, String> {
+        let width = frame.rect.width.div_ceil(shrink);
+        let height = frame.rect.height.div_ceil(shrink);
         let padded = |size: u32, scale: u32| size as u64 * scale as u64 + 2 * PADDING as u64;
         let scale = scales
             .iter()
@@ -454,7 +492,8 @@ impl Enlarged {
                 _ => 0, // Gaps between displays hold no pixels.
             })
             .collect();
-        let grey = dark_on_white(&grey, width as usize);
+        let grey = dark_on_white(&grey, frame.rect.width as usize);
+        let grey = shrunk(grey, frame.rect.width as usize, shrink as usize);
         if cancelled() {
             return Err("text reading cancelled".into());
         }
@@ -489,6 +528,7 @@ impl Enlarged {
             width: out_width,
             height: out_height,
             grey: out,
+            shrink,
             scale,
             source: frame.rect.clone(),
         })
@@ -497,7 +537,8 @@ impl Enlarged {
     /// Maps a box in this image back to desktop pixels inside the source.
     fn desktop_rect(&self, (left, top, right, bottom): (i32, i32, i32, i32)) -> Rect {
         let span = |low: i32, high: i32, size: u32| {
-            let source = |v: i32| (v - PADDING as i32) as f64 / self.scale as f64;
+            let source =
+                |v: i32| (v - PADDING as i32) as f64 * self.shrink as f64 / self.scale as f64;
             let start = (source(low).floor() as i64).clamp(0, size as i64 - 1);
             let end = (source(high).ceil() as i64).clamp(start + 1, size as i64);
             (start as i32, (end - start) as u32)
@@ -511,6 +552,24 @@ impl Enlarged {
             height,
         }
     }
+}
+
+/// Averages squares of `by` pixels. Squares at the edge may hold fewer.
+fn shrunk(grey: Vec<u8>, width: usize, by: usize) -> Vec<u8> {
+    if by == 1 {
+        return grey;
+    }
+    let mut out = Vec::new();
+    for rows in grey.chunks(width * by) {
+        for left in (0..width).step_by(by) {
+            let square = rows
+                .chunks_exact(width)
+                .flat_map(|row| &row[left..width.min(left + by)]);
+            let (sum, count) = square.fold((0, 0), |(sum, n), level| (sum + *level as u32, n + 1));
+            out.push((sum / count) as u8);
+        }
+    }
+    out
 }
 
 /// Rewrites a greyscale screen area as dark text on white. Screens mix light
@@ -798,7 +857,6 @@ mod tests {
             ("-15", -15.0),
             ("\u{2212}2.75", -2.75),
             ("Score 1,234,567.", 1234567.0),
-            ("Gold - 15", 15.0),
             ("-$5.00", -5.0),
             ("Profit -$1,299.50", -1299.5),
             ("\u{20ac}20", 20.0),
@@ -827,6 +885,8 @@ mod tests {
             "3. 14",
             ".5",
             "- 15",
+            "Gold - 15",
+            "Balance -$ 5",
             "1234567890123456",
             "\u{0663}",
         ] {
@@ -905,17 +965,21 @@ mod tests {
     #[test]
     fn enlarging_keeps_ink_and_maps_boxes_back_to_the_desktop() {
         let mut frame = plain(20, 10, 40);
-        let image = Enlarged::new(&frame, &SCALES, &|| false).unwrap();
+        let image = Enlarged::new(&frame, 1, &SCALES, &|| false).unwrap();
         assert_eq!((image.scale, image.width, image.height), (3, 108, 78));
         assert!(image.grey.iter().all(|level| *level == 255));
         // The word covers source pixels 5..15 across and 2..8 down.
         let rect = image.desktop_rect((39, 30, 69, 48));
         assert_eq!((rect.x, rect.y, rect.width, rect.height), (-95, 42, 10, 6));
+        let half = Enlarged::new(&frame, 2, &SCALES, &|| false).unwrap();
+        assert_eq!((half.scale, half.width, half.height), (3, 78, 63));
+        let whole = half.desktop_rect((0, 0, 9000, 9000));
+        assert_eq!(whole, frame.rect);
         let rect = image.desktop_rect((-500, 0, 9000, 1));
         assert!(frame.rect.contains(&rect));
 
         frame.rgba[(3 * 20 + 4) * 4..][..3].fill(240);
-        let image = Enlarged::new(&frame, &SCALES, &|| false).unwrap();
+        let image = Enlarged::new(&frame, 1, &SCALES, &|| false).unwrap();
         let at = |x: usize, y: usize| image.grey[(24 + y) * 108 + 24 + x];
         assert!(at(4 * 3 + 1, 3 * 3 + 1) < 60);
         assert_eq!(at(0, 0), 255);
@@ -942,12 +1006,12 @@ mod tests {
     #[test]
     fn large_areas_use_a_smaller_scale_or_are_refused() {
         let scale = |width, height| {
-            Enlarged::new(&plain(width, height, 0), &SCALES, &|| false).map(|image| image.scale)
+            Enlarged::new(&plain(width, height, 0), 1, &SCALES, &|| false).map(|image| image.scale)
         };
         assert_eq!(scale(1000, 100), Ok(3));
         assert_eq!(scale(2736, 1824), Ok(2));
         assert_eq!(scale(4000, 4000), Ok(1));
-        let cancelled = Enlarged::new(&plain(20, 10, 0), &SCALES, &|| true);
+        let cancelled = Enlarged::new(&plain(20, 10, 0), 1, &SCALES, &|| true);
         assert!(cancelled.err().unwrap().contains("cancelled"));
     }
 
@@ -1124,7 +1188,8 @@ mod windows_tests {
         println!("{right} of {total} right in {:?}", start.elapsed());
         println!("{refused} of {numbers} numbers refused, wrong: {wrong_numbers:?}");
         println!("misread: {misread:?}");
-        assert!(wrong_numbers.len() * 200 <= numbers);
+        // At most 1 in 200 accepted numbers may be wrong.
+        assert!(wrong_numbers.len() * 200 <= numbers - refused);
         assert!(right * 100 >= total * 93);
     }
 }

@@ -135,7 +135,10 @@ remain the responsibility of the disposable hosted installer smoke workflow.
 
 Text recognition tests in `src-tauri/src/text_recognition.rs` read text that Windows
 itself draws, so they run only on Windows. After changing the engine, its model or
-the picture cleanup, also run the ignored accuracy test in that file. The first Windows build downloads the
+the picture cleanup, also run the ignored accuracy test in that file, which allows
+at most 1 wrong number in 200 accepted ones. The engine runs in a second copy of
+the program, started with `--amc-text-reader`, so that a read can be stopped at
+once; tests start the test program instead. The first Windows build downloads the
 pinned Tesseract and Leptonica sources and the English model, checks their
 hashes, and compiles them with CMake and the Visual Studio C++ tools. A
 cross-check from Linux with the `x86_64-pc-windows-gnu` target needs
