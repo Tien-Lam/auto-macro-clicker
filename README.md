@@ -18,7 +18,8 @@ bun run build
 Building on Windows also needs [CMake](https://cmake.org/download/) 3.22 or newer on
 `PATH`, besides the Visual Studio 2022 C++ build tools. Without it the build stops with
 "is `cmake` not installed?". CMake compiles the bundled text reader; the first build
-downloads its sources and takes several minutes longer.
+downloads its sources and takes several minutes longer. A long repository path can
+also stop it: see [Windows Distribution](docs/WINDOWS_DISTRIBUTION.md#build-outputs).
 
 `bun run build` produces the Windows release executable and configured NSIS installer under `src-tauri/target/release/`.
 

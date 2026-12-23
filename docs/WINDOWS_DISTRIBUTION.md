@@ -13,6 +13,19 @@ bun run build
 
 The build needs the Visual Studio 2022 C++ build tools and CMake 3.22 or newer on PATH.
 
+Compiling the text reader creates deeply nested files. When the full path of the
+repository folder is longer than about 67 characters, the build can stop with
+"exceeds the OS max path limit". Move the repository to a shorter path, or put the
+build output in a short folder. The outputs listed below are then in that folder
+instead of `src-tauri/target`:
+
+```powershell
+$env:CARGO_TARGET_DIR = "C:\amc"
+bun run build
+```
+
+The compiled reader is also kept in `%APPDATA%\tesseract-rs` for later builds.
+
 If `bun` is installed but not on PATH for child processes spawned by Tauri, prepend it for the shell running the build:
 
 ```powershell
