@@ -778,7 +778,7 @@ impl SafetyStopSignal {
     }
 
     #[cfg(any(windows, target_os = "macos"))]
-    fn signal_emergency(&self) -> Result<(), String> {
+    pub(crate) fn signal_emergency(&self) -> Result<(), String> {
         self.signal(SafetyStopCause::EmergencyHotkey)
     }
 

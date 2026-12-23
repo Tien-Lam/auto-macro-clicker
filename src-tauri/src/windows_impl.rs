@@ -1270,7 +1270,7 @@ fn keyboard_input(vk: u16, scan_code: u16, extended: bool, key_up: bool) -> INPU
                 wScan: scan,
                 dwFlags: flags,
                 time: 0,
-                dwExtraInfo: 0,
+                dwExtraInfo: crate::emergency_keys::OWN_INPUT_TAG,
             },
         },
     }
