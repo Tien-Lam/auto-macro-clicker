@@ -2,9 +2,10 @@
 //! are never rewritten by visual-condition edits.
 use crate::{
     condition_action::{Decision, MatchPosition, Wait},
-    detectors::{image::ImageDetector, Detector},
+    detectors::{image::ImageDetector, Detection, Detector},
     model::{InputStep, TargetSpec},
     schema_v2::{MacroPlatform, SchemaV2TargetSpec},
+    variables::Variables,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use parking_lot::Mutex;
@@ -129,7 +130,11 @@ pub(crate) enum Outcome {
     Continue {},
     Stop {},
     Skip {},
-    Jump { step_id: String },
+    Jump {
+        step_id: String,
+    },
+    /// Go on after the innermost loop around the attached step.
+    ExitLoop {},
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -152,6 +157,36 @@ pub(crate) struct Rule {
         skip_serializing_if = "Option::is_none"
     )]
     pub match_position: Option<MatchPosition>,
+    /// The variable that keeps what the check read.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub store_as: Option<String>,
+}
+impl Rule {
+    fn fits_version_1(&self) -> bool {
+        matches!(self.detector, Detector::Image(_))
+            && self.wait.is_none()
+            && self.match_position.is_none()
+            && self.store_as.is_none()
+            && !self.leaves_loop()
+    }
+    /// Whether the answer is about the screen or took time to reach, so that a
+    /// pause can make it wrong.
+    pub fn goes_stale(&self) -> bool {
+        self.detector.scope().is_some() || self.wait.is_some()
+    }
+    fn leaves_loop(&self) -> bool {
+        self.outcomes().any(|o| *o == Outcome::ExitLoop {})
+    }
+    /// Loops and variables exist only in macros that this app plays on Windows.
+    pub fn uses_loop_or_variable(&self) -> bool {
+        matches!(self.detector, Detector::Variable(_))
+            || self.store_as.is_some()
+            || self.leaves_loop()
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -176,7 +211,8 @@ pub(crate) struct Plan {
 
 /// The saved and exported form. Version 1 is what 1.1.0 reads: every rule is an
 /// image rule with its fields beside `id`. Version 2 puts the fields of each
-/// kind under `detector`, and can hold `wait` and `matchPosition`. A plan is written as version 1 whenever that can hold it.
+/// kind under `detector`, and can hold `wait`, `matchPosition`, `storeAs` and the
+/// `exitLoop` outcome. A plan is written as version 1 whenever that can hold it.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct StoredPlan {
@@ -228,6 +264,12 @@ struct StoredRule {
         skip_serializing_if = "Option::is_none"
     )]
     match_position: Option<MatchPosition>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    store_as: Option<String>,
 }
 /// A field may be left out, but an explicit null is refused.
 pub(crate) fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
@@ -242,11 +284,6 @@ impl TryFrom<StoredPlan> for Plan {
             .rules
             .into_iter()
             .map(|rule| {
-                if stored.schema_version == 1
-                    && (rule.wait.is_some() || rule.match_position.is_some())
-                {
-                    return Err("condition fields do not match their version".to_string());
-                }
                 let detector = match (
                     stored.schema_version,
                     rule.detector,
@@ -264,7 +301,7 @@ impl TryFrom<StoredPlan> for Plan {
                     (2, Some(detector), None, None, None) => detector,
                     _ => return Err("condition fields do not match their version".to_string()),
                 };
-                Ok(Rule {
+                let rule = Rule {
                     id: rule.id,
                     before_step_id: rule.before_step_id,
                     enabled: rule.enabled,
@@ -273,7 +310,12 @@ impl TryFrom<StoredPlan> for Plan {
                     on_mismatch: rule.on_mismatch,
                     wait: rule.wait,
                     match_position: rule.match_position,
-                })
+                    store_as: rule.store_as,
+                };
+                if stored.schema_version == 1 && !rule.fits_version_1() {
+                    return Err("condition fields do not match their version".to_string());
+                }
+                Ok(rule)
             })
             .collect::<Result<_, _>>()?;
         if !(1..=2).contains(&stored.schema_version) {
@@ -287,11 +329,7 @@ impl TryFrom<StoredPlan> for Plan {
 }
 impl From<Plan> for StoredPlan {
     fn from(plan: Plan) -> Self {
-        let version_1 = plan.rules.iter().all(|rule| {
-            matches!(rule.detector, Detector::Image(_))
-                && rule.wait.is_none()
-                && rule.match_position.is_none()
-        });
+        let version_1 = plan.rules.iter().all(Rule::fits_version_1);
         let rules = plan.rules.into_iter().map(|rule| {
             let (detector, image) = match rule.detector {
                 Detector::Image(image) if version_1 => (None, Some(image)),
@@ -317,6 +355,7 @@ impl From<Plan> for StoredPlan {
                 on_mismatch: rule.on_mismatch,
                 wait: rule.wait,
                 match_position: rule.match_position,
+                store_as: rule.store_as,
             }
         });
         Self {
@@ -354,6 +393,9 @@ impl Plan {
             if rule.match_position.is_some() && self.key.platform != MacroPlatform::Windows {
                 return Err("using the matched place is available on Windows only".into());
             }
+            if rule.uses_loop_or_variable() && self.key.platform != MacroPlatform::Windows {
+                return Err("loops and variables are available on Windows only".into());
+            }
         }
         Ok(())
     }
@@ -371,6 +413,49 @@ impl Plan {
                     "only a pointer move, button press or wheel action can use the matched place"
                         .into(),
                 );
+            }
+        }
+        Ok(())
+    }
+    /// Checks branches against loops, and that every compared variable gets a
+    /// value somewhere. Only enabled conditions and steps count.
+    pub fn validate_flow(&self, steps: &[InputStep]) -> Result<(), String> {
+        let loops = crate::loops::enabled(steps)?;
+        let enabled: Vec<_> = steps.iter().filter(|step| step.is_enabled()).collect();
+        let position = |id: &str| enabled.iter().position(|step| step.id() == id);
+        let rules = || self.rules.iter().filter(|rule| rule.enabled);
+        for rule in rules() {
+            let from = position(&rule.before_step_id)
+                .ok_or("a condition refers to a missing or disabled step")?;
+            for outcome in rule.outcomes() {
+                match outcome {
+                    Outcome::ExitLoop {} if !loops.iter().any(|item| item.contains(from)) => {
+                        return Err("only a condition inside a loop can leave the loop".into());
+                    }
+                    Outcome::Jump { step_id } => {
+                        let to = position(step_id)
+                            .ok_or("a branch refers to a missing or disabled step")?;
+                        if loops
+                            .iter()
+                            .any(|item| item.contains(to) && !item.contains(from))
+                        {
+                            return Err("a branch cannot lead into a loop from outside; use the loop start as the destination".into());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Detector::Variable(detector) = &rule.detector {
+                let stored = rules().any(|other| other.store_as.as_ref() == Some(&detector.name));
+                let set = enabled.iter().any(
+                    |step| matches!(step, InputStep::SetVariable { name, .. } if *name == detector.name),
+                );
+                if !stored && !set {
+                    return Err(format!(
+                        "a condition compares the variable '{}', but nothing sets it",
+                        detector.name
+                    ));
+                }
             }
         }
         Ok(())
@@ -427,10 +512,7 @@ pub(crate) trait VisualDecider {
 }
 impl VisualDecider for VisualExecution {
     fn has_condition(&self, step_id: &str) -> bool {
-        self.plan
-            .rules
-            .iter()
-            .any(|r| r.enabled && r.before_step_id == step_id)
+        self.plan.rule_before(step_id).is_some()
     }
     fn validate_steps(&self, ids: &[&str]) -> Result<(), String> {
         self.plan.validate_steps(ids)
@@ -441,7 +523,8 @@ impl VisualDecider for VisualExecution {
         held: bool,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Decision, String> {
-        VisualExecution::outcome(self, step_id, held, cancelled)
+        // Variables are for Windows macros, and validation refuses them here.
+        VisualExecution::outcome(self, step_id, held, &mut Variables::default(), cancelled)
     }
 }
 impl VisualExecution {
@@ -449,14 +532,37 @@ impl VisualExecution {
         &self,
         step_id: &str,
         held: bool,
+        variables: &mut Variables,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Decision, String> {
-        let Some(rule) = self
+        let evaluate = |detector: &Detector, variables: &Variables| {
+            self.capture.evaluate(detector, variables, cancelled)
+        };
+        let decision = self
             .plan
-            .rules
+            .decide(step_id, held, variables, &evaluate, cancelled)?;
+        if let Some(position) = decision.position {
+            crate::visual_capture::ensure_on_display(position)?;
+        }
+        Ok(decision)
+    }
+}
+impl Plan {
+    pub fn rule_before(&self, step_id: &str) -> Option<&Rule> {
+        self.rules
             .iter()
-            .find(|r| r.enabled && r.before_step_id == step_id)
-        else {
+            .find(|rule| rule.enabled && rule.before_step_id == step_id)
+    }
+    /// Checks the condition before a step, and keeps what it read.
+    pub fn decide(
+        &self,
+        step_id: &str,
+        held: bool,
+        variables: &mut Variables,
+        evaluate: &dyn Fn(&Detector, &Variables) -> Result<Detection, String>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Decision, String> {
+        let Some(rule) = self.rule_before(step_id) else {
             return Ok(Outcome::Continue {}.into());
         };
         if held {
@@ -464,12 +570,9 @@ impl VisualExecution {
                 "visual conditions cannot run while a synthetic key or button is held".into(),
             );
         }
-        let decision = rule.decide(
-            &|| self.capture.evaluate(&rule.detector, cancelled),
-            cancelled,
-        )?;
-        if let Some(position) = decision.position {
-            crate::visual_capture::ensure_on_display(position)?;
+        let decision = rule.decide(&|| evaluate(&rule.detector, variables), cancelled)?;
+        if let Some((name, kind)) = rule.store_as.as_ref().zip(rule.detector.reading_kind()) {
+            variables.store_reading(name, kind, decision.reading.as_deref())?;
         }
         Ok(decision)
     }
@@ -672,6 +775,7 @@ mod tests {
             },
             wait: None,
             match_position: None,
+            store_as: None,
         });
         plan.validate_steps(&["a", "b"]).unwrap();
         assert!(plan.validate_steps(&["b", "a"]).is_err());
@@ -837,6 +941,50 @@ mod tests {
         assert!(plan.validate().unwrap_err().contains("Windows only"));
     }
     #[test]
+    fn loop_and_variable_rules_need_version_2_and_windows() {
+        let compare = r#"{"kind":"variable","name":"n","comparison":"below","value":3}"#;
+        let text = chance_plan()
+            .replace(r#"{"kind":"chance","percent":30}"#, compare)
+            .replace("skip", "exitLoop");
+        let plan: Plan = serde_json::from_str(&text).unwrap();
+        plan.validate().unwrap();
+        assert_eq!(serde_json::to_string(&plan).unwrap(), text);
+        for (from, to) in [
+            (r#""value":3"#, r#""value":3,"future":1"#),
+            (r#""value":3"#, r#""value":"3""#),
+            ("below", "roughly"),
+            (r#""name":"n""#, r#""name":" ""#),
+            ("windows", "macos"),
+            // Nothing is read that a variable could keep.
+            (r#""enabled":true"#, r#""enabled":true,"storeAs":"n""#),
+        ] {
+            let accepted = serde_json::from_str::<Plan>(&text.replace(from, to))
+                .is_ok_and(|plan| plan.validate().is_ok());
+            assert!(!accepted, "{to}");
+        }
+        // A picture rule that leaves a loop is not a 1.1.0 rule.
+        let mut plan: Plan = serde_json::from_str(VERSION_1).unwrap();
+        plan.rules[0].on_mismatch = Outcome::ExitLoop {};
+        let stored = serde_json::to_string(&plan).unwrap();
+        assert!(stored.starts_with(r#"{"schemaVersion":2,"#));
+        let old = VERSION_1.replace(r#"{"kind":"jump","stepId":"b"}"#, r#"{"kind":"exitLoop"}"#);
+        assert!(serde_json::from_str::<Plan>(&old).is_err());
+    }
+    #[test]
+    fn a_reading_can_be_kept_in_a_variable() {
+        let color = r##"{"kind":"pixel","scope":{"kind":"location","rect":{"x":1,"y":2,"width":1,"height":1}},"color":"#c80000","tolerance":1}"##;
+        let text = chance_plan()
+            .replace(r#"{"kind":"chance","percent":30}"#, color)
+            .replace(r#""kind":"skip"}}"#, r#""kind":"skip"},"storeAs":"seen"}"#);
+        let plan: Plan = serde_json::from_str(&text).unwrap();
+        plan.validate().unwrap();
+        assert_eq!(serde_json::to_string(&plan).unwrap(), text);
+        assert!(serde_json::from_str::<Plan>(
+            &text.replace(r#""storeAs":"seen""#, r#""storeAs":null"#)
+        )
+        .is_err());
+    }
+    #[test]
     fn preserves_other_unknown_entries_and_refuses_overwrite() {
         let path = std::env::temp_dir().join(format!("visual-{}.json", uuid::Uuid::new_v4()));
         let store = VisualStore::new(path.clone());
@@ -884,6 +1032,7 @@ mod tests {
                 on_mismatch: Outcome::Stop {},
                 wait: None,
                 match_position: None,
+                store_as: None,
             });
             store.save(plan).unwrap();
         }

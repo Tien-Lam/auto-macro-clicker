@@ -416,6 +416,9 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
                     match decision.outcome {
                         crate::visual::Outcome::Continue {} => {}
                         crate::visual::Outcome::Stop {} => return Ok(()),
+                        crate::visual::Outcome::ExitLoop {} => {
+                            return Err("macOS playback has no loops to leave".into())
+                        }
                         crate::visual::Outcome::Skip {} => {
                             cursor += 1;
                             continue;

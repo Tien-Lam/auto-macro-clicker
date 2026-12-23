@@ -1,7 +1,11 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::timestamp::UtcTimestamp;
+use crate::{
+    loops::MAX_LOOP_PASSES,
+    timestamp::UtcTimestamp,
+    variables::{validate_name, VariableChange},
+};
 
 pub const CURRENT_MACRO_SCHEMA_VERSION: u32 = 1;
 pub const UNVERSIONED_LEGACY_SCHEMA_VERSION: u32 = 1;
@@ -45,10 +49,14 @@ impl MacroProfile {
 
     /// Checks what the step types alone cannot express.
     pub fn validate_steps(&self) -> Result<(), String> {
-        self.steps.iter().enumerate().try_for_each(|(index, step)| {
-            step.validate()
-                .map_err(|error| format!("step {}: {error}", index + 1))
-        })
+        self.steps
+            .iter()
+            .enumerate()
+            .try_for_each(|(index, step)| {
+                step.validate()
+                    .map_err(|error| format!("step {}: {error}", index + 1))
+            })?;
+        crate::loops::validate(&self.steps)
     }
 
     pub fn normalize_timing(&mut self) {
@@ -240,6 +248,26 @@ pub enum InputStep {
         label: String,
         modifiers: Vec<KeyModifier>,
     },
+    /// Repeats the steps up to the matching loop end. See `loops.rs`.
+    LoopStart {
+        id: String,
+        enabled: bool,
+        delay_ms: u64,
+        /// How many times the steps run at most.
+        count: u32,
+    },
+    LoopEnd {
+        id: String,
+        enabled: bool,
+        delay_ms: u64,
+    },
+    SetVariable {
+        id: String,
+        enabled: bool,
+        delay_ms: u64,
+        name: String,
+        change: VariableChange,
+    },
 }
 
 pub const MAX_TYPED_CHARACTERS: usize = 10_000;
@@ -339,8 +367,18 @@ impl InputStep {
             | Self::Wait { id, .. }
             | Self::TypeText { id, .. }
             | Self::Click { id, .. }
-            | Self::KeyPress { id, .. } => id,
+            | Self::KeyPress { id, .. }
+            | Self::LoopStart { id, .. }
+            | Self::LoopEnd { id, .. }
+            | Self::SetVariable { id, .. } => id,
         }
+    }
+    /// Whether this step only steers the macro and sends no input.
+    pub(crate) fn is_flow_step(&self) -> bool {
+        matches!(
+            self,
+            Self::LoopStart { .. } | Self::LoopEnd { .. } | Self::SetVariable { .. }
+        )
     }
     fn normalize_timing(&mut self) {
         if let Self::Wait { delay_ms, .. } = self {
@@ -359,7 +397,10 @@ impl InputStep {
             | Self::Wait { delay_ms, .. }
             | Self::TypeText { delay_ms, .. }
             | Self::Click { delay_ms, .. }
-            | Self::KeyPress { delay_ms, .. } => *delay_ms,
+            | Self::KeyPress { delay_ms, .. }
+            | Self::LoopStart { delay_ms, .. }
+            | Self::LoopEnd { delay_ms, .. }
+            | Self::SetVariable { delay_ms, .. } => *delay_ms,
         }
     }
 
@@ -374,7 +415,10 @@ impl InputStep {
             | Self::Wait { enabled, .. }
             | Self::TypeText { enabled, .. }
             | Self::Click { enabled, .. }
-            | Self::KeyPress { enabled, .. } => *enabled,
+            | Self::KeyPress { enabled, .. }
+            | Self::LoopStart { enabled, .. }
+            | Self::LoopEnd { enabled, .. }
+            | Self::SetVariable { enabled, .. } => *enabled,
         }
     }
 
@@ -391,7 +435,10 @@ impl InputStep {
             | Self::KeyUp { .. }
             | Self::Wait { .. }
             | Self::TypeText { .. }
-            | Self::KeyPress { .. } => false,
+            | Self::KeyPress { .. }
+            | Self::LoopStart { .. }
+            | Self::LoopEnd { .. }
+            | Self::SetVariable { .. } => false,
         }
     }
 
@@ -406,7 +453,10 @@ impl InputStep {
             | Self::KeyUp { .. }
             | Self::Wait { .. }
             | Self::TypeText { .. }
-            | Self::KeyPress { .. } => None,
+            | Self::KeyPress { .. }
+            | Self::LoopStart { .. }
+            | Self::LoopEnd { .. }
+            | Self::SetVariable { .. } => None,
         }
     }
 
@@ -423,7 +473,10 @@ impl InputStep {
             | Self::KeyUp { .. }
             | Self::Wait { .. }
             | Self::TypeText { .. }
-            | Self::KeyPress { .. } => return None,
+            | Self::KeyPress { .. }
+            | Self::LoopStart { .. }
+            | Self::LoopEnd { .. }
+            | Self::SetVariable { .. } => return None,
         }
         Some(step)
     }
@@ -439,7 +492,10 @@ impl InputStep {
             | Self::Wait { delay_ms, .. }
             | Self::TypeText { delay_ms, .. }
             | Self::Click { delay_ms, .. }
-            | Self::KeyPress { delay_ms, .. } => *delay_ms = new_delay_ms,
+            | Self::KeyPress { delay_ms, .. }
+            | Self::LoopStart { delay_ms, .. }
+            | Self::LoopEnd { delay_ms, .. }
+            | Self::SetVariable { delay_ms, .. } => *delay_ms = new_delay_ms,
         }
         self
     }
@@ -508,6 +564,13 @@ impl InputStep {
                     return Err("Ctrl+Alt+Esc is reserved for emergency stop".into());
                 }
                 Ok(())
+            }
+            Self::LoopStart { count, .. } if !(1..=MAX_LOOP_PASSES).contains(count) => {
+                Err(format!("a loop must run 1 to {MAX_LOOP_PASSES} times"))
+            }
+            Self::SetVariable { name, change, .. } => {
+                validate_name(name)?;
+                change.validate()
             }
             _ => Ok(()),
         }

@@ -15,10 +15,13 @@ fn embed_macos_build_class() {
     if env::var_os("CARGO_FEATURE_MACOS_FINAL_CANDIDATE").is_none() {
         return;
     }
-    let build_class = env::var("AMC_MACOS_BUILD_CLASS")
-        .unwrap_or_else(|_| "local-development".to_string());
+    let build_class =
+        env::var("AMC_MACOS_BUILD_CLASS").unwrap_or_else(|_| "local-development".to_string());
     assert!(
-        matches!(build_class.as_str(), "final-candidate" | "local-development"),
+        matches!(
+            build_class.as_str(),
+            "final-candidate" | "local-development"
+        ),
         "unsupported macOS native build class"
     );
     println!("cargo:rustc-env=AMC_MACOS_BUILD_CLASS={build_class}");

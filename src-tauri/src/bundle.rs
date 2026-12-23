@@ -348,6 +348,7 @@ mod tests {
             },
             wait: None,
             match_position: None,
+            store_as: None,
         });
         serde_json::to_string(&Bundle {
             format: FORMAT.into(),
@@ -922,17 +923,23 @@ fn validate(raw: &str) -> Result<Bundle> {
             .visual_conditions
             .validate()
             .map_err(anyhow::Error::msg)?;
-        if entry
-            .visual_conditions
-            .rules
-            .iter()
-            .any(|rule| rule.match_position.is_some())
+        let version_1 = serde_json::from_str::<MacroProfile>(entry.profile.get())
+            .ok()
+            .filter(MacroProfile::has_supported_schema_version);
+        if version_1.is_none()
+            && entry
+                .visual_conditions
+                .rules
+                .iter()
+                .any(|rule| rule.match_position.is_some() || rule.uses_loop_or_variable())
         {
-            let profile: MacroProfile = serde_json::from_str(entry.profile.get())
-                .context("only a Windows version 1 macro can use the matched place")?;
+            bail!("only a Windows version 1 macro can use the matched place, loops or variables");
+        }
+        if let Some(profile) = version_1 {
             entry
                 .visual_conditions
                 .validate_match_positions(&profile.steps)
+                .and_then(|()| entry.visual_conditions.validate_flow(&profile.steps))
                 .map_err(anyhow::Error::msg)?;
         }
         // Disabled conditions are still imported behavior and must have valid attachments.
