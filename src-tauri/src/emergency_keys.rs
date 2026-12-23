@@ -157,6 +157,29 @@ pub(crate) fn is_own_press(vk: u32, message_time: u32) -> bool {
     })
 }
 
+/// Far longer than a hotkey press can wait to be read.
+const STALE_PRESS_WINDOW_MS: u32 = 10_000;
+
+/// When the last safety stop finished.
+static STOPPED_AT: Mutex<Option<u32>> = Mutex::new(None);
+
+/// Must be called before hotkeys are accepted again after a safety stop.
+pub(crate) fn note_safety_stop() {
+    *STOPPED_AT.lock() = Some(unsafe { GetTickCount() });
+}
+
+/// Whether a hotkey press at this message time was still waiting to be read
+/// when the last safety stop finished. Such a press must not start a macro.
+pub(crate) fn is_from_before_stop(message_time: u32) -> bool {
+    STOPPED_AT
+        .lock()
+        .is_some_and(|stopped_at| is_stale_press(stopped_at, message_time))
+}
+
+fn is_stale_press(stopped_at: u32, message_time: u32) -> bool {
+    stopped_at.wrapping_sub(message_time) < STALE_PRESS_WINDOW_MS
+}
+
 struct Watched {
     keys: ShortcutKeys,
     /// Returns whether the stop was accepted.
@@ -351,6 +374,16 @@ mod tests {
         assert!(is_own_press(VK, 20));
         record_press(VK, None);
         assert!(!is_own_press(VK, 20));
+    }
+
+    #[test]
+    fn press_from_before_a_safety_stop_is_stale() {
+        assert!(is_stale_press(1_000, 990));
+        assert!(is_stale_press(1_000, 1_000));
+        assert!(!is_stale_press(1_000, 1_001));
+        // The tick count starts again after 49.7 days.
+        assert!(is_stale_press(5, u32::MAX));
+        assert!(!is_stale_press(u32::MAX, 5));
     }
 
     #[test]

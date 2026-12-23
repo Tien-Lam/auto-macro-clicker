@@ -2163,6 +2163,8 @@ fn spawn_safety_stop_thread(
                     );
                 }
             }
+            #[cfg(windows)]
+            emergency_keys::note_safety_stop();
             safety.pending.store(false, Ordering::SeqCst);
         }
     });

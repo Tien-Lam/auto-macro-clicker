@@ -1733,6 +1733,9 @@ fn process_hotkey_messages(
                         trigger_dispatch,
                     ),
                 ) {
+                    if crate::emergency_keys::is_from_before_stop(msg.time) {
+                        continue;
+                    }
                     let vk = (msg.lParam as u32 >> 16) & 0xFFFF;
                     // A plain start hotkey of another macro still works, because
                     // macros made with 1.1.0 can use it to start each other.
