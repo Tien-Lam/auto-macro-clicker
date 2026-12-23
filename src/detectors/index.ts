@@ -44,7 +44,7 @@ export function describeDetection(kind: DetectorKind, detection: Detection): str
   if (detection.result === "unreadable") return `Could not tell: ${detection.reason}. A macro would stop here. No input sent.`;
   const info = detectorKinds[kind];
   const text = detection.result === "matched"
-    ? `${info.matched}${detection.similarityPercent !== null ? ` (${detection.similarityPercent.toFixed(1)}%)` : ""}`
+    ? `${info.matched}${detection.similarityPercent !== null ? ` (${detection.similarityPercent.toFixed(1)}%)` : ""}${kind === "pixel" && detection.place ? ` at ${detection.place.x}, ${detection.place.y}` : ""}`
     : info.notMatched;
   return `${text}.${detection.reading !== null ? ` Read: ${detection.reading}.` : ""} No input sent.`;
 }

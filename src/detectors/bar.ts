@@ -26,5 +26,7 @@ export function parseBarDetector(value: unknown): BarDetector {
     color(value.emptyColor);
     if (value.emptyColor === value.color) throw new Error("The filled and empty colors of a bar must differ");
   }
-  return detector;
+  // The backend's field order. Restoring a draft compares the saved plan as text.
+  const { kind, scope: area, direction, color: filled, emptyColor, tolerance: allowed, comparison, percent } = detector;
+  return { kind, scope: area, direction, color: filled, ...(emptyColor !== undefined ? { emptyColor } : {}), tolerance: allowed, comparison, percent };
 }

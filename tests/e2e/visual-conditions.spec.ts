@@ -208,7 +208,7 @@ test("checks a color at a point or in an area and shows the color that was read"
   await expect(page.getByRole("status").filter({ hasText: "Color not found. Read: #646464. No input sent." })).toBeVisible();
   await page.getByLabel(/^Color \(#/).fill("#606060");
   await test.click();
-  await expect(page.getByRole("status").filter({ hasText: "Color found. Read: #646464. No input sent." })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "Color found at -20, 30. Read: #646464. No input sent." })).toBeVisible();
   await page.getByLabel("Look for the color").selectOption("region");
   await expect(page.getByText("Area: -20, 30, 64 × 64")).toBeVisible();
   const results = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze();

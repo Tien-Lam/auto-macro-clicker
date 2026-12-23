@@ -31,8 +31,9 @@ out-of-bounds regions produce errors. Verify Retina/standard-density and negativ
 display coordinates without implicit scaling. On Mac, deny Screen Recording and
 confirm capture fails without a prompt; only the explicit permission action may
 request it. Check a color
-at a point and in an area on each display, and read a bar at several levels, then
-covered and off the display, which must stop the run and never read 0%. Test continue, skip, stop, and forward branches, including repeat,
+at a point and in an area on each display, and read a bar at several levels. A bar
+with an empty color must stop the run, and never read 0%, once something in another
+color covers it. Without an empty color, an empty bar must stop the run. Test continue, skip, stop, and forward branches, including repeat,
 pause, and emergency stop during capture. Capture errors must never take mismatch
 behavior; a condition reached while input is held must fail and release it.
 

@@ -33,7 +33,7 @@ describe("color and bar conditions", () => {
   const bar = { kind: "bar", scope: region, direction: "right", color: "#c80000", tolerance: 10, comparison: "atLeast", percent: 50 };
   const withDetector = (detector: unknown) => ({ ...chancePlan(), rules: [{ ...chance, detector }] });
   it("keeps the exact stored form, with the empty color only when it is set", () => {
-    for (const detector of [pixel, { ...pixel, scope: { kind: "location", rect: { ...region.rect, width: 1, height: 1 } } }, { ...pixel, scope: { kind: "screen" } }, bar, { ...bar, emptyColor: "#282828" }]) {
+    for (const detector of [pixel, { ...pixel, scope: { kind: "location", rect: { ...region.rect, width: 1, height: 1 } } }, { ...pixel, scope: { kind: "screen" } }, bar]) {
       expect(JSON.stringify(storedVisualPlan(parseVisualPlan(withDetector(detector))))).toBe(JSON.stringify(withDetector(detector)));
     }
   });
@@ -45,6 +45,10 @@ describe("color and bar conditions", () => {
       expect(() => parseVisualPlan(withDetector({ ...bar, ...change }))).toThrow();
     }
   });
+  it("writes a bar in the backend's field order after an edit adds the empty color", () => {
+    const parsed = parseVisualPlan(withDetector({ ...bar, emptyColor: "#282828" })).rules[0].detector;
+    expect(Object.keys(parsed)).toEqual(["kind", "scope", "direction", "color", "emptyColor", "tolerance", "comparison", "percent"]);
+  });
   it("creates valid conditions from the entered area", () => {
     for (const kind of ["pixel", "bar"] as const) {
       const detector = detectorKinds[kind].create!(region.rect);
@@ -53,6 +57,7 @@ describe("color and bar conditions", () => {
   });
   it("shows the color or percentage that was read", () => {
     expect(describeDetection("pixel", { result: "notMatched", reading: "#646464" })).toBe("Color not found. Read: #646464. No input sent.");
+    expect(describeDetection("pixel", { result: "matched", place: { x: -5, y: 9, width: 1, height: 1 }, similarityPercent: null, reading: "#646464" })).toBe("Color found at -5, 9. Read: #646464. No input sent.");
     expect(describeDetection("bar", { result: "matched", place: region.rect, similarityPercent: null, reading: "63%" })).toBe("The bar is at this level. Read: 63%. No input sent.");
   });
 });

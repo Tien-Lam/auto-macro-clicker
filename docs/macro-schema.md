@@ -45,16 +45,20 @@ object instead, whose `kind` decides its other fields:
 
 Colors are written as `#rrggbb` in lowercase. A tolerance from 0–255 is the most
 that red, green and blue may each differ. A `pixel` location scope is one point, so
-it is always 1 × 1; the match is the first qualifying pixel, row by row.
+it is always 1 × 1; the match is the first qualifying pixel, row by row. Wider scopes include
+this app when it is visible there.
 
 A `bar` scope is always a region that covers the inside of the bar. `direction`
 (`right`, `left`, `up` or `down`) is the way the filled part grows. A line across the
 bar counts as filled or empty when at least half of it has that color, and the
-percentage is where the filled part ends, as a whole number. A bar is unreadable, never
+percentage is where the filled part ends, as a whole number. Only a wholly empty or
+full bar reads 0% or 100%. A bar is unreadable, never
 0%, when over 10% of its lines do not fit one filled part followed by one empty
 part, or when part of it is not on a display. Without `emptyColor` any other color
-counts as empty, so a bar with no fill at its start is unreadable, and a cover over the empty
-part goes unnoticed. With `emptyColor`, a bar showing only that color reads 0%. The two
+counts as empty, so a bar with no fill at its start is unreadable, and a cover
+over the bar goes unnoticed and can make the level read too low. With `emptyColor`, a bar
+showing that color from its start reads 0%, and a cover in any other color is
+unreadable. A cover in the empty color cannot be told from an empty bar. The two
 colors must differ, and a pixel within reach of both belongs to the nearer one.
 
 An entry, condition export, bundle entry or unsaved recovery draft that uses only

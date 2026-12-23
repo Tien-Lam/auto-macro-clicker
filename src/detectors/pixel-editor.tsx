@@ -14,6 +14,7 @@ export function PixelDetectorEditor({ detector, area, onChange }: { detector: Pi
     {(scope.kind === "location" || scope.kind === "region") && <button className="secondary-button" type="button" onClick={() => changeScope(scope.kind)}>{scope.kind === "location" ? "Use capture X and Y as the point" : "Use capture area"}</button>}
     <ColorField label="Color" value={detector.color} onChange={(color) => onChange({ ...detector, color })} />
     <ToleranceField value={detector.tolerance} onChange={(tolerance) => onChange({ ...detector, tolerance })} />
+    {scope.kind !== "location" && <p className="playback-help">This app counts too if it is visible there, including the color shown above. Move it away before testing or running, or use a smaller area.</p>}
     <p className="playback-help">Testing shows the color that was found{scope.kind === "location" ? "" : ", or the closest one if there is no match"}.</p>
   </>;
 }

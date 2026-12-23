@@ -102,7 +102,7 @@ impl BarDetector {
         &self,
         frame: &Raster,
         cancelled: &dyn Fn() -> bool,
-    ) -> Result<Result<u8, &'static str>, String> {
+    ) -> Result<Result<u8, String>, String> {
         let width = frame.rect.width as usize;
         let height = frame.rect.height as usize;
         let sideways = matches!(self.direction, Direction::Right | Direction::Left);
@@ -117,7 +117,7 @@ impl BarDetector {
                 return Err("visual evaluation cancelled".into());
             }
             let Some(color) = color else {
-                return Ok(Err("part of its area is not on a display"));
+                return Ok(Err("part of its area is not on a display".into()));
             };
             let line = &mut lines[if sideways {
                 index % width
@@ -151,15 +151,37 @@ impl BarDetector {
             }
         }
         let (misfits, end) = best;
-        if end == 0 && self.empty_color.is_none() {
-            return Ok(Err("its fill color was not found where the bar starts"));
+        // Nothing is filled. That is 0% only if the start of the bar is seen to
+        // be empty: anything else there could be hiding the last of the fill.
+        if end == 0 && (self.empty_color.is_none() || !empty(&lines[0])) {
+            let start = match self.direction {
+                Direction::Right | Direction::Down => 0,
+                Direction::Left | Direction::Up => length - 1,
+            };
+            let index = if sideways {
+                thickness / 2 * width + start
+            } else {
+                start * width + thickness / 2
+            };
+            let seen = pixels(frame)?.nth(index).flatten().map(String::from);
+            return Ok(Err(format!(
+                "its fill color was not found where the bar starts, which shows {}",
+                seen.unwrap_or_default()
+            )));
         }
         if misfits * 100 > length * MAX_MISFIT_PERCENT {
             return Ok(Err(
-                "its area does not show one filled part followed by one empty part",
+                "its area does not show one filled part followed by one empty part".into(),
             ));
         }
-        Ok(Ok(((end * 200 + length) / (length * 2)) as u8))
+        // Rounding never turns a nearly empty bar into 0%, or a nearly full one into 100%.
+        Ok(Ok(if end == 0 {
+            0
+        } else if end == length {
+            100
+        } else {
+            ((end * 200 + length) / (length * 2)).clamp(1, 99) as u8
+        }))
     }
 }
 
@@ -207,7 +229,7 @@ mod tests {
             .flat_map(|(count, pixel)| vec![*pixel; *count])
             .collect()
     }
-    fn percent(empty: bool, runs: &[(usize, [u8; 4])]) -> Result<u8, &'static str> {
+    fn percent(empty: bool, runs: &[(usize, [u8; 4])]) -> Result<u8, String> {
         let pixels = row(runs);
         detector(Direction::Right, empty)
             .measure(&frame(pixels.len() as u32, &pixels), &|| false)
@@ -241,6 +263,23 @@ mod tests {
         assert_eq!(percent(true, &[(100, EMPTY)]), Ok(0));
         assert_eq!(percent(true, &[(100, FULL)]), Ok(100));
         assert_eq!(percent(false, &[(100, FULL)]), Ok(100));
+    }
+    #[test]
+    fn only_a_wholly_empty_or_full_bar_reads_0_or_100_percent() {
+        for empty in [true, false] {
+            assert_eq!(percent(empty, &[(1, FULL), (299, EMPTY)]), Ok(1));
+            assert_eq!(percent(empty, &[(299, FULL), (1, EMPTY)]), Ok(99));
+        }
+    }
+    #[test]
+    fn something_unknown_at_the_start_is_not_an_empty_bar() {
+        let reason = percent(true, &[(10, TEXT), (90, EMPTY)]).unwrap_err();
+        assert!(reason.ends_with("shows #ffffff"), "{reason}");
+        let pixels = row(&[(90, EMPTY), (10, TEXT)]);
+        for (direction, width) in [(Direction::Left, 100), (Direction::Up, 1)] {
+            let result = detector(direction, false).measure(&frame(width, &pixels), &|| false);
+            assert!(result.unwrap().unwrap_err().ends_with("shows #ffffff"));
+        }
     }
     #[test]
     fn a_covered_or_offscreen_bar_is_unreadable() {

@@ -375,14 +375,15 @@ export async function listen<T>(
 
 /** The mocked screen is one flat gray, the same as mocked captures. */
 function mockColorDetection(detector: Extract<Detector, { kind: "pixel" | "bar" }>): Detection {
-  const gray = (color: string | undefined) => color !== undefined && [1, 3, 5].every((at) => Math.abs(parseInt(color.slice(at, at + 2), 16) - 100) <= detector.tolerance);
+  const distance = (color: string) => Math.max(...[1, 3, 5].map((at) => Math.abs(parseInt(color.slice(at, at + 2), 16) - 100)));
   const matched = (place: VisualRect, reading: string): Detection => ({ result: "matched", place, similarityPercent: null, reading });
   if (detector.kind === "pixel") {
     const { x, y } = "rect" in detector.scope ? detector.scope.rect : { x: 0, y: 0 };
-    return gray(detector.color) ? matched({ x, y, width: 1, height: 1 }, "#646464") : { result: "notMatched", reading: "#646464" };
+    return distance(detector.color) <= detector.tolerance ? matched({ x, y, width: 1, height: 1 }, "#646464") : { result: "notMatched", reading: "#646464" };
   }
-  const percent = gray(detector.color) ? 100 : gray(detector.emptyColor) ? 0 : null;
-  if (percent === null) return { result: "unreadable", reason: "the bar could not be measured because its fill color was not found where the bar starts" };
+  const filled = distance(detector.color); const empty = detector.emptyColor === undefined ? Infinity : distance(detector.emptyColor);
+  const percent = Math.min(filled, empty) > detector.tolerance ? null : empty < filled ? 0 : 100;
+  if (percent === null) return { result: "unreadable", reason: "the bar could not be measured because its fill color was not found where the bar starts, which shows #646464" };
   const meets = detector.comparison === "atLeast" ? percent >= detector.percent : percent <= detector.percent;
   return meets ? matched(detector.scope.rect, `${percent}%`) : { result: "notMatched", reading: `${percent}%` };
 }
