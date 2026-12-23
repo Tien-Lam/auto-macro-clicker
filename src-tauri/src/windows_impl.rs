@@ -1003,6 +1003,21 @@ pub fn process_identity_for_native_test(process_id: u32) -> Option<(String, Stri
     process_identity(process_id).map(|identity| (identity.exe_path, identity.started_at))
 }
 
+const FOREGROUND_SWITCH_TIMEOUT: Duration = Duration::from_millis(500);
+
+fn wait_until(timeout: Duration, mut done: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if done() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
 pub fn focus_target(target: &TargetSpec) -> Result<(), String> {
     let TargetSpec::Window {
         hwnd,
@@ -1047,15 +1062,16 @@ pub fn focus_target(target: &TargetSpec) -> Result<(), String> {
         if IsIconic(hwnd) != 0 {
             ShowWindow(hwnd, SW_RESTORE);
         }
-        if GetForegroundWindow() != hwnd && SetForegroundWindow(hwnd) == 0 {
-            return Err(target_focus_error_message(
-                title,
-                exe_name,
-                &std::io::Error::last_os_error(),
-            ));
+        if GetForegroundWindow() == hwnd {
+            return Ok(());
         }
-        if GetForegroundWindow() != hwnd {
-            return Err(target_focus_mismatch_message(title, exe_name));
+        let refused = (SetForegroundWindow(hwnd) == 0).then(std::io::Error::last_os_error);
+        // Windows can finish the switch after the call returns.
+        if !wait_until(FOREGROUND_SWITCH_TIMEOUT, || GetForegroundWindow() == hwnd) {
+            return Err(match refused {
+                Some(error) => target_focus_error_message(title, exe_name, &error),
+                None => target_focus_mismatch_message(title, exe_name),
+            });
         }
     }
 
@@ -2530,6 +2546,16 @@ mod tests {
         assert!(error.contains("could not verify the target executable"));
         assert!(error.contains("matching privileges"));
         assert!(!error.contains("Global target"));
+    }
+
+    #[test]
+    fn wait_until_accepts_a_late_result_and_gives_up_after_the_timeout() {
+        let mut checks = 0;
+        assert!(wait_until(Duration::from_secs(5), || {
+            checks += 1;
+            checks == 3
+        }));
+        assert!(!wait_until(Duration::from_millis(10), || false));
     }
 
     #[test]
