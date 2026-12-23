@@ -2402,6 +2402,9 @@ mod tests {
         late_read: OnCount,
         /// After which actions the pointer really goes back.
         goes_back: OnCount,
+        /// After which actions it goes to where it was at the start.
+        returns_to_start: OnCount,
+        start: (i32, i32),
     }
 
     impl PointerMechanics {
@@ -2417,6 +2420,8 @@ mod tests {
                 reads: AtomicUsize::new(0),
                 late_read: |_| false,
                 goes_back: |_| false,
+                returns_to_start: |_| false,
+                start: pointer,
             }
         }
 
@@ -2437,6 +2442,9 @@ mod tests {
             };
             if (self.goes_back)(count) {
                 *self.pointer.lock() = *self.previous.lock();
+            }
+            if (self.returns_to_start)(count) {
+                *self.pointer.lock() = self.start;
             }
             (self.on_action)(count);
             Ok(true)
@@ -2647,14 +2655,16 @@ mod tests {
         const NEVER: OnCount = |_| false;
         // Every kind of reading is late at some time: 7 and 101 share no factor
         // with the number of readings per click.
-        let cases: [(OnCount, OnCount); 4] = [
-            (|read| read % 101 == 0, NEVER),
-            (|read| read % 7 == 0, NEVER),
-            (NEVER, |action| action % 101 == 0),
-            (|read| read % 101 == 0, |action| action % 7 == 0),
+        let cases: [(OnCount, OnCount, OnCount); 6] = [
+            (|read| read % 101 == 0, NEVER, NEVER),
+            (|read| read % 7 == 0, NEVER, NEVER),
+            (NEVER, |action| action % 101 == 0, NEVER),
+            (NEVER, NEVER, |action| action % 101 == 0),
+            (NEVER, NEVER, |action| action % 7 == 0),
+            (|read| read % 101 == 0, |action| action % 7 == 0, NEVER),
         ];
         for radius in [1, 20, 300] {
-            for (late_read, goes_back) in cases {
+            for (late_read, goes_back, returns_to_start) in cases {
                 let mut profile = clicker(0, 0);
                 profile.playback.repeat_count = Some(5_000);
                 profile.playback.repeat_delay_ms = 0;
@@ -2663,6 +2673,7 @@ mod tests {
                 let mut mechanics = PointerMechanics::new(CENTRE, |_| {});
                 mechanics.late_read = late_read;
                 mechanics.goes_back = goes_back;
+                mechanics.returns_to_start = returns_to_start;
                 run_profile_with_mechanics(
                     profile,
                     PlaybackCancel::new(),

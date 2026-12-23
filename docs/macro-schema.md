@@ -259,7 +259,8 @@ refuses them.
   target is checked at the pointer just before each input, and the run stops when
   the pointer is off it. A button that is down is then released where the pointer
   is, which can be another window. If the pointer jumps to another window in the
-  instant after a check, one press can go there too, followed by its release.
+  instant after a check, or if Windows reports the jump late, one press can go
+  there too, followed by its release.
   Enabled `mouseMove` steps cannot run together with this setting.
 - `randomDelayMs`: the longest random extra wait, drawn again before each new key
   or button press. There is none before a release, while any input is held, or
@@ -273,7 +274,7 @@ refuses them.
   distance from where the user leaves it. This does not add up. After a jump by
   touch or pen, the next click can likewise be centred up to the distance away.
   The app moves the pointer right before each such press. A jump by touch, pen or
-  another program in exactly that instant is lost, and the run goes on.
+  another program at that moment can be lost, and the run then goes on.
 
 Presses of the same button count as one double-click when they are in the same
 run, at most 500 ms apart and at most 4 pixels apart. A third press starts a new

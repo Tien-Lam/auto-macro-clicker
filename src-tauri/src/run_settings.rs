@@ -88,15 +88,23 @@ struct PointerPlacement {
     /// Where the pointer was before that. Windows can still report such a
     /// position for a moment after the press.
     earlier: [Point; 2],
-    /// The earlier position that was read right after the press, if any.
+    /// Where the user last left the pointer. Some input devices and programs
+    /// put it back there after the app moved it.
+    rest: Point,
+    /// Such a known position that was read right after the press, if any.
     late: Option<Point>,
 }
 
 impl PointerPlacement {
+    /// Whether the pointer can be at `actual` without a movement by the user.
+    fn is_known(&self, actual: Point) -> bool {
+        actual == self.placed || actual == self.rest || self.earlier.contains(&actual)
+    }
+
     /// Where the user points when the pointer is at `actual`. Every movement
     /// since the last press counts, but the app's own positions do not.
     fn anchor_at(&self, actual: Point) -> Point {
-        if self.earlier.contains(&actual) {
+        if self.is_known(actual) {
             return self.anchor;
         }
         // After a late reading it is not certain where the movement began.
@@ -325,8 +333,8 @@ impl<R: FnMut(u64) -> u64> RunVariation<R> {
     /// after it.
     ///
     /// `on_screen` gives the point where the pointer stops when a random offset
-    /// takes a click past a screen edge. A late reading of an earlier position is
-    /// the app's own too. Any other point is a movement by the user, which
+    /// takes a click past a screen edge. A known earlier position is not a movement
+    /// either. Any other point is a movement by the user, which
     /// counts when the next press is placed.
     pub(crate) fn dispatched(
         &mut self,
@@ -343,12 +351,16 @@ impl<R: FnMut(u64) -> u64> RunVariation<R> {
             anchor: press.anchor(press.seen),
             placed: point,
             earlier: press.earlier(),
+            rest: press
+                .last
+                .filter(|last| last.is_known(press.seen))
+                .map_or(press.seen, |last| last.rest),
             late: None,
         };
-        // The earlier positions come first, because a short random distance can
+        // The known positions come first, because a short random distance can
         // put the pointer only one pixel away from them.
         if settled != point {
-            if placement.earlier.contains(&settled) {
+            if placement.is_known(settled) {
                 placement.late = Some(settled);
             }
             placement.placed = [point, on_screen(point)]
