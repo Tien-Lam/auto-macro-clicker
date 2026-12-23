@@ -6,7 +6,10 @@
 //! sign, a slash or the bar of a 5, or by taking a 7 for a 1. A number that is
 //! missing, ambiguous or visibly uncertain is an error for the caller to report,
 //! never a value to act on. That leaves about 1 wrong number in 200 accepted ones
-//! on hard test pictures, nearly all in text only 11 pixels high.
+//! on hard test pictures, mostly in text of 13 pixels or less.
+//!
+//! An area should hold text of about one size. Small text beside much larger
+//! text is often missed, and then "the only number" may not be the only one.
 #![allow(dead_code)] // Text conditions (#273) are the first caller.
 #[cfg(windows)]
 mod engine;
