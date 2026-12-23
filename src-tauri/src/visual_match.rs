@@ -9,10 +9,12 @@
 //! ones, and the pixels only when no bound rules the position out.
 use crate::visual::{MatchResult, Raster};
 
-/// Tile sums and pixels one search may compare, about half a minute of work.
-/// Reaching it is an error, never a negative match.
-const MATCH_BUDGET: u64 = 20_000_000_000;
-/// Work between two cancellation checks, well under a millisecond.
+/// Tile sums and pixels one search may compare, roughly ten seconds of work.
+/// The macro acts on the captured frame, so a longer search would judge a
+/// screen that may have changed. Reaching it is an error, never a negative
+/// match.
+const MATCH_BUDGET: u64 = 4_000_000_000;
+/// Work between two cancellation checks during the comparisons.
 const CANCEL_INTERVAL: u64 = 65_536;
 /// The finest tiles are 4 to 7 pixels wide and high, or the whole reference
 /// where that is smaller, so their channel sums fit in 16 bits.
@@ -21,6 +23,7 @@ const FINEST_TILE: usize = 4;
 const LEVEL_FACTOR: usize = 4;
 /// Pixel bytes compared between two checks against the error limit.
 const PIXEL_CHUNK_BYTES: usize = 256;
+const MAX_PIXEL_DIFFERENCE: u32 = 255 * 3;
 
 type Sum = [u32; 4];
 
@@ -52,7 +55,7 @@ fn search(
     }
     let full_error = 255 * 3 * w as u64 * h as u64;
     let limit = (100 - u64::from(threshold)) * full_error / 100;
-    let mut matcher = Matcher::new(frame_picture, reference_picture, limit as u32);
+    let mut matcher = Matcher::new(frame_picture, reference_picture, limit as u32)?;
     let mut work = Work {
         done: 0,
         next_check: 0,
@@ -143,17 +146,17 @@ struct Matcher<'a> {
     next_row_bounds: Vec<u32>,
 }
 impl<'a> Matcher<'a> {
-    fn new(frame: Picture<'a>, reference: Picture<'a>, limit: u32) -> Self {
+    fn new(frame: Picture<'a>, reference: Picture<'a>, limit: u32) -> Result<Self, String> {
         let mut grid = Grid::finest(&reference);
-        let finest = Level::new(&frame, &reference, grid);
+        let finest = Level::new(&frame, &reference, grid)?;
         let mut coarse = Vec::new();
         while let Some(coarser) = grid.coarser() {
-            coarse.push(Level::new(&frame, &reference, coarser));
+            coarse.push(Level::new(&frame, &reference, coarser)?);
             grid = coarser;
         }
         coarse.reverse();
         let rows = finest.grid.rows;
-        Self {
+        Ok(Self {
             frame,
             reference,
             limit,
@@ -162,7 +165,7 @@ impl<'a> Matcher<'a> {
             finest,
             row_bounds: vec![0; rows],
             next_row_bounds: vec![0; rows],
-        }
+        })
     }
 
     fn move_to_row(&mut self, y: usize, work: &Work) -> Result<(), String> {
@@ -179,6 +182,9 @@ impl<'a> Matcher<'a> {
     fn error_at(&mut self, x: usize, y: usize, work: &mut Work) -> Result<Option<u32>, String> {
         work.add(1)?;
         if !self.opaque.contains(x, self.reference.width) {
+            return Ok(None);
+        }
+        if self.first_pixels_exceed_limit(x, y, work)? {
             return Ok(None);
         }
         let mut bound = 0;
@@ -202,6 +208,25 @@ impl<'a> Matcher<'a> {
         }
         refine!(&self.finest);
         self.compare_pixels(x, y, bound, &self.row_bounds[..bound_rows], work)
+    }
+
+    /// Fine patterns can have the same tile sums and different pixels. With a
+    /// strict threshold, a few pixels are enough to rule those out.
+    #[inline]
+    fn first_pixels_exceed_limit(
+        &self,
+        x: usize,
+        y: usize,
+        work: &mut Work,
+    ) -> Result<bool, String> {
+        let width = self.reference.width.min(PIXEL_CHUNK_BYTES / 4);
+        if width as u32 * MAX_PIXEL_DIFFERENCE <= self.limit {
+            return Ok(false);
+        }
+        work.add(width)?;
+        let captured = self.frame.row(x, y, width);
+        let expected = self.reference.row(0, 0, width);
+        Ok(byte_difference(captured, expected) > self.limit)
     }
 
     /// Replace the bound of each tile row by the error of its pixels until the
@@ -393,7 +418,7 @@ fn slide(sum: &mut Sum, add: Sum, remove: Sum) {
     }
 }
 impl<T: ChannelSum> Level<T> {
-    fn new(frame: &Picture, reference: &Picture, grid: Grid) -> Self {
+    fn new(frame: &Picture, reference: &Picture, grid: Grid) -> Result<Self, String> {
         let mut tiles = Vec::with_capacity(grid.columns * grid.rows);
         for row in 0..grid.rows {
             for column in 0..grid.columns {
@@ -413,15 +438,22 @@ impl<T: ChannelSum> Level<T> {
         }
         let kept_rows = (grid.rows - 1) * grid.tile_height + 1;
         let tiles_across = frame.width / grid.tile_width;
-        Self {
+        // Tall references on wide frames keep many rows.
+        let length = kept_rows * tiles_across * grid.tile_width;
+        let mut sums = Vec::new();
+        sums.try_reserve_exact(length).map_err(|_| {
+            "not enough memory for this visual search; use a smaller region or reference"
+        })?;
+        sums.resize(length, [T::default(); 4]);
+        Ok(Self {
             grid,
             reference: tiles,
-            sums: vec![[T::default(); 4]; kept_rows * tiles_across * grid.tile_width],
+            sums,
             kept_rows,
             tiles_across,
             columns: vec![[0; 4]; frame.width],
             next_row: 0,
-        }
+        })
     }
 
     /// Compute the tile sums that positions in frame row `y` need.
@@ -685,6 +717,63 @@ mod tests {
         let present = crop(&screen, 1888, 1048, 32, 32);
         let result = match_reference(&corner, &present, 100, &|| false).unwrap();
         assert_eq!((result.x, result.y), (Some(1883), Some(78)));
+    }
+
+    #[test]
+    fn agrees_with_an_exhaustive_search_for_large_and_thin_references() {
+        let screen = page(1);
+        let other = page(2);
+        for (w, h) in [(70, 66), (128, 9), (3, 130), (1, 200), (200, 1)] {
+            let frame = crop(&screen, 40, 30, w + 25, h + 20);
+            let near = crop(&frame, 17, 11, w, h);
+            let missing = crop(&other, 300, 200, w, h);
+            for reference in [near, missing] {
+                for threshold in [100, 95, 85, 75] {
+                    let result = match_reference(&frame, &reference, threshold, &|| false).unwrap();
+                    let found = result.matched.then(|| {
+                        (
+                            result.x.unwrap(),
+                            result.y.unwrap(),
+                            result.similarity_percent.unwrap(),
+                        )
+                    });
+                    assert_eq!(
+                        found,
+                        exhaustive(&frame, &reference, threshold),
+                        "{w}x{h} at {threshold}%"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rules_out_positions_with_little_work() {
+        // A detailed picture of a similar page needs less than a tenth of the
+        // pixel comparisons.
+        let frame = crop(&page(1), 0, 0, 480, 270);
+        let missing = crop(&page(2), 700, 300, 64, 64);
+        let positions = 417 * 207;
+        let result = search(&frame, &missing, 95, positions * 64 * 64 / 10, &|| false).unwrap();
+        assert!(!result.matched);
+
+        // The two phases of a checkerboard have equal tile sums everywhere.
+        let checks = |width: usize, height: usize, period: usize| {
+            raster(width, height, |index| {
+                let light = (index % width / period + index / width / period).is_multiple_of(2);
+                let value = if light { 255 } else { 0 };
+                [value, value, value, 255]
+            })
+        };
+        let result = search(
+            &checks(480, 270, 1),
+            &checks(64, 64, 2),
+            100,
+            positions * 100,
+            &|| false,
+        )
+        .unwrap();
+        assert!(!result.matched);
     }
 
     #[test]
