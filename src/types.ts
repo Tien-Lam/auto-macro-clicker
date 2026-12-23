@@ -465,6 +465,14 @@ export interface PlaybackConfig {
   repeatDelayMs: number;
   timingMode: TimingMode;
   fixedStepDelayMs: number;
+  /** The settings below are left out when unset; see `run-settings.ts`. */
+  runUntilStopped?: boolean;
+  /** Click where the pointer is instead of at the recorded position. */
+  useCurrentPosition?: boolean;
+  /** The longest random extra wait before each new key or button press. */
+  randomDelayMs?: number;
+  /** The furthest a click can land from its position. */
+  randomRadiusPx?: number;
 }
 
 export type MouseButton = "left" | "right" | "middle" | "x1" | "x2";

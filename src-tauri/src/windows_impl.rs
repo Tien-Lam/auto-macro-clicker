@@ -1347,6 +1347,41 @@ pub fn play_step(
     }
 }
 
+pub(crate) fn cursor_position() -> Result<(i32, i32), String> {
+    let mut actual = POINT { x: 0, y: 0 };
+    if unsafe { GetCursorPos(&mut actual) } == 0 {
+        return Err(last_os_error("GetCursorPos"));
+    }
+    Ok((actual.x, actual.y))
+}
+
+/// Plays a button or wheel step at a point taken from the current pointer
+/// position. The target is checked at that point, and one event then moves
+/// there and acts, so a moving pointer cannot carry the action elsewhere.
+pub(crate) fn play_step_at_pointer(
+    target: &TargetSpec,
+    step: &InputStep,
+    is_cancelled: impl Fn() -> bool,
+) -> Result<bool, String> {
+    if !matches!(
+        step,
+        InputStep::MouseDown { .. } | InputStep::MouseUp { .. } | InputStep::Wheel { .. }
+    ) {
+        return play_step(target, step, is_cancelled);
+    }
+    before_play_step(target, step)?;
+    if is_cancelled() {
+        return Ok(false);
+    }
+    match step {
+        InputStep::MouseDown { button, x, y, .. } => send_mouse_button_at(*x, *y, *button, true)?,
+        InputStep::MouseUp { button, x, y, .. } => send_mouse_button_at(*x, *y, *button, false)?,
+        InputStep::Wheel { delta, x, y, .. } => send_mouse_wheel_at(*x, *y, *delta)?,
+        _ => unreachable!("only button and wheel steps get here"),
+    }
+    Ok(true)
+}
+
 fn pointer_action_is_safe(
     target: &TargetSpec,
     step: &InputStep,

@@ -158,7 +158,8 @@ These rules keep exports forward-compatible without letting unknown future data 
 - `scanCode`: `0` to `65535`
 - `processId`, `repeatCount`: `0` to `4294967295`
 - mouse `x`, `y`, and wheel `delta`: `-2147483648` to `2147483647`
-- `hwnd`, `delayMs`, `durationMs`, `initialDelayMs`, `repeatDelayMs`, and `fixedStepDelayMs`: `0` to `Number.MAX_SAFE_INTEGER`
+- `randomRadiusPx`: `0` to `1000`
+- `hwnd`, `delayMs`, `durationMs`, `initialDelayMs`, `repeatDelayMs`, `fixedStepDelayMs`, and `randomDelayMs`: `0` to `Number.MAX_SAFE_INTEGER`
 
 ## Timing Rules
 
@@ -168,6 +169,35 @@ These rules keep exports forward-compatible without letting unknown future data 
 - `initialDelayMs` runs once before playback. `repeatDelayMs` runs only between complete runs.
 - `repeatCount` is always an explicit count of at least one. Missing or legacy null/zero values run once.
 - Optional playback `durationMs` is a hard active-time limit after the initial delay. It includes action waits, Wait steps, and repeat delays, but excludes paused time. A missing or zero value means no limit.
+
+## Optional Run Settings
+
+Version-1 `playback` can also hold these fields. The app leaves out each one that
+is off (`false`, zero or missing), so a macro that uses none of them keeps the
+exact form that version 1.1.0 wrote. Version 1.1.0 keeps a macro that does use
+one as an unsupported entry. Schema version 2 does not have these fields and
+refuses them.
+
+- `runUntilStopped`: repeat with no end. `repeatCount` stays in the file but is
+  not used. `durationMs` still ends the run. `repeatDelayMs` must be at least 10.
+- `useCurrentPosition`: button and wheel steps act where the pointer is, not at
+  their `x` and `y`. The release goes to the position of its press. Enabled
+  `mouseMove` steps cannot run together with this setting.
+- `randomDelayMs`: the longest random extra wait, drawn again before each new key
+  or button press. There is none before a release, while any input is held, or
+  before the next press of a double-click. The extra wait counts as active time.
+- `randomRadiusPx`: the furthest that a click can land from its position, drawn
+  again for each click. A press, its release and any drag between them use the
+  same offset, and so do the presses of a double-click. Other moves and wheel
+  steps stay exact.
+
+Presses of the same button count as one double-click when they are in the same
+run, at most 500 ms apart and at most 4 pixels apart.
+
+Values outside these limits are refused on save, import and playback. Settings
+that do not fit the enabled steps are refused when playback starts. Target checks
+use the final position, so a random position outside a selected window stops the
+run.
 
 ## Stored Unsupported Versions
 

@@ -2,7 +2,8 @@ import type { LibraryEntryMetadata } from "./library-organization";
 import { normalizeLibraryTags } from "./library-organization";
 import { validateInputStep } from "./macro-utils";
 import { parseJsonWithMetadata, validateIntegerLexemes, validateSchemaV2ImportForMock } from "./schema-v2-import-validation";
-import type { InputStep, InspectedSchemaV2MacroProfile, MacroProfile } from "./types";
+import { RUN_SETTING_FIELDS, runSettingsError } from "./run-settings";
+import type { InputStep, InspectedSchemaV2MacroProfile, MacroProfile, PlaybackConfig } from "./types";
 import { parseVisualPlan, validateVisualAttachments, type VisualPlan } from "./visual-conditions";
 
 export const MAX_MACRO_BUNDLE_BYTES = 32 * 1024 * 1024;
@@ -55,6 +56,11 @@ async function validateV1Macro(value: Record<string, unknown>) {
   const trigger = record(value.trigger);
   const playback = record(value.playback);
   if (!Array.isArray(value.steps)) throw new Error("Macro steps must be an array.");
+  const runError = runSettingsError(playback as unknown as PlaybackConfig);
+  if (runError) throw new Error(runError);
+  if (playback.randomDelayMs === 0 || playback.randomRadiusPx === 0) throw new Error("Invalid playback random setting.");
+  // Only schema version 1 has the optional run settings.
+  const commonPlayback = Object.fromEntries(Object.entries(playback).filter(([field]) => !(RUN_SETTING_FIELDS as readonly string[]).includes(field)));
   const converted = [];
   for (const item of value.steps) {
     const step = record(item);
@@ -83,7 +89,7 @@ async function validateV1Macro(value: Record<string, unknown>) {
     exact(target, ["kind", "hwnd", "processId", "exeName", "title"], ["exePath", "processStartedAt"]);
     for (const field of ["exePath", "processStartedAt"]) if (target[field] !== undefined && typeof target[field] !== "string") throw new Error("Invalid window identity field.");
   }
-  await validateSchemaV2ImportForMock(JSON.stringify({ ...value, schemaVersion: 2, platform: "windows", target: target.kind === "window" ? { ...target, exePath: target.exePath || "legacy-unavailable", processStartedAt: target.processStartedAt || "legacy-unavailable", platform: "windows" } : { ...target, platform: "windows" }, trigger, playback: { ...playback, repeatCount: playback.repeatCount ?? 1, durationMs: playback.durationMs ?? null }, steps: converted }));
+  await validateSchemaV2ImportForMock(JSON.stringify({ ...value, schemaVersion: 2, platform: "windows", target: target.kind === "window" ? { ...target, exePath: target.exePath || "legacy-unavailable", processStartedAt: target.processStartedAt || "legacy-unavailable", platform: "windows" } : { ...target, platform: "windows" }, trigger, playback: { ...commonPlayback, repeatCount: playback.repeatCount ?? 1, durationMs: playback.durationMs ?? null }, steps: converted }));
 }
 
 /** Browser mock validation only; native storage always revalidates the raw bytes. */

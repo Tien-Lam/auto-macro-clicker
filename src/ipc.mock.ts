@@ -11,6 +11,7 @@ import {
   validateSchemaV2ImportForMock,
 } from "./schema-v2-import-validation";
 import { playbackAvailability, recordingAvailability } from "./capability-policy";
+import { runConflict, runSettingsError } from "./run-settings";
 import { parseShortcut, shortcutIdentity } from "./shortcut";
 import { schemaV2U32 } from "./types";
 import { macroBundleDigest, parseMacroBundleForMock, remapBundleEntry, validateBundleMetadata, type MacroBundle, type MacroBundleEntry, type MacroBundleImportResult, type MacroBundlePreview, type MacroBundleSelection } from "./macro-bundle";
@@ -908,6 +909,8 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       if(profile){const raw=localStorage.getItem(`amc-visual:windows:${profile.id}`);if(raw)validateVisualAttachments(parseVisualPlan(JSON.parse(raw)),profile.steps);}
       const capability = playbackAvailability(mockPlatformCapabilities());
       if (!capability.available) throw new Error(capability.reason ?? "Playback is unavailable.");
+      const conflict = profile && (runSettingsError(profile.playback) ?? runConflict(profile));
+      if (conflict) throw new Error(conflict);
       assertCurrentEmergencyGeneration(args);
       assertCurrentTriggerRevision(args);
       if (mockRecording) {
@@ -960,6 +963,9 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
         }, 80);
         return mockPlayback as T;
       }
+
+      // Only a stop ends this run.
+      if (profile?.playback.runUntilStopped && !profile.playback.durationMs) return mockPlayback as T;
 
       mockPlaybackIdleTimer = window.setTimeout(() => {
         if (runId !== mockPlaybackRunId) return;
@@ -1729,6 +1735,8 @@ function assertMacroProfileAllowed(macroProfile: MacroProfile): void {
       `macro '${macroProfile.name}' uses unsupported schema version ${macroProfile.schemaVersion}`,
     );
   }
+  const runError = runSettingsError(macroProfile.playback);
+  if (runError) throw new Error(runError);
   assertTriggerIsAllowed(macroProfile.trigger);
 }
 

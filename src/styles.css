@@ -1604,10 +1604,15 @@ textarea:focus-visible,
 .visual-conditions input[type="file"] { max-width: 100%; }
 
 /* Portable bundles and local recovery share the workbench control hierarchy. */
+.simple-clicker-panel,
 .macro-bundle-panel { min-width: 0; }
+.simple-clicker-panel summary,
 .macro-bundle-panel summary { cursor: pointer; }
+.simple-clicker-panel fieldset,
 .macro-bundle-panel fieldset { min-width: 0; margin: .75rem 0; }
+.simple-clicker-panel .button-row,
 .macro-bundle-panel .button-row { flex-wrap: wrap; gap: 8px; }
+.simple-clicker-panel button,
 .macro-bundle-panel button,
 .session-recovery button { max-width: 100%; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .macro-bundle-panel input[type="file"] { width: 100%; min-width: 0; }
@@ -1617,7 +1622,12 @@ textarea:focus-visible,
 .session-recovery .button-row { flex-wrap: wrap; gap: 8px; }
 .recovery-entry { min-width: 0; padding-block: .5rem; border-bottom: 1px solid var(--line); }
 .recovery-entry p { overflow-wrap: anywhere; }
+.simple-clicker-panel .field:has(select) { grid-column: 1 / -1; }
+.simple-clicker-panel .two-column,
+.run-settings .two-column { align-items: end; margin-bottom: 10px; }
+.run-settings .toggle,
 .macro-bundle-panel .toggle { display: flex; align-items: flex-start; gap: 8px; margin-block: 8px; }
+.run-settings .toggle input,
 .macro-bundle-panel .toggle input { flex-shrink: 0; accent-color: var(--accent); }
 .foreign-v1-step { display: flex; gap: 12px; padding: 12px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .foreign-v1-step p { color: var(--text-muted); font-size: 12px; }

@@ -6,6 +6,8 @@ import type {
   TargetSpec,
   TriggerSpec,
 } from "./types";
+import { parseRunSettings, runSettingsError } from "./run-settings";
+import type { RunSettings } from "./run-settings";
 import { parseShortcut } from "./shortcut";
 
 export const CURRENT_MACRO_SCHEMA_VERSION = 1;
@@ -367,7 +369,13 @@ function normalizePlayback(value: unknown): PlaybackConfig {
     defaults.durationMs,
     U64_JSON_MAX,
   );
-  return {
+  let runSettings: RunSettings;
+  try {
+    runSettings = parseRunSettings(value);
+  } catch (error) {
+    throw new Error(`Import failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const playback: PlaybackConfig = {
     repeatCount: boundedInteger(value.repeatCount, defaults.repeatCount ?? 1, 1, U32_MAX),
     durationMs: durationMs && durationMs > 0 ? durationMs : null,
     initialDelayMs: boundedInteger(value.initialDelayMs, defaults.initialDelayMs, 0, U64_JSON_MAX),
@@ -379,7 +387,11 @@ function normalizePlayback(value: unknown): PlaybackConfig {
       0,
       U64_JSON_MAX,
     ),
+    ...runSettings,
   };
+  const error = runSettingsError(playback);
+  if (error) throw new Error(`Import failed: ${error}`);
+  return playback;
 }
 
 function normalizeSteps(value: unknown): InputStep[] {

@@ -79,6 +79,9 @@ The generated `test-results/macos-platform-qa/matrix.json` records automated/sim
 - [ ] Run the same macro once.
 - [ ] Run the same macro with repeat count greater than one.
 - [ ] Run the same macro with a duration limit.
+- [ ] Create a simple clicker with a 10 ms interval that runs until stopped, over a disposable window. Press `Ctrl+Alt+Esc` while it clicks and confirm that it stops at once and leaves no button held. Repeat with Stop.
+- [ ] Run a clicker at the current pointer position while moving the mouse. Confirm that clicks follow the pointer and that the run does not fail because of the movement. Select a target window, move the pointer off it, and confirm that the run stops without clicking another window.
+- [ ] Run a double-click clicker with a random wait and a random distance. Confirm that the application receives double-clicks, that the clicks stay within the distance, and that the pointer does not drift away while the mouse is still.
 - [ ] Pause during an active wait and for longer than the configured duration limit; confirm no input occurs while paused and both the wait and duration resume from active time rather than expiring during the pause.
 - [ ] Trigger playback from a global hotkey.
 - [ ] Occupy one saved macro hotkey while leaving another available; restart the app and confirm the available hotkey still fires while the unavailable combo is reported in startup/status health.

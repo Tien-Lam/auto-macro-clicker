@@ -9,6 +9,7 @@ mod macos_recording;
 pub mod model;
 mod platform;
 mod playback;
+pub mod run_settings;
 pub mod schema_v2;
 mod shortcut;
 mod storage;
@@ -1765,6 +1766,7 @@ fn validate_macro_profile(
             macro_profile.name, macro_profile.schema_version
         ));
     }
+    run_settings::validate_run_settings(&macro_profile.playback)?;
     state.triggers.validate_profile(macro_profile)
 }
 
