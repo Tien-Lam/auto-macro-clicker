@@ -67,7 +67,7 @@ fn visible_window_capture_rect(
     }
     let mut visible: Option<(i64, i64, i64, i64)> = None;
     for monitor in monitors {
-        monitor.validate()?;
+        monitor.validate_bounds()?;
         let x = i64::from(left).max(i64::from(monitor.x));
         let y = i64::from(top).max(i64::from(monitor.y));
         let r = i64::from(right).min(i64::from(monitor.x) + i64::from(monitor.width));
@@ -142,7 +142,7 @@ mod native {
             width: frame.size.width.round() as u32,
             height: frame.size.height.round() as u32,
         };
-        result.validate()?;
+        result.validate_bounds()?;
         Ok(result)
     }
     fn intersect(a: &Rect, b: &Rect) -> Option<Rect> {
@@ -277,7 +277,7 @@ mod native {
                         width: (right - x as i64) as u32,
                         height: (bottom - y as i64) as u32,
                     };
-                    desktop.validate()?;
+                    desktop.validate_bounds()?;
                     let requested = match &scope {
                         Scope::Location { rect } | Scope::Region { rect } => rect.clone(),
                         Scope::Screen {} => desktop.clone(),
@@ -486,7 +486,7 @@ mod native {
                 width: GetSystemMetrics(SM_CXVIRTUALSCREEN) as u32,
                 height: GetSystemMetrics(SM_CYVIRTUALSCREEN) as u32,
             };
-            desktop.validate()?;
+            desktop.validate_bounds()?;
             let requested = match scope {
                 Scope::Location { rect } | Scope::Region { rect } => rect.clone(),
                 Scope::Screen {} => desktop.clone(),
@@ -680,6 +680,30 @@ mod geometry_tests {
             .unwrap(),
             monitor(-1920, -200, 220, 500)
         );
+    }
+
+    #[test]
+    fn small_areas_fit_a_desktop_larger_than_the_capture_limit() {
+        let displays = [monitor(-3840, 0, 3840, 2160), monitor(0, 0, 3840, 2160)];
+        let desktop = monitor(-3840, 0, 7680, 2160);
+        desktop.validate_bounds().unwrap();
+        assert!(desktop.contains(&monitor(-3000, 20, 64, 64)));
+        // Capturing all of it is still refused.
+        assert!(desktop.validate().is_err());
+        assert!(visible_window_capture_rect((-3840, 0, 3840, 2160), &displays).is_err());
+        // One display can exceed the limit too.
+        assert_eq!(
+            visible_window_capture_rect((10, 10, 810, 610), &[monitor(0, 0, 7680, 4320)]).unwrap(),
+            monitor(10, 10, 800, 600)
+        );
+    }
+
+    #[test]
+    fn desktop_bounds_stay_within_coordinate_limits() {
+        assert!(monitor(0, 0, 0, 100).validate_bounds().is_err());
+        assert!(monitor(i32::MAX - 10, 0, 100, 100)
+            .validate_bounds()
+            .is_err());
     }
 
     #[test]

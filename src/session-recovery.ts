@@ -1,5 +1,6 @@
 import { parseJsonWithoutDuplicateFields, validateSchemaV2DraftCandidate } from "./schema-v2-import-validation";
 import { isEmergencyStopShortcut, parseShortcut, validateShortcutRegistration } from "./shortcut";
+import { combinedStepFields, isCombinedStep } from "./combined-steps";
 import { parseVisualPlan, storedVisualPlan } from "./visual-conditions";
 import { SUPPORTED_GAMEPAD_BUTTONS, validateInputStep } from "./macro-utils";
 import type { VisualPlan, VisualRect } from "./visual-conditions";
@@ -93,13 +94,15 @@ export async function validateRecoveryEntry(value: unknown): Promise<RecoveryEnt
       keyDown: ["vk", "scanCode", "extended", "label"], keyUp: ["vk", "scanCode", "extended", "label"],
       mouseMove: ["x", "y"], mouseDown: ["button", "x", "y"], mouseUp: ["button", "x", "y"], wheel: ["x", "y", "delta"], wait: ["durationMs"],
     };
-    if (!fields[step?.type]) throw new Error("Unsupported recovered input step");
-    exact(step, ["id", "type", "enabled", "delayMs", ...fields[step.type]]);
+    const ownFields = step && isCombinedStep(step) ? combinedStepFields(step) : fields[step?.type];
+    if (!ownFields) throw new Error("Unsupported recovered input step");
+    exact(step, ["id", "type", "enabled", "delayMs", ...ownFields]);
     text(step.id, 128); integer(step.delayMs);
     if (!step.id || typeof step.enabled !== "boolean") throw new Error("Invalid recovered input step");
     if (step.type === "keyDown" || step.type === "keyUp") { text(step.label, 512); if (typeof step.extended !== "boolean") throw new Error("Invalid key extended flag"); }
     if ((step.type === "mouseDown" || step.type === "mouseUp") && !["left", "right", "middle", "x1", "x2"].includes(step.button)) throw new Error("Invalid recovered mouse button");
-    const error = validateInputStep(step); if (error) throw new Error(error);
+    // A text step starts out empty, which is a draft worth keeping but not a step to save.
+    const error = validateInputStep(step.type === "typeText" && step.text === "" ? { ...step, text: " " } : step); if (error) throw new Error(error);
     const editor = value.draft.editor as Record<string, unknown>;
     exact(editor, editor?.mode === "edit" ? ["mode", "stepId"] : ["mode", "index"]);
     if (editor.mode === "edit") { text(editor.stepId, 128); if (editor.stepId !== step.id) throw new Error("Recovered step identity mismatch"); }

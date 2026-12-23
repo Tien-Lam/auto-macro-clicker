@@ -1505,6 +1505,27 @@ textarea:focus-visible,
   gap: 6px;
 }
 
+.step-editor-wide {
+  grid-column: 1 / -1;
+}
+
+.key-modifiers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  min-width: 0;
+  margin: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+
+.key-modifiers legend {
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 650;
+}
+
 .editor-toggle {
   min-height: 36px;
   align-content: center;

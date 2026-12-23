@@ -1,4 +1,5 @@
 import type { InputStep, MouseButton } from "./types";
+import { combinedStepFields, isCombinedStep } from "./combined-steps";
 import { validateInputStep } from "./macro-utils";
 
 const TYPES = new Set(["keyDown", "keyUp", "mouseMove", "mouseDown", "mouseUp", "wheel", "wait"]);
@@ -124,7 +125,7 @@ export function sumTiming(total: number, value: number): number {
 export function validateEditableInputSteps(steps: readonly InputStep[]): void {
   const ids = new Set<string>();
   for (const step of steps) {
-    if (!step || !TYPES.has(step.type)) throw new Error("Unsupported input step type.");
+    if (!step || (!TYPES.has(step.type) && !isCombinedStep(step))) throw new Error("Unsupported input step type.");
     if (typeof step.id !== "string" || !step.id.trim() || ids.has(step.id)) {
       throw new Error("Steps require non-empty unique identifiers.");
     }
@@ -132,7 +133,7 @@ export function validateEditableInputSteps(steps: readonly InputStep[]): void {
     if (typeof step.enabled !== "boolean" || !Number.isSafeInteger(step.delayMs) || step.delayMs < 0) {
       throw new Error("Input step enabled state and delay must be valid.");
     }
-    const extraFields = step.type === "wait" ? ["durationMs"] :
+    const extraFields = isCombinedStep(step) ? combinedStepFields(step) : step.type === "wait" ? ["durationMs"] :
       step.type === "keyDown" || step.type === "keyUp" ? ["vk", "scanCode", "extended", "label"] :
         step.type === "wheel" ? ["x", "y", "delta"] :
           step.type === "mouseMove" ? ["x", "y"] : ["x", "y", "button"];

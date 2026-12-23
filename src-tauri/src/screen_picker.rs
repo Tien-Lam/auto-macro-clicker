@@ -405,11 +405,15 @@ mod native {
     /// covered to draw themselves again.
     const SETTLE: Duration = Duration::from_millis(250);
     const FOREGROUND_TIMEOUT: Duration = Duration::from_secs(1);
+    /// How long another window must stay in front before the app comes back.
+    const SWITCH_SETTLED: Duration = Duration::from_millis(250);
+    const SWITCH_TIMEOUT: Duration = Duration::from_secs(10);
     const TICK_MS: u32 = 30;
     /// 256 MB of pixels: more than four 5K displays.
     const MAX_DESKTOP_PIXELS: i64 = 64 * 1024 * 1024;
     const CELLS: i32 = 15;
     const CANCELLED: &str = "screen picker cancelled";
+    const FOREGROUND_LOST: &str = "picking stopped because another window came to the front";
     const DISPLAYS_CHANGED: &str = "the displays changed while picking; try again";
 
     const BLACK: COLORREF = 0x0000_0000;
@@ -470,22 +474,24 @@ mod native {
         mode: PickMode,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Option<Selection>, String> {
+        let app = app_window.hwnd().map_err(|error| error.to_string())?;
+        pick_over(app.0 as HWND, mode, cancelled)
+    }
+
+    fn pick_over(
+        app: HWND,
+        mode: PickMode,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Option<Selection>, String> {
         let _dpi = DpiAware::enter()?;
         // Take the foreground while this app still has it. Once the app is
         // hidden, Windows may refuse, and clicks would reach other programs.
-        let app = app_window.hwnd().map_err(|error| error.to_string())?.0 as HWND;
         let shield = Shield::open(mode)?;
         let hidden = HiddenApp::hide(app, shield.0);
-        if !shield.wait(SETTLE, cancelled)? {
-            return Ok(None);
+        let result = shield.pick(mode, cancelled);
+        if matches!(&result, Err(error) if error == FOREGROUND_LOST) {
+            shield.let_switch_finish(cancelled);
         }
-        let desktop = shield.capture()?;
-        let result = Overlay {
-            hwnd: shield.0,
-            desktop: &desktop,
-            mode,
-        }
-        .run(cancelled);
         // Show the app while the picker still owns the foreground. Otherwise
         // Windows gives focus to another program.
         drop(hidden);
@@ -811,6 +817,44 @@ mod native {
             }
         }
 
+        fn pick(
+            &self,
+            mode: PickMode,
+            cancelled: &dyn Fn() -> bool,
+        ) -> Result<Option<Selection>, String> {
+            if !self.wait(SETTLE, cancelled)? {
+                return Ok(None);
+            }
+            let desktop = self.capture()?;
+            Overlay {
+                hwnd: self.0,
+                desktop: &desktop,
+                mode,
+            }
+            .run(cancelled)
+        }
+
+        /// Alt+Tab passes through moments without a foreground window. If the
+        /// app came back or this window closed then, Windows could activate the
+        /// app instead of the window that the user chose.
+        fn let_switch_finish(&self, cancelled: &dyn Fn() -> bool) {
+            // Uncover the desktop, so that the user sees where they are going.
+            let _ = set_opacity(self.0, 0);
+            let started = Instant::now();
+            let mut switch = WindowSwitch::new(started);
+            loop {
+                let foreground = unsafe { GetForegroundWindow() } as isize;
+                let choosing = unsafe { GetAsyncKeyState(VK_MENU as i32) } < 0;
+                if switch.finished(Instant::now(), foreground, choosing)
+                    || started.elapsed() >= SWITCH_TIMEOUT
+                    || cancelled()
+                    || self.next_message().is_err()
+                {
+                    return;
+                }
+            }
+        }
+
         /// Discards input, because there is nothing to pick from yet. Returns
         /// `false` when the window was closed.
         fn wait(&self, time: Duration, cancelled: &dyn Fn() -> bool) -> Result<bool, String> {
@@ -862,6 +906,29 @@ mod native {
         Ok(())
     }
 
+    /// Decides when Windows has finished moving to another window.
+    struct WindowSwitch {
+        foreground: isize,
+        since: Instant,
+    }
+    impl WindowSwitch {
+        fn new(now: Instant) -> Self {
+            Self {
+                foreground: 0,
+                since: now,
+            }
+        }
+        /// `choosing` is true while Alt still holds the window list open.
+        fn finished(&mut self, now: Instant, foreground: isize, choosing: bool) -> bool {
+            if choosing || foreground == 0 || foreground != self.foreground {
+                self.foreground = foreground;
+                self.since = now;
+                return false;
+            }
+            now.duration_since(self.since) >= SWITCH_SETTLED
+        }
+    }
+
     /// `false` when the user closed the picker, an error when it must stop.
     fn still_open(hwnd: HWND, cancelled: &dyn Fn() -> bool) -> Result<bool, String> {
         if cancelled() {
@@ -873,7 +940,7 @@ mod native {
             None => {}
         }
         if unsafe { GetForegroundWindow() } != hwnd {
-            return Err("picking stopped because another window came to the front".into());
+            return Err(FOREGROUND_LOST.into());
         }
         Ok(true)
     }
@@ -1368,16 +1435,14 @@ mod native {
             assert_eq!(overlay.run(&running), Ok(None));
         }
 
-        #[test]
-        fn a_maximized_app_window_is_hidden_and_restored_around_a_pick() {
-            let _one = one_picker();
+        fn plain_window(style: WINDOW_STYLE) -> HWND {
             let class = wide("STATIC");
-            let app = unsafe {
+            let window = unsafe {
                 CreateWindowExW(
                     0,
                     class.as_ptr(),
                     class.as_ptr(),
-                    WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_MAXIMIZE,
+                    WS_OVERLAPPEDWINDOW | WS_VISIBLE | style,
                     0,
                     0,
                     300,
@@ -1388,7 +1453,54 @@ mod native {
                     null(),
                 )
             };
-            assert!(!app.is_null());
+            assert!(!window.is_null());
+            window
+        }
+
+        #[test]
+        fn a_switch_is_finished_once_one_window_stays_in_front() {
+            let start = Instant::now();
+            let at = |ms| start + Duration::from_millis(ms);
+            let mut switch = WindowSwitch::new(start);
+            // No window, then the window list, then the window the user chose.
+            assert!(!switch.finished(at(30), 0, false));
+            assert!(!switch.finished(at(400), 0, false));
+            assert!(!switch.finished(at(430), 7, true));
+            assert!(!switch.finished(at(3000), 7, true));
+            assert!(!switch.finished(at(3030), 8, false));
+            assert!(!switch.finished(at(3270), 8, false));
+            assert!(switch.finished(at(3280), 8, false));
+        }
+
+        #[test]
+        fn the_window_the_user_switches_to_stays_in_front() {
+            let _one = one_picker();
+            let other = plain_window(0);
+            let app = plain_window(0);
+            let started = Instant::now();
+            let switched = Cell::new(false);
+            let switch_away = || {
+                if started.elapsed() > SETTLE * 2 && !switched.replace(true) {
+                    unsafe { SetForegroundWindow(other) };
+                }
+                false
+            };
+            let result = pick_over(app, PickMode::Point, &switch_away);
+            let foreground = unsafe { GetForegroundWindow() };
+            let visible = unsafe { IsWindowVisible(app) };
+            unsafe {
+                DestroyWindow(app);
+                DestroyWindow(other);
+            }
+            assert_eq!(result.unwrap_err(), FOREGROUND_LOST);
+            assert_eq!(foreground, other);
+            assert_ne!(visible, 0);
+        }
+
+        #[test]
+        fn a_maximized_app_window_is_hidden_and_restored_around_a_pick() {
+            let _one = one_picker();
+            let app = plain_window(WS_MAXIMIZE);
             let shield = Shield::open(PickMode::Point).unwrap();
             let hidden = HiddenApp::hide(app, shield.0);
             assert_eq!(unsafe { IsWindowVisible(app) }, 0);

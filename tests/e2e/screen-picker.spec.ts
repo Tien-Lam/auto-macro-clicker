@@ -53,6 +53,11 @@ test("only steps with a position offer the picker", async ({ page }) => {
   await expect(pickPoint(page)).toHaveCount(0);
   await page.getByLabel("Step type").selectOption("wheel");
   await expect(pickPoint(page)).toBeEnabled();
+  await page.getByLabel("Step type").selectOption("typeText");
+  await expect(pickPoint(page)).toHaveCount(0);
+  await page.getByLabel("Step type").selectOption("click");
+  await pickPoint(page).click();
+  await expect(page.getByLabel("X coordinate")).toHaveValue("-1200");
 });
 
 test("the command refuses a stale emergency generation, other platforms and unknown modes", async ({ page }) => {

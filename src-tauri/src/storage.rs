@@ -603,11 +603,11 @@ fn parse_macro_file(
     for raw_entry in raw_entries {
         match classify_stored_schema(raw_entry.get(), host_platform) {
             StoredSchema::Load => match serde_json::from_str::<MacroProfile>(raw_entry.get()) {
-                Ok(mut profile) => {
+                Ok(mut profile) if profile.validate_steps().is_ok() => {
                     profile.normalize_timing();
                     entries.push(StoredMacroEntry::Supported(Box::new(profile)));
                 }
-                Err(_) => entries.push(StoredMacroEntry::Unsupported(raw_entry)),
+                _ => entries.push(StoredMacroEntry::Unsupported(raw_entry)),
             },
             StoredSchema::PreserveUnsupported => {
                 entries.push(StoredMacroEntry::Unsupported(raw_entry));
@@ -792,7 +792,7 @@ fn validate_profile_for_host(
         );
     }
 
-    Ok(())
+    macro_profile.validate_steps().map_err(anyhow::Error::msg)
 }
 
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -1296,6 +1296,70 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), fixture);
 
         let _ = fs::remove_file(round_trip_path);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn combined_steps_round_trip_and_invalid_ones_are_kept_but_not_loaded() {
+        let fixture = include_str!("../tests/fixtures/schema-v1-combined-steps.json");
+        let path = std::env::temp_dir().join(format!(
+            "auto_macro_clicker_combined_steps_{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        fs::write(&path, fixture).unwrap();
+        let store = open_windows_store(&path);
+        let profile = store.list().remove(0);
+        assert_eq!(
+            serde_json::from_str::<Value>(&store.export_json().unwrap()).unwrap(),
+            serde_json::from_str::<Value>(fixture).unwrap()
+        );
+
+        let original: Value = serde_json::from_str(fixture).unwrap();
+        let too_long = "a".repeat(crate::model::MAX_TYPED_CHARACTERS + 1);
+        for (step, field, value) in [
+            (0, "text", serde_json::json!("")),
+            (0, "text", serde_json::json!("bell \u{7}")),
+            (0, "text", serde_json::json!(too_long)),
+            (0, "speed", serde_json::json!(1)),
+            (1, "charDelayMs", serde_json::json!(u64::MAX)),
+            (2, "clicks", serde_json::json!(3)),
+            (2, "button", serde_json::json!("fourth")),
+            (3, "modifiers", serde_json::json!(["ctrl", "ctrl"])),
+            (3, "modifiers", serde_json::json!(["hyper"])),
+            (3, "vk", serde_json::json!(0x11)),
+            (3, "label", serde_json::json!(" ")),
+        ] {
+            let mut changed = original.clone();
+            changed[0]["steps"][step][field] = value;
+            let raw = serde_json::to_string(&changed).unwrap();
+            fs::write(&path, &raw).unwrap();
+            let store = open_windows_store(&path);
+            assert!(store.list().is_empty(), "{field} should be refused");
+            assert_eq!(
+                serde_json::from_str::<Value>(&store.export_json().unwrap()).unwrap(),
+                changed
+            );
+            assert!(crate::bundle::validate_schema_v1(&changed[0].to_string()).is_err());
+        }
+
+        let mut emergency_stop = profile;
+        let crate::model::InputStep::KeyPress {
+            vk,
+            scan_code,
+            modifiers,
+            ..
+        } = &mut emergency_stop.steps[3]
+        else {
+            panic!("the fixture ends with a key press");
+        };
+        (*vk, *scan_code) = (0x1B, 0x01);
+        *modifiers = vec![
+            crate::model::KeyModifier::Alt,
+            crate::model::KeyModifier::Ctrl,
+        ];
+        fs::write(&path, "[]").unwrap();
+        let error = open_windows_store(&path).save(emergency_stop).unwrap_err();
+        assert!(error.to_string().contains("reserved for emergency stop"));
         let _ = fs::remove_file(path);
     }
 
