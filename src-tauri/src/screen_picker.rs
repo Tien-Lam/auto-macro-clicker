@@ -1308,12 +1308,62 @@ mod native {
     #[cfg(test)]
     mod tests {
         use super::*;
-        use std::sync::{Mutex, MutexGuard};
+        use std::{
+            io::Write,
+            sync::{Mutex, MutexGuard},
+        };
 
         /// Each picker needs the foreground, so only one can be open.
         static ONE_PICKER: Mutex<()> = Mutex::new(());
-        fn one_picker() -> MutexGuard<'static, ()> {
-            ONE_PICKER.lock().unwrap_or_else(|error| error.into_inner())
+
+        /// A window in front, as the app is when the user asks for a pick.
+        struct InFront {
+            window: HWND,
+            _only: MutexGuard<'static, ()>,
+        }
+        impl Drop for InFront {
+            fn drop(&mut self) {
+                unsafe { DestroyWindow(self.window) };
+            }
+        }
+        /// `None` when Windows refuses the foreground, as it can for tests that
+        /// a background program started. The test is then skipped, but never in CI.
+        fn in_front() -> Option<InFront> {
+            let only = ONE_PICKER.lock().unwrap_or_else(|error| error.into_inner());
+            let front = InFront {
+                window: plain_window(WS_MAXIMIZE),
+                _only: only,
+            };
+            unsafe { SetForegroundWindow(front.window) };
+            // Opening a window can change the foreground more than once.
+            let mut switch = WindowSwitch::new(Instant::now());
+            let deadline = Instant::now() + FOREGROUND_TIMEOUT;
+            loop {
+                let foreground = unsafe { GetForegroundWindow() };
+                if switch.finished(Instant::now(), foreground as isize, false)
+                    && foreground == front.window
+                {
+                    return Some(front);
+                }
+                if Instant::now() >= deadline {
+                    assert!(
+                        std::env::var_os("CI").is_none(),
+                        "CI must run the picker tests, but Windows refused the foreground"
+                    );
+                    // Written directly, because Cargo hides the output of passing tests.
+                    let _ = std::io::stderr().write_all(
+                        b"SKIPPED a screen picker test: Windows refused the foreground\n",
+                    );
+                    return None;
+                }
+                unsafe {
+                    let mut message: MSG = zeroed();
+                    while PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                        DispatchMessageW(&message);
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
         }
 
         /// Opens the real window and sends it messages. No input is injected.
@@ -1344,7 +1394,7 @@ mod native {
 
         #[test]
         fn window_messages_pick_desktop_pixels() {
-            let _one = one_picker();
+            let Some(_front) = in_front() else { return };
             let (desktop, result) = drive(
                 PickMode::Area,
                 &[
@@ -1386,7 +1436,7 @@ mod native {
 
         #[test]
         fn escape_cancels_when_released() {
-            let _one = one_picker();
+            let Some(_front) = in_front() else { return };
             let escape = VK_ESCAPE as usize;
             let (_, result) = drive(
                 PickMode::Point,
@@ -1398,7 +1448,7 @@ mod native {
 
         #[test]
         fn emergency_stop_closes_an_open_picker_before_it_returns_a_pick() {
-            let _one = one_picker();
+            let Some(_front) = in_front() else { return };
             let (_, result) = drive(
                 PickMode::Point,
                 &[(WM_LBUTTONDOWN, 0, (5, 5)), (WM_LBUTTONUP, 0, (5, 5))],
@@ -1409,7 +1459,7 @@ mod native {
 
         #[test]
         fn emergency_stop_closes_an_idle_picker_and_the_wait_before_it() {
-            let _one = one_picker();
+            let Some(_front) = in_front() else { return };
             let started = Instant::now();
             let stop = || started.elapsed() > Duration::from_millis(200);
             assert_eq!(drive(PickMode::Point, &[], &stop).1.unwrap_err(), CANCELLED);
@@ -1419,7 +1469,7 @@ mod native {
 
         #[test]
         fn input_before_the_picture_is_ready_picks_nothing() {
-            let _one = one_picker();
+            let Some(_front) = in_front() else { return };
             let shield = Shield::open(PickMode::Point).unwrap();
             unsafe { PostMessageW(shield.0, WM_LBUTTONDOWN, 0, 0) };
             assert_eq!(shield.wait(SETTLE, &running), Ok(true));
@@ -1474,7 +1524,7 @@ mod native {
 
         #[test]
         fn the_window_the_user_switches_to_stays_in_front() {
-            let _one = one_picker();
+            let Some(_front) = in_front() else { return };
             let other = plain_window(0);
             let app = plain_window(0);
             let started = Instant::now();
@@ -1499,7 +1549,7 @@ mod native {
 
         #[test]
         fn a_maximized_app_window_is_hidden_and_restored_around_a_pick() {
-            let _one = one_picker();
+            let Some(_front) = in_front() else { return };
             let app = plain_window(WS_MAXIMIZE);
             let shield = Shield::open(PickMode::Point).unwrap();
             let hidden = HiddenApp::hide(app, shield.0);
