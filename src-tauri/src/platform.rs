@@ -498,6 +498,11 @@ pub fn focus_target(target: &TargetSpec) -> Result<(), String> {
     focus_target_with(&legacy_backend(), target)
 }
 
+#[cfg(windows)]
+pub(crate) fn verify_target_in_front(target: &TargetSpec) -> Result<(), String> {
+    selected::verify_target_in_front(target)
+}
+
 pub fn before_play_step(target: &TargetSpec, step: &InputStep) -> Result<(), String> {
     before_play_step_with(&legacy_backend(), target, step)
 }

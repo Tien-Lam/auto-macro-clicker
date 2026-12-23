@@ -546,6 +546,15 @@ mod native {
                 requested.y,
                 SRCCOPY | CAPTUREBLT,
             ) != 0;
+            // GDI may batch the copy, so finish it before checking. Focusing the
+            // target here instead would accept a frame of whatever covered it.
+            GdiFlush();
+            let target_in_front = match (scope, &capture.target) {
+                (Scope::Window {}, CaptureTarget::Windows { target }) => {
+                    platform::verify_target_in_front(target)
+                }
+                _ => Ok(()),
+            };
             let mut rgba = if succeeded {
                 std::slice::from_raw_parts(bits.cast::<u8>(), pixels * 4).to_vec()
             } else {
@@ -576,11 +585,7 @@ mod native {
             if cancelled() {
                 return Err("screen capture cancelled".into());
             }
-            if matches!(scope, Scope::Window {}) {
-                if let CaptureTarget::Windows { target } = &capture.target {
-                    platform::focus_target(target)?;
-                }
-            }
+            target_in_front?;
             Ok(Raster {
                 rect: requested,
                 rgba,

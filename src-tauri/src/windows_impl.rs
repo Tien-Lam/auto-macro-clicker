@@ -1006,10 +1006,7 @@ pub fn process_identity_for_native_test(process_id: u32) -> Option<(String, Stri
 pub fn focus_target(target: &TargetSpec) -> Result<(), String> {
     let TargetSpec::Window {
         hwnd,
-        process_id,
         exe_name,
-        exe_path,
-        process_started_at,
         title,
         ..
     } = target
@@ -1019,30 +1016,7 @@ pub fn focus_target(target: &TargetSpec) -> Result<(), String> {
 
     unsafe {
         let hwnd = *hwnd as HWND;
-        if hwnd.is_null() || IsWindow(hwnd) == 0 {
-            return Err(target_unavailable_message(title, exe_name));
-        }
-
-        let mut current_process_id = 0;
-        let thread_id = GetWindowThreadProcessId(hwnd, &mut current_process_id);
-        if thread_id == 0 || current_process_id == 0 {
-            return Err(target_unavailable_message(title, exe_name));
-        }
-        if current_process_id != *process_id {
-            return Err(target_changed_message(
-                title,
-                exe_name,
-                *process_id,
-                current_process_id,
-            ));
-        }
-        ensure_process_identity_matches(
-            current_process_id,
-            title,
-            exe_name,
-            exe_path,
-            process_started_at,
-        )?;
+        ensure_target_window_is_current(target)?;
 
         if IsIconic(hwnd) != 0 {
             ShowWindow(hwnd, SW_RESTORE);
@@ -1063,6 +1037,69 @@ pub fn focus_target(target: &TargetSpec) -> Result<(), String> {
 }
 
 pub fn before_play_step(target: &TargetSpec, step: &InputStep) -> Result<(), String> {
+    let TargetSpec::Window {
+        hwnd,
+        exe_name,
+        title,
+        ..
+    } = target
+    else {
+        return Ok(());
+    };
+
+    unsafe {
+        let hwnd = *hwnd as HWND;
+        ensure_target_window_is_current(target)?;
+
+        let foreground = GetForegroundWindow();
+        if foreground != hwnd {
+            return Err(target_foreground_lost_message(
+                title,
+                exe_name,
+                step,
+                foreground as isize,
+            ));
+        }
+
+        ensure_mouse_point_targets_window(hwnd, title, exe_name, step)?;
+    }
+
+    Ok(())
+}
+
+/// Confirms, without changing focus, that the target was still the foreground
+/// window and is still the selected window.
+pub(crate) fn verify_target_in_front(target: &TargetSpec) -> Result<(), String> {
+    let TargetSpec::Window {
+        hwnd,
+        exe_name,
+        title,
+        ..
+    } = target
+    else {
+        return Ok(());
+    };
+
+    // Old behaviour, kept in this commit only to show the test failing.
+    let _ = (hwnd, exe_name, title);
+    focus_target(target)
+}
+
+#[cfg(test)]
+fn ensure_target_was_in_front(
+    title: &str,
+    exe_name: &str,
+    hwnd: isize,
+    foreground: isize,
+) -> Result<(), String> {
+    if foreground == hwnd {
+        Ok(())
+    } else {
+        Err(target_capture_foreground_lost_message(title, exe_name))
+    }
+}
+
+fn ensure_target_window_is_current(target: &TargetSpec) -> Result<(), String> {
     let TargetSpec::Window {
         hwnd,
         process_id,
@@ -1101,22 +1138,8 @@ pub fn before_play_step(target: &TargetSpec, step: &InputStep) -> Result<(), Str
             exe_name,
             exe_path,
             process_started_at,
-        )?;
-
-        let foreground = GetForegroundWindow();
-        if foreground != hwnd {
-            return Err(target_foreground_lost_message(
-                title,
-                exe_name,
-                step,
-                foreground as isize,
-            ));
-        }
-
-        ensure_mouse_point_targets_window(hwnd, title, exe_name, step)?;
+        )
     }
-
-    Ok(())
 }
 
 fn ensure_process_identity_matches(
@@ -1640,6 +1663,14 @@ fn target_foreground_lost_message(
 ) -> String {
     format!(
         "refusing to inject {step:?}: target '{title}' ({exe_name}) is not foreground; current foreground hwnd is {foreground}. Playback will not refocus the target automatically. Bring the intended target forward and run again. Background input is not supported."
+    )
+}
+
+#[cfg(test)]
+fn target_capture_foreground_lost_message(title: &str, exe_name: &str) -> String {
+    format!(
+        "Window capture discarded: {} was not in front when the screen was copied, so the image may show another window. Keep the target in front and run again.",
+        target_name(title, exe_name)
     )
 }
 
@@ -2530,6 +2561,62 @@ mod tests {
         assert!(error.contains("could not verify the target executable"));
         assert!(error.contains("matching privileges"));
         assert!(!error.contains("Global target"));
+    }
+
+    #[test]
+    fn capture_is_kept_only_when_the_target_was_in_front() {
+        ensure_target_was_in_front("Editor", "editor.exe", 42, 42).unwrap();
+
+        // Windows reports no foreground window while focus is changing.
+        for foreground in [99, 0] {
+            let error =
+                ensure_target_was_in_front("Editor", "editor.exe", 42, foreground).unwrap_err();
+            assert!(error.contains("Window capture discarded"));
+            assert!(error.contains("Editor"));
+        }
+    }
+
+    #[test]
+    fn in_front_check_refuses_a_background_target_without_focusing_it() {
+        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        // Never shown, so running this test does not disturb the desktop.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                0,
+                class.as_ptr(),
+                class.as_ptr(),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                100,
+                100,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                std::ptr::null(),
+            )
+        };
+        assert!(!hwnd.is_null());
+        let process_id = std::process::id();
+        let identity = process_identity(process_id).unwrap();
+        let target = TargetSpec::Window {
+            hwnd: hwnd as isize,
+            process_id,
+            exe_name: identity.exe_name,
+            exe_path: identity.exe_path,
+            process_started_at: identity.started_at,
+            title: "Background".into(),
+        };
+
+        let result = verify_target_in_front(&target);
+        let foreground = unsafe { GetForegroundWindow() };
+        unsafe { DestroyWindow(hwnd) };
+
+        assert!(result.unwrap_err().contains("Window capture discarded"));
+        assert_ne!(foreground, hwnd);
+        assert!(verify_target_in_front(&target)
+            .unwrap_err()
+            .contains("Target window unavailable"));
     }
 
     #[test]
