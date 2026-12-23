@@ -274,7 +274,9 @@ refuses them.
   distance from where the user leaves it. This does not add up. After a jump by
   touch or pen, the next click can likewise be centred up to the distance away.
   The app moves the pointer right before each such press. A jump by touch, pen or
-  another program at that moment can be lost, and the run then goes on.
+  another program at that moment can occasionally be undone while clicking goes
+  on at the old place. Moving the pointer off the target again or pressing
+  `Ctrl+Alt+Esc` ends the run.
 
 Presses of the same button count as one double-click when they are in the same
 run, at most 500 ms apart and at most 4 pixels apart. A third press starts a new
