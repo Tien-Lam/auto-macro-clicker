@@ -398,13 +398,15 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
                     let held = !self.state.lock().held.is_empty();
                     let deadline =
                         clock.deadline(control.paused.load(Ordering::SeqCst), duration_limit);
-                    let out_of_time =
-                        || deadline.is_some_and(|end| std::time::Instant::now() >= end);
+                    let out_of_time = std::cell::Cell::new(false);
                     let decision = visual.outcome(step.id(), held, &|| {
-                        guarded.require_current().is_err() || out_of_time()
+                        if deadline.is_some_and(|end| std::time::Instant::now() >= end) {
+                            out_of_time.set(true);
+                        }
+                        guarded.require_current().is_err() || out_of_time.get()
                     });
                     guarded.require_current()?;
-                    if decision.is_err() && out_of_time() {
+                    if decision.is_err() && out_of_time.get() {
                         return Ok(());
                     }
                     let decision = decision?;

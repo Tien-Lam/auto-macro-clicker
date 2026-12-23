@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { withMatchPosition, withWait, type VisualWait } from "../../src/condition-action";
+import { clickEnd, withMatchPosition, withWait, type VisualWait } from "../../src/condition-action";
 import { createEmptyMacro, createInputStep } from "../../src/macro-utils";
 import { parseMacroBundleForMock, remapBundleEntry } from "../../src/macro-bundle";
 import { simulateMacroPreview } from "../../src/macro-preview";
@@ -46,11 +46,25 @@ describe("waiting and the matched place", () => {
     expect(() => plan(withWait(rule, wait), "macos")).not.toThrow();
   });
 
+  it("reads fields in the backend's order, so that recovery sees no change", () => {
+    const { until, ...rest } = wait;
+    const read = plan({ ...rule, wait: { ...rest, until }, matchPosition: { offsetY: 0, offsetX: 0 } });
+    expect(JSON.stringify(read.rules[0].wait)).toBe(JSON.stringify(wait));
+    expect(JSON.stringify(read.rules[0].matchPosition)).toBe(JSON.stringify(centre));
+  });
+
+  it("keeps what a mismatch did as the time-out outcome, and back", () => {
+    const branch = { ...rule, onMismatch: { kind: "jump" as const, stepId: "b" } };
+    const waiting = withWait(branch, wait);
+    expect(waiting).toMatchObject({ onMismatch: { kind: "stop" }, wait: { onTimeout: branch.onMismatch } });
+    expect(withWait(waiting, null)).toEqual(branch);
+  });
+
   it("only produces valid rules when settings are switched", () => {
     const gone = withWait(withMatchPosition({ ...rule, onMismatch: { kind: "continue" } }, centre), { ...wait, until: "noMatch" });
     expect(gone).toMatchObject({ onMatch: { kind: "stop" }, onMismatch: { kind: "continue" } });
     expect(gone).not.toHaveProperty("matchPosition");
-    for (const next of [gone, withWait(gone, wait), withWait(gone, null), withMatchPosition(withWait(rule, { ...wait, onTimeout: { kind: "continue" } }), centre), withMatchPosition(withMatchPosition(rule, centre), null)]) expect(() => plan(next)).not.toThrow();
+    for (const next of [gone, withWait(gone, wait), withWait(gone, null), withMatchPosition(withWait({ ...rule, onMismatch: { kind: "continue" } }, wait), centre), withMatchPosition(withMatchPosition(rule, centre), null)]) expect(() => plan(next)).not.toThrow();
     expect(withWait(gone, wait)).toMatchObject({ onMatch: { kind: "continue" }, onMismatch: { kind: "stop" } });
   });
 
@@ -58,14 +72,14 @@ describe("waiting and the matched place", () => {
     const at = plan(withMatchPosition(rule, centre));
     for (const type of ["mouseDown", "mouseMove", "wheel"] as const) expect(() => validateVisualAttachments(at, [step(type, "a")])).not.toThrow();
     for (const type of ["mouseUp", "keyDown", "wait"] as const) expect(() => validateVisualAttachments(at, [step(type, "a")])).toThrow(/matched place/);
-    const late = plan(withWait(rule, { ...wait, onTimeout: { kind: "jump", stepId: "b" } }));
+    const late = plan(withWait({ ...rule, onMismatch: { kind: "jump", stepId: "b" } }, wait));
     expect(() => validateVisualAttachments(late, [step("wait", "a"), step("wait", "b")])).not.toThrow();
     expect(() => validateVisualAttachments(late, [step("wait", "b"), step("wait", "a")])).toThrow(/later/);
   });
 
   it("remaps a time-out branch in a bundle copy", async () => {
     const profile = macro(step("mouseDown", "a"), step("mouseUp", "b"));
-    const waiting = plan(withMatchPosition(withWait(rule, { ...wait, onTimeout: { kind: "jump", stepId: "b" } }), centre));
+    const waiting = plan(withMatchPosition(withWait({ ...rule, onMismatch: { kind: "jump", stepId: "b" } }, wait), centre));
     const bundle = await parseMacroBundleForMock(JSON.stringify({ format: "auto-macro-clicker-bundle", bundleVersion: 1, entries: [{ entryId: "one", macro: profile, visualConditions: waiting }] }));
     const copy = remapBundleEntry(bundle.entries[0]);
     expect(copy.visualConditions.rules[0]).toMatchObject({ matchPosition: centre, wait: { ...wait, onTimeout: { kind: "jump", stepId: copy.macro.steps[1].id } } });
@@ -85,12 +99,28 @@ describe("preview of waiting and the matched place", () => {
     expect(result.activeMs).toBe("0");
   });
 
+  it("skips the rest of a click with its press, and keeps a double-click together", () => {
+    const at = (type: InputStep["type"], id: string, x: number) => step(type, id, { x, y: 1 });
+    const double = macro(at("mouseDown", "a", 20), at("mouseUp", "b", 21), at("mouseMove", "c", 22), at("mouseDown", "d", 23), at("mouseUp", "e", 24), at("mouseDown", "f", 90), at("mouseUp", "g", 91));
+    expect(clickEnd(double.steps, 0, () => false)).toBe(4);
+    expect(clickEnd(double.steps, 0, (id) => id === "d")).toBe(1);
+    expect(clickEnd(double.steps.slice(0, 1), 0, () => false)).toBeUndefined();
+    const skip = withWait(rule, { ...wait, onTimeout: { kind: "skip" } });
+    const skipped = simulateMacroPreview(double, plan({ ...skip, wait: { ...wait, onTimeout: { kind: "skip" } } }), { r: "timeout" });
+    expect(skipped.scenarioUnvisitedStepIds).toEqual(["a", "b", "c", "d", "e"]);
+    expect(skipped.findings).toEqual([]);
+    // A 1.1.0 condition still skips only its own action.
+    expect(simulateMacroPreview(double, plan({ ...rule, onMismatch: { kind: "skip" } }), { r: "mismatch" }).scenarioUnvisitedStepIds).toEqual(["a"]);
+    const moved = simulateMacroPreview(double, plan(waiting), { r: "match" }).events.filter((event) => event.kind === "action");
+    expect(moved.map((event) => event.description.includes("matched place"))).toEqual([true, true, true, true, true, false, false]);
+  });
+
   it("counts a full time-out, takes its outcome, and respects the macro time limit", () => {
-    const skip = plan(withWait(rule, { ...wait, onTimeout: { kind: "skip" } }));
+    const skip = plan({ ...rule, wait: { ...wait, onTimeout: { kind: "skip" } } });
     const result = simulateMacroPreview(profile, skip, { r: "timeout" });
     expect(result.activeMs).toBe("1000");
     expect(result.events.slice(0, 2).map((event) => event.kind)).toEqual(["conditionWait", "condition"]);
-    expect(result.scenarioUnvisitedStepIds).toEqual(["a"]);
+    expect(result.scenarioUnvisitedStepIds).toEqual(["a", "move", "up"]);
     const limited = { ...profile, playback: { ...profile.playback, durationMs: 400 } };
     expect(simulateMacroPreview(limited, skip, { r: "timeout" })).toMatchObject({ status: "durationLimit", activeMs: "400" });
   });

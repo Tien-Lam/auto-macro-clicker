@@ -18,12 +18,14 @@ export function parseWait(value: unknown): VisualWait {
     throw new Error(`A wait needs a time limit of at most 24 hours and at least ${MIN_WAIT_INTERVAL_MS} ms between checks`);
   }
   parseOutcome(value.onTimeout);
-  return value as unknown as VisualWait;
+  // The backend's field order: recovery compares saved plans as text.
+  return { until: value.until, timeoutMs: Number(value.timeoutMs), intervalMs: Number(value.intervalMs), onTimeout: value.onTimeout };
 }
 export function parseMatchPosition(value: unknown): MatchPosition {
   exact(value, ["offsetX", "offsetY"]);
-  integer(value.offsetX, -MAX_MATCH_OFFSET, MAX_MATCH_OFFSET); integer(value.offsetY, -MAX_MATCH_OFFSET, MAX_MATCH_OFFSET);
-  return value as unknown as MatchPosition;
+  const { offsetX, offsetY } = value;
+  integer(offsetX, -MAX_MATCH_OFFSET, MAX_MATCH_OFFSET); integer(offsetY, -MAX_MATCH_OFFSET, MAX_MATCH_OFFSET);
+  return { offsetX, offsetY };
 }
 
 export function conditionOutcomes(rule: VisualRule): VisualOutcome[] {
@@ -48,18 +50,42 @@ export function usesMatchedPlace(stepType: string): boolean {
   return ["mouseMove", "mouseDown", "wheel"].includes(stepType);
 }
 
+const SAME_SPOT = 4;
+/** The last step of the click that a press begins, including a directly repeated press on the same spot.
+ * Undefined when no release follows. Same rule as the backend. */
+export function clickEnd(steps: readonly { id: string; type: string; button?: string; x?: number; y?: number }[], start: number, hasCondition: (id: string) => boolean): number | undefined {
+  const press = steps[start];
+  if (press?.type !== "mouseDown") return undefined;
+  const sameSpot = (step: { x?: number; y?: number }) => Math.abs(step.x! - press.x!) <= SAME_SPOT && Math.abs(step.y! - press.y!) <= SAME_SPOT;
+  const releaseAfter = (index: number) => {
+    const next = steps.findIndex((step, at) => at > index && (step.type === "mouseUp" || step.type === "mouseDown") && step.button === press.button);
+    return next >= 0 && steps[next].type === "mouseUp" ? next : undefined;
+  };
+  let end = releaseAfter(start);
+  if (end === undefined) return undefined;
+  for (let next = end + 1; next < steps.length && !hasCondition(steps[next].id); next++) {
+    const step = steps[next];
+    if (step.type === "wait" || (step.type === "mouseMove" && sameSpot(step))) continue;
+    const release = step.type === "mouseDown" && step.button === press.button && sameSpot(step) ? releaseAfter(next) : undefined;
+    if (release === undefined) break;
+    end = next = release;
+  }
+  return end;
+}
+
 const stop: VisualOutcome = { kind: "stop" };
 const proceed: VisualOutcome = { kind: "continue" };
 const unlessContinue = (outcome: VisualOutcome) => outcome.kind === "continue" ? stop : outcome;
 
-/** Turns waiting on, changes it, or turns it off. The outcome that can no longer happen becomes stop. */
+/** Turns waiting on, changes it, or turns it off. The outcome that can no longer happen becomes stop,
+ * and what a mismatch did becomes the time-out outcome, because both mean that nothing was found. */
 export function withWait(rule: VisualRule, wait: VisualWait | null): VisualRule {
   const { wait: previous, matchPosition, ...rest } = rule;
   const at = matchPosition ? { matchPosition } : {};
-  if (!wait) return previous?.until === "noMatch" ? { ...rest, onMatch: stop } : { ...rest, ...at };
+  if (!wait) return previous?.until === "match" ? { ...rest, ...at, onMismatch: previous.onTimeout } : { ...rest, ...at };
   if (wait.until === previous?.until) return { ...rest, ...at, wait };
   // Something that went away has no place to use.
-  return wait.until === "noMatch" ? { ...rest, onMatch: stop, onMismatch: proceed, wait } : { ...rest, ...at, onMatch: previous ? proceed : rest.onMatch, onMismatch: stop, wait };
+  return wait.until === "noMatch" ? { ...rest, onMatch: stop, onMismatch: proceed, wait } : { ...rest, ...at, onMatch: previous ? proceed : rest.onMatch, onMismatch: stop, wait: previous ? wait : { ...wait, onTimeout: rest.onMismatch } };
 }
 /** Uses the matched place, or the stored position again. Every answer without a place stops continuing. */
 export function withMatchPosition(rule: VisualRule, matchPosition: MatchPosition | null): VisualRule {

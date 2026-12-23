@@ -529,10 +529,14 @@ impl VisualExecution {
                 "visual conditions cannot run while a synthetic key or button is held".into(),
             );
         }
-        rule.decide(
+        let decision = rule.decide(
             &|| self.capture.evaluate(&rule.detector, cancelled),
             cancelled,
-        )
+        )?;
+        if let Some(position) = decision.position {
+            crate::visual_capture::ensure_on_display(position)?;
+        }
+        Ok(decision)
     }
 }
 

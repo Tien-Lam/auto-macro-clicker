@@ -2,6 +2,7 @@
 //! use the matched place for the attached mouse action.
 use crate::{
     detectors::Detection,
+    model::InputStep,
     visual::{Outcome, Rect, Rule},
 };
 use serde::{Deserialize, Serialize};
@@ -60,14 +61,73 @@ pub(crate) struct Decision {
     pub outcome: Outcome,
     /// Where the attached mouse action goes instead of its stored position.
     pub position: Option<(i32, i32)>,
+    /// Skipping a press also skips the rest of its click.
+    pub skip_whole_click: bool,
 }
 impl From<Outcome> for Decision {
     fn from(outcome: Outcome) -> Self {
         Self {
             outcome,
             position: None,
+            skip_whole_click: false,
         }
     }
+}
+
+/// How far apart, in pixels, two presses can be and still be one double-click.
+const SAME_SPOT: u32 = 4;
+
+/// The last step of the click that the press at `start` begins: its release, or
+/// that of the last press that directly repeats it on the same spot, as in a
+/// recorded double-click. None when no release follows.
+pub(crate) fn click_end(
+    steps: &[&InputStep],
+    start: usize,
+    has_condition: &dyn Fn(&InputStep) -> bool,
+) -> Option<usize> {
+    let InputStep::MouseDown {
+        button,
+        x: start_x,
+        y: start_y,
+        ..
+    } = steps.get(start)?
+    else {
+        return None;
+    };
+    let same_spot =
+        |x: i32, y: i32| x.abs_diff(*start_x) <= SAME_SPOT && y.abs_diff(*start_y) <= SAME_SPOT;
+    let release_after = |press: usize| {
+        (press + 1..steps.len())
+            .find_map(|index| match steps[index] {
+                InputStep::MouseUp { button: up, .. } if up == button => Some(Some(index)),
+                InputStep::MouseDown { button: down, .. } if down == button => Some(None),
+                _ => None,
+            })
+            .flatten()
+    };
+    let mut end = release_after(start)?;
+    let mut next = end + 1;
+    while let Some(step) = steps.get(next).filter(|step| !has_condition(step)) {
+        match step {
+            InputStep::Wait { .. } => {}
+            InputStep::MouseMove { x, y, .. } if same_spot(*x, *y) => {}
+            InputStep::MouseDown {
+                button: again,
+                x,
+                y,
+                ..
+            } if again == button && same_spot(*x, *y) => {
+                let Some(release) = release_after(next) else {
+                    break;
+                };
+                end = release;
+                next = release;
+            }
+            _ => break,
+        }
+        next += 1;
+    }
+    Some(end)
 }
 
 impl Rule {
@@ -132,27 +192,32 @@ impl Rule {
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Decision, String> {
         let started = Instant::now();
+        // 1.1.0 conditions keep skipping only the attached action.
+        let decided = |outcome: &Outcome| Decision {
+            skip_whole_click: self.wait.is_some() || self.match_position.is_some(),
+            ..outcome.clone().into()
+        };
         loop {
             let detection = evaluate()?;
             if cancelled() {
                 return Err("visual evaluation cancelled".into());
             }
             let Some(wait) = &self.wait else {
-                return self.decision(detection);
+                return self.decision(detection, &decided);
             };
             if matches!(
                 (&detection, wait.until),
                 (Detection::Matched { .. }, WaitUntil::Match)
                     | (Detection::NotMatched { .. }, WaitUntil::NoMatch)
             ) {
-                return self.decision(detection);
+                return self.decision(detection, &decided);
             }
             let limit = Duration::from_millis(wait.timeout_ms.into());
             let remaining = limit.saturating_sub(started.elapsed());
             if remaining.is_zero() {
                 return match detection {
                     Detection::Unreadable { reason } => Err(reason),
-                    _ => Ok(wait.on_timeout.clone().into()),
+                    _ => Ok(decided(&wait.on_timeout)),
                 };
             }
             // The last check happens when the time limit is reached.
@@ -171,10 +236,13 @@ impl Rule {
         }
     }
 
-    fn decision(&self, detection: Detection) -> Result<Decision, String> {
+    fn decision(
+        &self,
+        detection: Detection,
+        decided: &dyn Fn(&Outcome) -> Decision,
+    ) -> Result<Decision, String> {
         match detection {
             Detection::Matched { place, .. } => Ok(Decision {
-                outcome: self.on_match.clone(),
                 position: match &self.match_position {
                     Some(position) => {
                         let place = place.ok_or("the match has no place to use")?;
@@ -182,8 +250,9 @@ impl Rule {
                     }
                     None => None,
                 },
+                ..decided(&self.on_match)
             }),
-            Detection::NotMatched { .. } => Ok(self.on_mismatch.clone().into()),
+            Detection::NotMatched { .. } => Ok(decided(&self.on_mismatch)),
             Detection::Unreadable { reason } => Err(reason),
         }
     }
@@ -233,6 +302,12 @@ mod tests {
     fn wait(until: &str, timeout: u32) -> serde_json::Value {
         serde_json::json!({"until": until, "timeoutMs": timeout, "intervalMs": 50, "onTimeout": {"kind": "skip"}})
     }
+    fn after_wait(outcome: Outcome) -> Decision {
+        Decision {
+            skip_whole_click: true,
+            ..outcome.into()
+        }
+    }
     /// Answers in order, then repeats the last one.
     fn run(rule: &Rule, answers: Vec<Detection>) -> (Result<Decision, String>, usize) {
         let answers = RefCell::new(answers);
@@ -257,7 +332,7 @@ mod tests {
         let appear = rule(serde_json::json!({"wait": wait("match", 60_000)})).unwrap();
         assert_eq!(
             run(&appear, vec![NOT_MATCHED, unreadable(), matched(None)]),
-            (Ok(Outcome::Continue {}.into()), 3)
+            (Ok(after_wait(Outcome::Continue {})), 3)
         );
         let vanish = rule(serde_json::json!({
             "wait": wait("noMatch", 60_000),
@@ -266,14 +341,14 @@ mod tests {
         .unwrap();
         assert_eq!(
             run(&vanish, vec![matched(None), unreadable(), NOT_MATCHED]),
-            (Ok(Outcome::Continue {}.into()), 3)
+            (Ok(after_wait(Outcome::Continue {})), 3)
         );
     }
     #[test]
     fn running_out_of_time_has_its_own_outcome_unless_the_last_check_could_not_tell() {
         let rule = rule(serde_json::json!({"wait": wait("match", 60)})).unwrap();
         let (result, checks) = run(&rule, vec![NOT_MATCHED]);
-        assert_eq!(result, Ok(Outcome::Skip {}.into()));
+        assert_eq!(result, Ok(after_wait(Outcome::Skip {})));
         // At once, after the interval, and at the time limit.
         assert_eq!(checks, 3);
         let (result, _) = run(&rule, vec![NOT_MATCHED, unreadable()]);
@@ -317,6 +392,7 @@ mod tests {
         );
         assert!(position(&offset, place(0, i32::MAX - 5, 1, 1)).is_err());
         let without = rule(serde_json::json!({})).unwrap();
+        assert!(!run(&without, vec![NOT_MATCHED]).0.unwrap().skip_whole_click);
         assert_eq!(position(&without, place(7, 8, 1, 1)), Ok(None));
     }
     #[test]

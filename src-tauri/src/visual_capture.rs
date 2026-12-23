@@ -49,6 +49,26 @@ impl Capture {
         Ok(result)
     }
 }
+/// An offset can lead past the edge of a display, where Windows would move the
+/// pointer to the nearest pixel instead of refusing.
+pub(crate) fn ensure_on_display(position: (i32, i32)) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::{
+            Foundation::POINT,
+            Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONULL},
+        };
+        let (x, y) = position;
+        if unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONULL) }.is_null() {
+            return Err(format!(
+                "the matched place with its offset, {x}, {y}, is not on any display"
+            ));
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = position;
+    Ok(())
+}
 pub(crate) fn permission(request: bool) -> bool {
     native::permission(request)
 }
@@ -620,6 +640,13 @@ mod native {
 #[cfg(all(test, windows))]
 mod target_focus_tests {
     use super::*;
+
+    #[test]
+    fn a_matched_place_off_every_display_is_refused() {
+        // The primary display always starts at 0, 0.
+        ensure_on_display((0, 0)).unwrap();
+        assert!(ensure_on_display((i32::MAX, 0)).is_err());
+    }
 
     #[test]
     fn playback_capture_refuses_a_background_target_without_focusing_it() {

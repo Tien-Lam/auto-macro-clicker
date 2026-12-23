@@ -11,6 +11,7 @@ use parking_lot::{Condvar, Mutex};
 use tauri::{AppHandle, Emitter};
 
 use crate::{
+    condition_action::click_end,
     model::{
         new_step_id, InputStep, MacroProfile, MouseButton, PlaybackConfig, PlaybackState,
         PlaybackStatus, TimingMode,
@@ -626,16 +627,19 @@ fn run_profile_inner<M: PlaybackMechanics>(
         .iter()
         .filter(|step| step.is_enabled())
         .collect();
+    let has_condition = |step: &InputStep| mechanics.has_visual_condition(step);
 
-    // A press at a matched place takes every pointer action with it until the
-    // button is released, so the release cannot land somewhere else.
-    let mut matched_press: Option<(MouseButton, (i32, i32))> = None;
+    // A press that moves to a matched place, or is skipped, takes the rest of its
+    // click with it. Otherwise the release would go to the recorded position.
+    let mut click: Option<ActiveClick> = None;
 
     for iteration in 0..max_repeats {
         if cancel.is_cancelled() || duration_expired(&mut clock, &paused, duration_limit) {
             break;
         }
 
+        // Only a press that is still held continues into the next run.
+        click = click.filter(|click| click.end.is_none());
         let mut cursor = 0;
         while cursor < enabled_steps.len() {
             let step = enabled_steps[cursor];
@@ -648,6 +652,12 @@ fn run_profile_inner<M: PlaybackMechanics>(
                 return Ok(());
             }
 
+            click = click.filter(|click| click.end.is_none_or(|end| cursor <= end));
+            if matches!(click, Some(ActiveClick { place: None, .. })) && step.has_position() {
+                cursor += 1;
+                continue;
+            }
+
             let step_cancel = if mechanics.has_visual_condition(step) {
                 cancel.with_visual_pause(paused.clone())
             } else {
@@ -655,15 +665,19 @@ fn run_profile_inner<M: PlaybackMechanics>(
             };
             // A pause ends the check, so active time runs like the wall clock.
             let deadline = clock.deadline(paused.load(Ordering::SeqCst), duration_limit);
-            let out_of_time = || deadline.is_some_and(|end| Instant::now() >= end);
+            // Only an error that the time limit caused is an ordinary end.
+            let out_of_time = std::cell::Cell::new(false);
             let decision = mechanics.visual_outcome(step, !held_inputs.is_empty(), &|| {
-                step_cancel.is_cancelled() || out_of_time()
+                if deadline.is_some_and(|end| Instant::now() >= end) {
+                    out_of_time.set(true);
+                }
+                step_cancel.is_cancelled() || out_of_time.get()
             });
             // Stopping during a capture is not a capture failure.
             if cancel.is_cancelled() {
                 return Ok(());
             }
-            if decision.is_err() && !step_cancel.is_cancelled() && out_of_time() {
+            if decision.is_err() && !step_cancel.is_cancelled() && out_of_time.get() {
                 return Ok(());
             }
             let decision = decision.map_err(|error| {
@@ -680,6 +694,14 @@ fn run_profile_inner<M: PlaybackMechanics>(
                 crate::visual::Outcome::Continue {} => {}
                 crate::visual::Outcome::Stop {} => return Ok(()),
                 crate::visual::Outcome::Skip {} => {
+                    if decision.skip_whole_click {
+                        click = click_end(&enabled_steps, cursor, &has_condition).map(|end| {
+                            ActiveClick {
+                                place: None,
+                                end: Some(end),
+                            }
+                        });
+                    }
                     cursor += 1;
                     continue;
                 }
@@ -719,7 +741,7 @@ fn run_profile_inner<M: PlaybackMechanics>(
                 if decision.position.is_some() && !step.can_move_to_match() {
                     return Err("this action cannot use the matched place".into());
                 }
-                let position = decision.position.or(matched_press.map(|(_, place)| place));
+                let position = decision.position.or(click.and_then(|click| click.place));
                 let moved = position.and_then(|position| step.at_position(position));
                 let step = moved.as_ref().unwrap_or(step);
                 let dispatched = dispatch_input_step_if_not_cancelled(
@@ -739,16 +761,17 @@ fn run_profile_inner<M: PlaybackMechanics>(
                 if !dispatched {
                     return Ok(());
                 }
-                match (step, decision.position, matched_press) {
-                    (InputStep::MouseDown { button, .. }, Some(place), _) => {
-                        matched_press = Some((*button, place));
-                    }
-                    (InputStep::MouseUp { button, .. }, _, Some((pressed, _)))
-                        if *button == pressed =>
-                    {
-                        matched_press = None;
-                    }
-                    _ => {}
+                if decision.position.is_some() && matches!(step, InputStep::MouseDown { .. }) {
+                    click = Some(ActiveClick {
+                        place: decision.position,
+                        end: click_end(&enabled_steps, cursor, &has_condition),
+                    });
+                } else if click.is_some_and(|click| click.end.is_none())
+                    && !held_inputs
+                        .iter()
+                        .any(|input| matches!(input, HeldInput::Mouse { .. }))
+                {
+                    click = None;
                 }
             }
             cursor += 1;
@@ -769,6 +792,15 @@ fn run_profile_inner<M: PlaybackMechanics>(
     }
 
     Ok(())
+}
+
+/// The click that a condition moved or skipped.
+#[derive(Clone, Copy)]
+struct ActiveClick {
+    /// None when the click is skipped.
+    place: Option<(i32, i32)>,
+    /// Index of its last step. None while no later step of this run releases it.
+    end: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1356,6 +1388,8 @@ mod tests {
         attach: String,
         outcome: crate::visual::Outcome,
         position: Option<(i32, i32)>,
+        skip_whole_click: bool,
+        delay: Duration,
         fail: bool,
         cancel: Option<Arc<AtomicBool>>,
         pause_epoch: Option<Arc<AtomicU64>>,
@@ -1382,12 +1416,14 @@ mod tests {
             if let Some(epoch) = &self.pause_epoch {
                 epoch.fetch_add(2, Ordering::SeqCst);
             }
+            thread::sleep(self.delay);
             if self.fail {
                 return Err("capture failure".into());
             }
             Ok(crate::condition_action::Decision {
                 outcome: self.outcome.clone(),
                 position: self.position,
+                skip_whole_click: self.skip_whole_click,
             })
         }
         fn focus(&self, target: &crate::model::TargetSpec) -> Result<(), String> {
@@ -1434,6 +1470,8 @@ mod tests {
                 attach: "a".into(),
                 outcome,
                 position: None,
+                skip_whole_click: false,
+                delay: Duration::ZERO,
                 fail: false,
                 cancel: None,
                 pause_epoch: None,
@@ -1460,6 +1498,8 @@ mod tests {
                 attach: down.id().into(),
                 outcome: crate::visual::Outcome::Continue {},
                 position: None,
+                skip_whole_click: false,
+                delay: Duration::ZERO,
                 fail,
                 cancel: (!fail).then(|| cancel.clone()),
                 pause_epoch: None,
@@ -1485,6 +1525,8 @@ mod tests {
             attach: step.id().into(),
             outcome: crate::visual::Outcome::Continue {},
             position: None,
+            skip_whole_click: false,
+            delay: Duration::ZERO,
             fail: true,
             cancel: Some(cancel.clone()),
             pause_epoch: None,
@@ -1511,6 +1553,8 @@ mod tests {
             attach: step.id().into(),
             outcome: crate::visual::Outcome::Continue {},
             position: None,
+            skip_whole_click: false,
+            delay: Duration::ZERO,
             fail: true,
             cancel: None,
             pause_epoch: Some(cancel.pause_epoch.clone()),
@@ -1539,6 +1583,8 @@ mod tests {
             attach: second.id().into(),
             outcome: crate::visual::Outcome::Skip {},
             position: None,
+            skip_whole_click: false,
+            delay: Duration::ZERO,
             fail: false,
             cancel: None,
             pause_epoch: None,
@@ -1565,6 +1611,8 @@ mod tests {
             attach: step.id().into(),
             outcome: crate::visual::Outcome::Continue {},
             position: None,
+            skip_whole_click: false,
+            delay: Duration::ZERO,
             fail: false,
             cancel: None,
             pause_epoch: Some(cancel.pause_epoch.clone()),
@@ -1599,6 +1647,8 @@ mod tests {
             attach: attach.id().into(),
             outcome: crate::visual::Outcome::Continue {},
             position: Some((500, 600)),
+            skip_whole_click: true,
+            delay: Duration::ZERO,
             fail: false,
             cancel: None,
             pause_epoch: None,
@@ -1652,6 +1702,68 @@ mod tests {
         assert_eq!(positions, [(1, 1), place, place, place, place, (6, 1)]);
     }
 
+    fn double_click() -> Vec<InputStep> {
+        vec![
+            mouse("mouseDown", "left", 20),
+            mouse("mouseUp", "left", 21),
+            mouse("mouseMove", "", 22),
+            mouse("mouseDown", "left", 23),
+            mouse("mouseUp", "left", 24),
+            mouse("mouseDown", "left", 90),
+            mouse("mouseUp", "left", 91),
+        ]
+    }
+
+    #[test]
+    fn a_double_click_stays_together_but_a_click_elsewhere_does_not_move() {
+        let steps = double_click();
+        let mechanics = at_match(&steps[0]);
+        let (result, positions) = checked_positions(steps, &mechanics, false);
+        result.unwrap();
+        let place = (500, 600);
+        assert_eq!(
+            positions,
+            [place, place, place, place, place, (90, 1), (91, 1)]
+        );
+    }
+
+    #[test]
+    fn skipping_a_press_after_a_wait_skips_its_whole_click() {
+        for (whole, expected) in [(true, 2), (false, 6)] {
+            let steps = double_click();
+            let mut mechanics = at_match(&steps[0]);
+            mechanics.outcome = crate::visual::Outcome::Skip {};
+            mechanics.position = None;
+            mechanics.skip_whole_click = whole;
+            let (result, positions) = checked_positions(steps, &mechanics, false);
+            result.unwrap();
+            assert_eq!(positions.len(), expected);
+        }
+        // Without a release, nothing after the press is skipped.
+        let steps = vec![mouse("mouseDown", "left", 2), mouse("mouseMove", "", 3)];
+        let mut mechanics = at_match(&steps[0]);
+        mechanics.outcome = crate::visual::Outcome::Skip {};
+        let (_, positions) = checked_positions(steps, &mechanics, false);
+        assert_eq!(positions, [(3, 1)]);
+    }
+
+    #[test]
+    fn a_real_failure_after_the_time_limit_is_still_reported() {
+        let step = mouse("mouseDown", "left", 1);
+        let mut mechanics = at_match(&step);
+        mechanics.fail = true;
+        mechanics.delay = Duration::from_millis(60);
+        let mut profile = MacroProfile::empty("late failure");
+        profile.steps = vec![step];
+        profile.playback.duration_ms = Some(30);
+        let paused = Arc::new(AtomicBool::new(false));
+        let result =
+            run_profile_with_mechanics(profile, PlaybackCancel::new(), paused, &mechanics, |_| {
+                Ok(())
+            });
+        assert_eq!(result, Err("capture failure".into()));
+    }
+
     #[test]
     fn a_moved_pointer_does_not_move_the_press_after_it() {
         let steps = vec![mouse("mouseMove", "", 1), mouse("mouseDown", "left", 2)];
@@ -1690,12 +1802,16 @@ mod tests {
             _: bool,
             cancelled: &dyn Fn() -> bool,
         ) -> Result<crate::condition_action::Decision, String> {
-            let started = Instant::now();
-            while !cancelled() {
-                assert!(started.elapsed() < Duration::from_secs(10), "still waiting");
-                thread::sleep(Duration::from_millis(5));
-            }
-            Err("visual evaluation cancelled".into())
+            let rule: crate::visual::Rule = serde_json::from_value(serde_json::json!({
+                "id": "r", "beforeStepId": "a", "enabled": true,
+                "detector": {"kind": "chance", "percent": 1},
+                "onMatch": {"kind": "continue"}, "onMismatch": {"kind": "stop"},
+                "wait": {"until": "match", "timeoutMs": 10_000, "intervalMs": 10_000,
+                    "onTimeout": {"kind": "continue"}},
+            }))
+            .unwrap();
+            let no_match = || Ok(crate::detectors::Detection::NotMatched { reading: None });
+            rule.decide(&no_match, cancelled)
         }
         fn focus(&self, target: &crate::model::TargetSpec) -> Result<(), String> {
             self.0.focus(target)

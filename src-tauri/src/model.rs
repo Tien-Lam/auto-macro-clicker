@@ -269,6 +269,10 @@ impl InputStep {
         }
     }
 
+    pub(crate) fn has_position(&self) -> bool {
+        self.at_position((0, 0)).is_some()
+    }
+
     /// The same step at another pointer position. None for a step without one.
     pub(crate) fn at_position(&self, position: (i32, i32)) -> Option<Self> {
         let mut step = self.clone();

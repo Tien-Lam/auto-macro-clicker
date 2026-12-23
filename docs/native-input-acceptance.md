@@ -39,7 +39,9 @@ after a few seconds at a new place, and confirm that the press and release both 
 there. Repeat with negative display coordinates, with the match covered by another
 window, and with an offset outside the target; the last two must send no input. During
 a long wait, confirm that Stop, Pause, `Ctrl+Alt+Esc` and the stop-after limit each end
-the run promptly, and that the time-out outcome runs when nothing appears.
+the run promptly, and that the time-out outcome runs when nothing appears. Repeat with a recorded double-click,
+once found and once skipped on time-out, and with a Global target and an offset past the
+edge of the display, which must be refused.
 
 These live checks are separate from deterministic matching, storage, scheduler,
 and mocked browser tests. An automated pass does not establish native-capture
