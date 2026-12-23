@@ -1,9 +1,11 @@
 import type { VisualRect } from "../visual-conditions";
+import { parseBarDetector, type BarDetector } from "./bar";
 import { parseChanceDetector, type ChanceDetector } from "./chance";
 import { parseImageDetector, type ImageDetector } from "./image";
+import { parsePixelDetector, type PixelDetector } from "./pixel";
 
 /** What a condition checks. Each kind has its own parser and editor in this folder. */
-export type Detector = ImageDetector | ChanceDetector;
+export type Detector = ImageDetector | ChanceDetector | PixelDetector | BarDetector;
 export type DetectorKind = Detector["kind"];
 /** The answer from a check. Unreadable stops the macro and is never a mismatch. */
 export type Detection =
@@ -15,8 +17,8 @@ type KindInfo = {
   label: string;
   /** Whether the check looks at the screen, so a capture can fail. */
   usesScreen: boolean;
-  /** The settings of a new condition. Null when it needs a captured picture first. */
-  create: (() => Detector) | null;
+  /** The settings of a new condition, given the area entered in the panel. Null when it needs a captured picture first. */
+  create: ((area: VisualRect) => Detector) | null;
   /** Shown after Test when the check matched or did not match. */
   matched: string;
   notMatched: string;
@@ -24,6 +26,8 @@ type KindInfo = {
 export const detectorKinds: Record<DetectorKind, KindInfo> = {
   image: { label: "Picture on screen", usesScreen: true, create: null, matched: "Match found", notMatched: "No match at this threshold" },
   chance: { label: "Random chance", usesScreen: false, create: () => ({ kind: "chance", percent: 50 }), matched: "This try matched", notMatched: "This try did not match" },
+  pixel: { label: "Color on screen", usesScreen: true, create: (area) => ({ kind: "pixel", scope: { kind: "location", rect: { ...area, width: 1, height: 1 } }, color: "#ff0000", tolerance: 10 }), matched: "Color found", notMatched: "Color not found" },
+  bar: { label: "How full a bar is", usesScreen: true, create: (area) => ({ kind: "bar", scope: { kind: "region", rect: area }, direction: "right", color: "#ff0000", tolerance: 30, comparison: "atLeast", percent: 50 }), matched: "The bar is at this level", notMatched: "The bar is not at this level" },
 };
 export const detectorKindList = Object.keys(detectorKinds) as DetectorKind[];
 
@@ -31,6 +35,8 @@ export function parseDetector(value: unknown): Detector {
   const kind = value && typeof value === "object" ? (value as Record<string, unknown>).kind : undefined;
   if (kind === "image") return parseImageDetector(value);
   if (kind === "chance") return parseChanceDetector(value);
+  if (kind === "pixel") return parsePixelDetector(value);
+  if (kind === "bar") return parseBarDetector(value);
   throw new Error("Unsupported condition kind");
 }
 
