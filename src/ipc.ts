@@ -94,6 +94,13 @@ export function inspectMacroImport(raw: string): Promise<MacroImportInspection> 
 export interface MacroImportEntry {
   name: string;
   raw: string;
+  /** Holds schema v1 data this version would have to drop. */
+  unreadable: boolean;
+}
+
+export interface DeleteMacroResult {
+  removed: boolean;
+  warning: string | null;
 }
 
 /** Split an "Export all" list into its entries without re-encoding them. */

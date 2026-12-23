@@ -1828,6 +1828,13 @@ test("imports the file that Export all creates and reports entries it cannot rea
   });
 
   await expect(page.locator(".macro-item")).toHaveCount(before * 2);
+  // Copies never compete with the originals for a trigger.
+  const triggers = await page.evaluate(async () => {
+    const modulePath = "/src/ipc.ts";
+    const { invoke } = (await import(modulePath)) as typeof import("../../src/ipc");
+    return (await invoke<Array<{ trigger: { kind: string } }>>("list_macros")).map((macro) => macro.trigger.kind);
+  });
+  expect(triggers.filter((kind) => kind !== "manual").length).toBeLessThanOrEqual(before);
   await expect(page.locator(".status-alert")).toContainText(
     `Imported ${before} of ${before + 1} macros. Not imported: Entry ${before + 1}:`,
   );
@@ -1899,4 +1906,37 @@ test("imports legacy macro JSON through the normalizer", async ({ page }) => {
 
   await expect(page.getByRole("heading", { name: "Legacy import" })).toBeVisible();
   await expect(page.locator(".timeline-row").last().getByText("Wait")).toBeVisible();
+});
+
+test("a list import resets hotkeys and refuses entries that are not macros", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator(".hidden-input")).toBeEnabled();
+  const before = await page.locator(".macro-item").count();
+  await page.locator(".hidden-input").setInputFiles({
+    name: "list.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify([
+      { name: "Bound copy", trigger: { kind: "hotkey", combo: "Ctrl+Alt+P" }, steps: [] },
+      {},
+    ])),
+  });
+  await expect(page.locator(".status-alert")).toContainText("Imported 1 of 2 macros. Not imported: Entry 2:");
+  await expect(page.locator(".macro-item")).toHaveCount(before + 1);
+  const trigger = await page.evaluate(async () => {
+    const modulePath = "/src/ipc.ts";
+    const { invoke } = (await import(modulePath)) as typeof import("../../src/ipc");
+    const macros = await invoke<Array<{ name: string; trigger: { kind: string } }>>("list_macros");
+    return macros.find((macro) => macro.name === "Bound copy")?.trigger.kind;
+  });
+  expect(trigger).toBe("manual");
+});
+
+test("an invalid draft keeps the last version that could be recovered", async ({ page }) => {
+  await page.goto("/");
+  const stored = () => page.evaluate(() => localStorage.getItem("auto-macro-clicker-session-recovery") ?? "");
+  await page.getByRole("textbox", { name: "Notes", exact: true }).fill("Keep these notes");
+  await expect.poll(stored).toContain("Keep these notes");
+  await page.getByLabel("Name", { exact: true }).fill("x".repeat(20_000));
+  await expect(page.getByText(/recovery could not be updated/)).toBeVisible();
+  expect(await stored()).toContain("Keep these notes");
 });

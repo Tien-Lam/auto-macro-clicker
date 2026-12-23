@@ -651,6 +651,7 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
           ? entry.name
           : `Entry ${index + 1}`,
         raw: JSON.stringify(entry),
+        unreadable: !isMockRecord(entry) || (entry.schemaVersion !== 2 && !Array.isArray(entry.steps)),
       })) as T;
     }
     case "inspect_macro_import": {
@@ -776,8 +777,11 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       mockMacros = mockMacros.filter((item) => item.id !== id);
       const removed = mockMacros.length !== before;
       persistMockMacros();
-      if (removed) emitMockTriggerStatuses();
-      return removed as T;
+      if (removed) {
+        emitMockTriggerStatuses();
+        if (!mockPreV2Macros?.some((item) => item.id === id)) localStorage.removeItem(`amc-visual:windows:${id}`);
+      }
+      return { removed, warning: null } as T;
     }
     case "start_recording": {
       const capability = recordingAvailability(mockPlatformCapabilities());

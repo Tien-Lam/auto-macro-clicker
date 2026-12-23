@@ -44,6 +44,7 @@ import {
   requestPlatformCapability,
   retryInputCleanup,
 } from "./ipc";
+import type { DeleteMacroResult } from "./ipc";
 import { InactiveSchemaV2Workspace } from "./inactive-schema-v2-workspace";
 import { InactiveSchemaV1Workspace } from "./inactive-schema-v1-workspace";
 import { MacroBundlePanel } from "./macro-bundle-panel";
@@ -988,10 +989,11 @@ function Workbench() {
     stepMutationPending.current = true;
     setStepSavePending(true);
     try {
-      await invoke<boolean>("delete_macro", { id: selected.id });
+      const result = await invoke<DeleteMacroResult>("delete_macro", { id: selected.id });
       setMacros((items) => items.filter((item) => item.id !== selected.id));
       setSelectedId(null);
-      showStatus("Deleted");
+      if (result.warning) showError(result.warning);
+      else showStatus("Deleted");
     } catch (error) { showError(error); }
     finally {
       stepMutationPending.current = false;
@@ -1507,20 +1509,30 @@ function Workbench() {
     if (entries.length === 0) throw new Error("Import failed: the selected file contains no macros.");
     let imported = 0;
     const failures: string[] = [];
-    for (const entry of entries) {
-      try {
-        await importMacroProfile(entry.raw);
-        imported += 1;
-      } catch (error) {
-        failures.push(`${entry.name}: ${errorMessage(error)}`);
+    // Keep other macro changes out until the whole list is done.
+    setBundleBusy(true);
+    try {
+      for (const entry of entries) {
+        try {
+          if (entry.unreadable) throw new Error("it contains data this version does not support");
+          await importMacroProfile(entry.raw, true);
+          imported += 1;
+        } catch (error) {
+          failures.push(`${entry.name}: ${errorMessage(error)}`);
+        }
       }
+    } finally {
+      setBundleBusy(false);
     }
     const summary = `Imported ${imported} of ${entries.length} macros`;
-    if (failures.length) showError(`${summary}. Not imported: ${failures.join("; ")}`);
-    else showStatus(summary);
+    // The list has no visual conditions, and the originals may still exist, so
+    // a copy must not take over a trigger.
+    const note = "Triggers are set to Manual, and visual conditions are not part of this file";
+    if (failures.length) showError(`${summary}. Not imported: ${failures.join("; ")}. ${note}.`);
+    else showStatus(`${summary}. ${note}.`);
   };
 
-  const importMacroProfile = async (raw: string) => {
+  const importMacroProfile = async (raw: string, resetTrigger = false) => {
     let inspection;
     try {
       inspection = await inspectMacroImport(raw);
@@ -1547,7 +1559,9 @@ function Workbench() {
     if (imported.kind === "schemaV2") {
       throw new Error("Import classification changed while processing schema v2 JSON.");
     }
-    const saved = await persistMacro(imported.profile);
+    const saved = await persistMacro(
+      resetTrigger ? { ...imported.profile, trigger: { kind: "manual" } } : imported.profile,
+    );
     // Import replaces the whole profile, not just the reversible step editor.
     setTimelineHistory(createEditorHistory<InputStep[]>());
     setSelectedInactiveKey(null);

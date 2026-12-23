@@ -953,6 +953,8 @@ pub fn inspect_macro_import(raw: &str) -> Result<MacroImportInspection, String> 
 pub struct MacroImportEntry {
     pub name: String,
     pub raw: String,
+    /// The macro store could not load this entry without dropping data.
+    pub unreadable: bool,
 }
 
 /// Split an "Export all" list into its entries. Each entry keeps its exact
@@ -973,6 +975,7 @@ pub fn split_macro_import(raw: &str) -> Result<Vec<MacroImportEntry>, String> {
             MacroImportEntry {
                 name,
                 raw: entry.get().to_owned(),
+                unreadable: false,
             }
         })
         .collect())

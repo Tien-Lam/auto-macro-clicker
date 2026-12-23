@@ -61,6 +61,7 @@ export function SessionRecoveryProvider({ children }: { children: ReactNode }) {
   const writeRevision = useRef(0);
   const operations = useRef(new Map<string, number>());
   const draftEpochs = useRef(new Map<string, number>());
+  const lastValid = useRef(new Map<string, RecoveryEntry>());
   const protectedIds = useRef(new Set<string>());
   const protect = useCallback((id: string, protectedDraft: boolean) => {
     if (protectedDraft) protectedIds.current.add(id); else protectedIds.current.delete(id);
@@ -75,13 +76,21 @@ export function SessionRecoveryProvider({ children }: { children: ReactNode }) {
         const valid: RecoveryEntry[] = [];
         const rejected: string[] = [];
         for (const entry of entries) {
-          try { valid.push(await validateRecoveryEntry(entry)); }
-          catch (error) { rejected.push(`${entry.label}: ${String(error)}`); }
+          try {
+            const checked = await validateRecoveryEntry(entry);
+            lastValid.current.set(entry.id, checked);
+            valid.push(checked);
+          } catch (error) {
+            // Keep the last version that could be stored, so a half-typed
+            // field does not erase work that was already protected.
+            const previous = lastValid.current.get(entry.id);
+            if (previous) valid.push(previous);
+            rejected.push(`${entry.label}: ${String(error)}`);
+          }
         }
         const raw = encodeRecoverySnapshot(valid);
         if (revision !== writeRevision.current) return;
         window.localStorage.setItem(RECOVERY_KEY, raw);
-        // One draft that cannot be stored must not leave the others unprotected.
         if (rejected.length) throw new Error(rejected.join("; "));
         setWarning([...activeRef.current.keys()].some((id) => pendingRef.current.some((entry) => entry.id === id))
           ? "A previous recovery offer exists for a source you are editing. The earlier snapshot was preserved; discard that offer to recover the new draft on restart." : "");
@@ -118,6 +127,7 @@ export function SessionRecoveryProvider({ children }: { children: ReactNode }) {
   }, [persist]);
   const remove = useCallback((id: string) => {
     if (!activeRef.current.delete(id)) return;
+    lastValid.current.delete(id);
     setActive(new Map(activeRef.current)); persist();
   }, [persist]);
   const markConflict = useCallback((id: string, message: string) => {
