@@ -61,7 +61,7 @@ import { LibraryControls, LibraryMetadataEditor } from "./library-controls";
 import { libraryEntryKey, organizeLibrary, useLibraryOrganization } from "./library-organization";
 import { createEditorHistory, pushEditorHistory, peekUndo, peekRedo, commitUndo, commitRedo } from "./editor-history";
 import { copySelectedInputSteps, pasteInputSteps, duplicateSelectedInputSteps } from "./timeline-editing";
-import { parseVisualPlan } from "./visual-conditions";
+import { parseVisualPlan, storedVisualPlan } from "./visual-conditions";
 import { openCapabilitySettingsRemediation } from "./capability-remediation";
 import { NativeStateStrip } from "./native-state-strip";
 import {
@@ -1054,7 +1054,7 @@ function Workbench() {
       // Save references first: a visible duplicate must never lack its saved visual guards.
       const plan = parseVisualPlan(await invoke("get_visual_conditions", { key: { platform: "windows", macroId: selected.id } }));
       if (plan.key.platform !== "windows" || plan.key.macroId !== selected.id) throw new Error("Visual-condition key mismatch.");
-      await invoke("save_visual_conditions", { plan: { ...plan, key: { platform: "windows", macroId: duplicate.id } } });
+      await invoke("save_visual_conditions", { plan: storedVisualPlan({ ...plan, key: { platform: "windows", macroId: duplicate.id } }) });
       copiedConditionsKey = { platform: "windows", macroId: duplicate.id };
       const saved = await invoke<MacroProfile>("save_macro", { macroProfile: duplicate });
       setSelectedMacro(saved);

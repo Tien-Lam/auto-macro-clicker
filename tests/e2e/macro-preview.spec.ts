@@ -7,12 +7,12 @@ import type { VisualPlan, VisualRule } from "../../src/visual-conditions";
 function input(type: InputStep["type"], id: string): InputStep { return { ...createInputStep(type), id }; }
 function profile(...steps: InputStep[]): MacroProfile { return { ...createEmptyMacro("Preview fixture"), id: "preview-fixture", steps }; }
 function condition(beforeStepId: string, change: Partial<VisualRule> = {}): VisualRule {
-  return { id: "preview-rule", beforeStepId, enabled: true, scope: { kind: "screen" },
-    reference: { width: 1, height: 1, rgbaBase64: "AQID/w==" }, thresholdPercent: 100,
+  return { id: "preview-rule", beforeStepId, enabled: true, detector: { kind: "image", scope: { kind: "screen" },
+    reference: { width: 1, height: 1, rgbaBase64: "AQID/w==" }, thresholdPercent: 100 },
     onMatch: { kind: "continue" }, onMismatch: { kind: "stop" }, ...change };
 }
 async function seed(page: Page, macro: MacroProfile, rules: VisualRule[] = []) {
-  const plan: VisualPlan = { schemaVersion: 1, key: { platform: "windows", macroId: macro.id }, rules };
+  const plan: VisualPlan = { schemaVersion: 2, key: { platform: "windows", macroId: macro.id }, rules };
   await page.addInitScript(({ macro, plan }) => {
     sessionStorage.setItem("mockMacros", JSON.stringify([macro]));
     localStorage.setItem(`amc-visual:windows:${macro.id}`, JSON.stringify(plan));

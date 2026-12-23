@@ -112,7 +112,8 @@ export async function validateRecoveryEntry(value: unknown): Promise<RecoveryEnt
     await validateSchemaV2DraftCandidate(JSON.stringify(profile));
   } else if (kind === "visual") {
     exact(value.draft, ["plan", "area", "ruleId"]);
-    parseVisualPlan(value.draft.plan); parseVisualPlan(value.sourcePlan);
+    // Snapshots from 1.1.0 hold version 1 plans.
+    value.draft.plan = parseVisualPlan(value.draft.plan); value.sourcePlan = parseVisualPlan(value.sourcePlan);
     text(value.draft.ruleId, 128);
     exact(value.draft.area, ["x", "y", "width", "height"]);
     integer(value.draft.area.x, -2147483648, 2147483647); integer(value.draft.area.y, -2147483648, 2147483647);

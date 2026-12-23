@@ -285,6 +285,7 @@ pub(crate) fn validate_schema_v1(raw: &str) -> Result<MacroProfile> {
 mod tests {
     use super::*;
     use crate::{
+        detectors::{image::ImageDetector, Detector},
         model::InputStep,
         visual::{Reference, Rule, Scope},
     };
@@ -331,13 +332,15 @@ mod tests {
             id: "guard".into(),
             before_step_id: "a".into(),
             enabled: true,
-            scope: Scope::Screen {},
-            reference: Reference {
-                width: 1,
-                height: 1,
-                rgba_base64: STANDARD.encode([1, 2, 3, 255]),
-            },
-            threshold_percent: 95,
+            detector: Detector::Image(ImageDetector {
+                scope: Scope::Screen {},
+                reference: Reference {
+                    width: 1,
+                    height: 1,
+                    rgba_base64: STANDARD.encode([1, 2, 3, 255]),
+                },
+                threshold_percent: 95,
+            }),
             on_match: Outcome::Continue {},
             on_mismatch: Outcome::Jump {
                 step_id: "b".into(),

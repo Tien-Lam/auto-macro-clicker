@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createEmptyMacro, createInputStep } from "../../src/macro-utils";
 import { RECOVERY_ENTRY_LIMIT, RECOVERY_LIMIT, editorConfiguration, encodeRecoverySnapshot, parseRecoverySnapshot, recoverableConfiguration, recoverySourceRevision } from "../../src/session-recovery";
+import { storedVisualPlan } from "../../src/visual-conditions";
 import type { RecoveryEntry } from "../../src/session-recovery";
 
 function configuration(): RecoveryEntry {
@@ -12,6 +13,17 @@ describe("device-local unsaved recovery", () => {
   it("round trips validated configuration without generating new IDs or activation", async () => {
     const entry = configuration();
     expect(await parseRecoverySnapshot(encodeRecoverySnapshot([entry]))).toEqual([entry]);
+  });
+  it("reads a condition draft that 1.1.0 left behind", async () => {
+    const plan = { schemaVersion: 1, key: { platform: "windows", macroId: "macro" }, rules: [{ id: "rule", beforeStepId: "a", enabled: true,
+      scope: { kind: "screen" }, reference: { width: 1, height: 1, rgbaBase64: "AQID/w==" }, thresholdPercent: 95, onMatch: { kind: "continue" }, onMismatch: { kind: "stop" } }] };
+    const entry = { id: "visual:windows:macro", sourceId: "macro", sourceRevision: recoverySourceRevision(createEmptyMacro("Source")), label: "windows macro macro", kind: "visual",
+      draft: { plan, area: { x: 0, y: 0, width: 1, height: 1 }, ruleId: "rule" }, sourcePlan: { ...plan, rules: [] } };
+    const [recovered] = await parseRecoverySnapshot(JSON.stringify({ version: 1, entries: [entry] }));
+    if (recovered.kind !== "visual") throw new Error("Unexpected recovery kind");
+    expect(storedVisualPlan(recovered.draft.plan)).toEqual(plan);
+    expect(recovered.draft.plan.rules[0].detector.kind).toBe("image");
+    expect(await parseRecoverySnapshot(encodeRecoverySnapshot([recovered]))).toEqual([recovered]);
   });
   it("rejects unknown/future fields, duplicate fields, corrupt JSON, and duplicate identities", async () => {
     const entry = configuration();
