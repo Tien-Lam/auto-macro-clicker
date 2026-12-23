@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeDetection } from "../../src/detectors";
+import { describeDetection, detectorKinds } from "../../src/detectors";
 import { parseVisualPlan, storedVisualPlan, validateVisualAttachments } from "../../src/visual-conditions";
 const plan = () => ({ schemaVersion: 1, key: { platform: "macos", macroId: "macro" }, rules: [{ id: "condition", beforeStepId: "a", enabled: true, scope: { kind: "screen" }, reference: { width: 1, height: 1, rgbaBase64: btoa(String.fromCharCode(100, 100, 100, 255)) }, thresholdPercent: 95, onMatch: { kind: "continue" }, onMismatch: { kind: "jump", stepId: "b" } }] });
 const chance = { id: "chance", beforeStepId: "b", enabled: true, detector: { kind: "chance", percent: 30 }, onMatch: { kind: "continue" }, onMismatch: { kind: "skip" } };
@@ -25,6 +25,40 @@ describe("condition kinds and stored versions", () => {
   it("never describes an unreadable check as a mismatch", () => {
     expect(describeDetection("image", { result: "unreadable", reason: "no number" })).toBe("Could not tell: no number. A macro would stop here. No input sent.");
     expect(describeDetection("image", { result: "notMatched", reading: "12" })).toBe("No match at this threshold. Read: 12. No input sent.");
+  });
+});
+describe("color and bar conditions", () => {
+  const region = { kind: "region", rect: { x: -5, y: 10, width: 90, height: 4 } };
+  const pixel = { kind: "pixel", scope: region, color: "#c80000", tolerance: 10 };
+  const bar = { kind: "bar", scope: region, direction: "right", color: "#c80000", tolerance: 10, comparison: "atLeast", percent: 50 };
+  const withDetector = (detector: unknown) => ({ ...chancePlan(), rules: [{ ...chance, detector }] });
+  it("keeps the exact stored form, with the empty color only when it is set", () => {
+    for (const detector of [pixel, { ...pixel, scope: { kind: "location", rect: { ...region.rect, width: 1, height: 1 } } }, { ...pixel, scope: { kind: "screen" } }, bar]) {
+      expect(JSON.stringify(storedVisualPlan(parseVisualPlan(withDetector(detector))))).toBe(JSON.stringify(withDetector(detector)));
+    }
+  });
+  it("refuses unknown fields and settings that cannot be checked", () => {
+    for (const change of [{ future: 1 }, { color: "#C80000" }, { color: "red" }, { tolerance: 256 }, { tolerance: 0.5 }, { scope: { ...region, kind: "location" } }]) {
+      for (const detector of [pixel, bar]) expect(() => parseVisualPlan(withDetector({ ...detector, ...change }))).toThrow();
+    }
+    for (const change of [{ scope: { kind: "screen" } }, { direction: "sideways" }, { comparison: "equals" }, { percent: 101 }, { emptyColor: null }, { emptyColor: undefined }, { emptyColor: bar.color }]) {
+      expect(() => parseVisualPlan(withDetector({ ...bar, ...change }))).toThrow();
+    }
+  });
+  it("writes a bar in the backend's field order after an edit adds the empty color", () => {
+    const parsed = parseVisualPlan(withDetector({ ...bar, emptyColor: "#282828" })).rules[0].detector;
+    expect(Object.keys(parsed)).toEqual(["kind", "scope", "direction", "color", "emptyColor", "tolerance", "comparison", "percent"]);
+  });
+  it("creates valid conditions from the entered area", () => {
+    for (const kind of ["pixel", "bar"] as const) {
+      const detector = detectorKinds[kind].create!(region.rect);
+      expect(parseVisualPlan(withDetector(detector)).rules[0].detector).toEqual(detector);
+    }
+  });
+  it("shows the color or percentage that was read", () => {
+    expect(describeDetection("pixel", { result: "notMatched", reading: "#646464" })).toBe("Color not found. Read: #646464. No input sent.");
+    expect(describeDetection("pixel", { result: "matched", place: { x: -5, y: 9, width: 1, height: 1 }, similarityPercent: null, reading: "#646464" })).toBe("Color found at -5, 9. Read: #646464. No input sent.");
+    expect(describeDetection("bar", { result: "matched", place: region.rect, similarityPercent: null, reading: "63%" })).toBe("The bar is at this level. Read: 63%. No input sent.");
   });
 });
 describe("strict visual-condition companion contract", () => {

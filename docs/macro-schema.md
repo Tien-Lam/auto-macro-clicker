@@ -40,6 +40,26 @@ object instead, whose `kind` decides its other fields:
 | --- | --- | --- |
 | `image` | `scope`, `reference`, `thresholdPercent` | the picture is found in the scope |
 | `chance` | `percent` (1–100) | a new random draw falls within that percentage |
+| `pixel` | `scope`, `color`, `tolerance` | a visible pixel in the scope is within the tolerance of the color |
+| `bar` | `scope`, `direction`, `color`, optional `emptyColor`, `tolerance`, `comparison`, `percent` | the filled percentage is `atLeast` or `atMost` the given one |
+
+Colors are written as `#rrggbb` in lowercase. A tolerance from 0–255 is the most
+that red, green and blue may each differ. A `pixel` location scope is one point, so
+it is always 1 × 1; the match is the first qualifying pixel, row by row. Wider scopes include
+this app when it is visible there.
+
+A `bar` scope is always a region that covers the inside of the bar. `direction`
+(`right`, `left`, `up` or `down`) is the way the filled part grows. A line across the
+bar counts as filled or empty when at least half of it has that color, and the
+percentage is where the filled part ends, as a whole number. Rounding never
+gives 0% or 100%, and a bar with any filled line never reads 0%. A bar is unreadable, never
+0%, when over 10% of its lines do not fit one filled part followed by one empty
+part, or when part of it is not on a display. Without `emptyColor` any other color
+counts as empty, so a bar with no fill at its start is unreadable, and a cover
+over the bar goes unnoticed and can make the level read too low. With `emptyColor`, a bar
+showing that color from its start reads 0%, and a cover in any other color is
+unreadable once it hides more than that 10%. A cover in the empty color cannot be told from an empty bar. The two
+colors must differ, and a pixel within reach of both belongs to the nearer one.
 
 An entry, condition export, bundle entry or unsaved recovery draft that uses only
 image rules is still written as version 1, so 1.1.0 can read it. Anything else is written as version 2,

@@ -43,6 +43,7 @@ See [Testing](docs/TESTING.md) for focused checks and the interactive native-inp
 - Continue, skip, branch or stop at random, with a chance you set, as a condition on a step.
 - Wait until a condition matches, or no longer matches, with a time limit and its own time-out outcome.
 - Click, move or scroll where a condition found its match, with an optional offset.
+- Check for a color at a point or anywhere in an area, or how full a health or progress bar is, as a condition on a step.
 - Transfer macro profiles and their saved visual conditions together in a complete bundle, with an import preview and new-copy identities.
 - Switch between persistent light, dark, and OLED themes.
 - Keep one app instance per desktop user so local macro writes cannot race.
