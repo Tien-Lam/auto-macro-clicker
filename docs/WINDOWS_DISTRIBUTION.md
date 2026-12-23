@@ -11,6 +11,8 @@ bun install
 bun run build
 ```
 
+The build needs the Visual Studio 2022 C++ build tools and CMake 3.22 or newer on PATH.
+
 If `bun` is installed but not on PATH for child processes spawned by Tauri, prepend it for the shell running the build:
 
 ```powershell
