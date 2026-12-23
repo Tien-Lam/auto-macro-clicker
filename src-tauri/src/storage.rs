@@ -2053,6 +2053,29 @@ mod tests {
     }
 
     #[test]
+    fn preserves_v1_profile_with_loose_timestamp_without_hiding_valid_profiles() {
+        let path = std::env::temp_dir().join(format!(
+            "macro-loose-timestamp-{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let mut loose = serde_json::to_value(MacroProfile::empty("Loose")).unwrap();
+        loose["createdAt"] = serde_json::json!("2026-08-19 00:00:00 UTC");
+        let valid = serde_json::to_value(MacroProfile::empty("Valid")).unwrap();
+        fs::write(&path, serde_json::json!([loose, valid]).to_string()).unwrap();
+
+        let store = open_windows_store(&path);
+        let loaded = store.list();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].name, "Valid");
+
+        store.save(loaded[0].clone()).unwrap();
+        let stored: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(stored[0], loose);
+
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn save_normalizes_legacy_ambiguous_timing() {
         let path = std::env::temp_dir().join(format!(
             "auto_macro_clicker_test_{}.json",

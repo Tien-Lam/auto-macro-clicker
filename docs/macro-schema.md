@@ -120,7 +120,7 @@ Version 1 stores:
 - playback configuration
 - input timeline steps
 - notes
-- created and updated timestamps
+- created and updated timestamps as RFC 3339 text; an entry with any other form is kept but not loaded
 
 ## Import Rules
 
