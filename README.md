@@ -109,7 +109,8 @@ condition exports remain available.
 - If one macro hotkey is occupied, other valid hotkeys remain registered and the failed combo is reported in the UI.
 - Persisted unavailable hotkeys do not block unrelated edits or recording; each failed binding can be corrected incrementally, while a new or changed unavailable combo is rejected before commit.
 - Supported gamepad button names are trimmed and canonicalized before registration, so imported casing or surrounding whitespace cannot create a binding that validates but never fires.
-- Elevated-window guarantees, image recognition, scripting, cloud sync, and virtual gamepad replay are not supported.
+- Visual conditions look for a captured picture at its original size and rotation, on visible pixels only. Reading text, scaled or rotated pictures, and clicking on a match are not supported.
+- Elevated-window guarantees, scripting, cloud sync, and virtual gamepad replay are not supported.
 
 ## Documentation
 
