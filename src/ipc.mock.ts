@@ -1,7 +1,7 @@
 import type { EventCallback, UnlistenFn } from "@tauri-apps/api/event";
 import {parseVisualPlan,storedVisualPlan,validateVisualAttachments} from "./visual-conditions";
-import type {Detection} from "./detectors";
-import type {VisualKey,VisualReference,VisualRule} from "./visual-conditions";
+import type {Detection,Detector} from "./detectors";
+import type {VisualKey,VisualRect,VisualReference,VisualRule} from "./visual-conditions";
 import {
   createEmptyMacro,
   CURRENT_MACRO_SCHEMA_VERSION,
@@ -374,6 +374,20 @@ export async function listen<T>(
   };
 }
 
+/** The mocked screen is one flat gray, the same as mocked captures. */
+function mockColorDetection(detector: Extract<Detector, { kind: "pixel" | "bar" }>): Detection {
+  const distance = (color: string) => Math.max(...[1, 3, 5].map((at) => Math.abs(parseInt(color.slice(at, at + 2), 16) - 100)));
+  const matched = (place: VisualRect, reading: string): Detection => ({ result: "matched", place, similarityPercent: null, reading });
+  if (detector.kind === "pixel") {
+    const { x, y } = "rect" in detector.scope ? detector.scope.rect : { x: 0, y: 0 };
+    return distance(detector.color) <= detector.tolerance ? matched({ x, y, width: 1, height: 1 }, "#646464") : { result: "notMatched", reading: "#646464" };
+  }
+  const filled = distance(detector.color); const empty = detector.emptyColor === undefined ? Infinity : distance(detector.emptyColor);
+  const percent = Math.min(filled, empty) > detector.tolerance ? null : empty < filled ? 0 : 100;
+  if (percent === null) return { result: "unreadable", reason: "the bar could not be measured because its fill color was not found where the bar starts, which shows #646464" };
+  const meets = detector.comparison === "atLeast" ? percent >= detector.percent : percent <= detector.percent;
+  return meets ? matched(detector.scope.rect, `${percent}%`) : { result: "notMatched", reading: `${percent}%` };
+}
 async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
   // Opt-in browser-test evidence only; this module is never used in production.
   if (mockQuery.has("mockCommandAudit")) {
@@ -536,6 +550,7 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       if(detector.kind==="chance") return (detector.percent>=50?{result:"matched",place:null,similarityPercent:null,reading:null}:{result:"notMatched",reading:null}) satisfies Detection as T;
       if(mockQuery.has("mockScreenCaptureDenied")) throw new Error("Screen Recording permission is required; no condition outcome was taken");
       if(mockQuery.has("mockScreenCaptureFailure")) throw new Error("Screen capture failed; no condition outcome was taken");
+      if(detector.kind==="pixel"||detector.kind==="bar") return mockColorDetection(detector) as T;
       const similarityPercent=mockQuery.has("mockVisualMismatch")?80:100;
       const {width,height}=detector.reference;
       return (similarityPercent>=detector.thresholdPercent?{result:"matched",place:{x:0,y:0,width,height},similarityPercent,reading:null}:{result:"notMatched",reading:null}) satisfies Detection as T;

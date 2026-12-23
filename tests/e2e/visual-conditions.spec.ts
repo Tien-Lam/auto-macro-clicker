@@ -196,3 +196,49 @@ test("adds a random chance condition without capturing the screen", async ({ pag
   await page.getByLabel("Import condition bundle").setInputFiles({ name: "conditions.json", mimeType: "application/json", buffer: Buffer.from(saved!) });
   await expect(page.getByLabel("Chance of a match (%)")).toHaveValue("60");
 });
+
+test("checks a color at a point or in an area and shows the color that was read", async ({ page }) => {
+  await page.goto("/"); await page.getByText("Visual conditions (0)", { exact: true }).click();
+  await page.getByLabel("New condition checks").selectOption("pixel");
+  await page.getByLabel("Capture X").fill("-20"); await page.getByLabel("Capture Y").fill("30");
+  await page.getByRole("button", { name: "Add condition", exact: true }).click();
+  await expect(page.getByText("Point: -20, 30")).toBeVisible();
+  const test = page.getByRole("button", { name: "Test current screen" });
+  await test.click();
+  await expect(page.getByRole("status").filter({ hasText: "Color not found. Read: #646464. No input sent." })).toBeVisible();
+  await page.getByLabel(/^Color \(#/).fill("#606060");
+  await test.click();
+  await expect(page.getByRole("status").filter({ hasText: "Color found at -20, 30. Read: #646464. No input sent." })).toBeVisible();
+  await page.getByLabel("Look for the color").selectOption("region");
+  await expect(page.getByText("Area: -20, 30, 64 × 64")).toBeVisible();
+  const results = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze();
+  expect(results.violations).toEqual([]);
+  await page.getByRole("button", { name: "Save conditions" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Visual conditions saved" })).toBeVisible();
+  const saved = await page.evaluate(() => Object.entries(localStorage).find(([key]) => key.startsWith("amc-visual:"))?.[1]);
+  expect(JSON.parse(saved!).rules[0].detector).toEqual({ kind: "pixel", scope: { kind: "region", rect: { x: -20, y: 30, width: 64, height: 64 } }, color: "#606060", tolerance: 10 });
+});
+
+test("reads how full a bar is and never reports an unreadable bar as a mismatch", async ({ page }) => {
+  await page.goto("/"); await page.getByText("Visual conditions (0)", { exact: true }).click();
+  await page.getByLabel("New condition checks").selectOption("bar");
+  await page.getByRole("button", { name: "Add condition", exact: true }).click();
+  const test = page.getByRole("button", { name: "Test current screen" });
+  await test.click();
+  await expect(page.getByRole("status").filter({ hasText: "Could not tell: the bar could not be measured" })).toBeVisible();
+  await expect(page.getByText("The bar is not at this level", { exact: false })).toHaveCount(0);
+  const checkEmpty = page.getByLabel("Also check the empty color");
+  await checkEmpty.check(); await page.getByLabel(/^Empty color/).fill("#646464");
+  await test.click();
+  await expect(page.getByRole("status").filter({ hasText: "The bar is not at this level. Read: 0%." })).toBeVisible();
+  const results = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze();
+  expect(results.violations).toEqual([]);
+  await checkEmpty.uncheck(); await page.getByLabel(/^Filled color/).fill("#646464");
+  await page.getByLabel("Match when the bar is").selectOption("atMost"); await page.getByLabel("Bar level (%)").fill("100");
+  await test.click();
+  await expect(page.getByRole("status").filter({ hasText: "The bar is at this level. Read: 100%." })).toBeVisible();
+  await page.getByRole("button", { name: "Save conditions" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Visual conditions saved" })).toBeVisible();
+  const saved = await page.evaluate(() => Object.entries(localStorage).find(([key]) => key.startsWith("amc-visual:"))?.[1]);
+  expect(JSON.parse(saved!).rules[0].detector).toEqual({ kind: "bar", scope: { kind: "region", rect: { x: 0, y: 0, width: 64, height: 64 } }, direction: "right", color: "#646464", tolerance: 30, comparison: "atMost", percent: 100 });
+});
