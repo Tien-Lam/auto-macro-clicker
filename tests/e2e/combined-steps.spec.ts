@@ -50,11 +50,11 @@ test("adds, saves and edits typing, click and key press steps", async ({ page })
 
   await page.reload();
   await page.getByRole("button", { name: "Edit step 6", exact: true }).click();
-  await page.getByLabel("Wait between characters (ms)").fill("25");
+  await page.getByLabel("Wait after each character (ms)").fill("25");
   await save(page);
   expect((await steps())[0]).toMatchObject({ charDelayMs: 25 });
   await page.getByRole("button", { name: "Edit step 6", exact: true }).click();
-  await page.getByLabel("Wait between characters (ms)").fill("");
+  await page.getByLabel("Wait after each character (ms)").fill("");
   await save(page);
   expect((await steps())[0]).not.toHaveProperty("charDelayMs");
 

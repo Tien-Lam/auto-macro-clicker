@@ -215,7 +215,7 @@ pub enum InputStep {
         enabled: bool,
         delay_ms: u64,
         text: String,
-        /// Wait between two characters.
+        /// Wait after each character, or `DEFAULT_CHAR_DELAY_MS`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         char_delay_ms: Option<u64>,
     },
@@ -243,6 +243,10 @@ pub enum InputStep {
 }
 
 pub const MAX_TYPED_CHARACTERS: usize = 10_000;
+/// Some apps, such as Notepad, read a typed character late and then find the
+/// newest one in its place. In Notepad on Windows 11, 20 ms still lost
+/// characters and 30 ms did not.
+pub const DEFAULT_CHAR_DELAY_MS: u64 = 50;
 
 /// A modifier of a key press step. Playback uses the left key.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -414,7 +418,7 @@ impl InputStep {
                 if char_delay_ms
                     .is_some_and(|delay| delay > crate::schema_v2::JSON_SAFE_UNSIGNED_INTEGER_MAX)
                 {
-                    return Err("the wait between characters is too long".into());
+                    return Err("the wait after each character is too long".into());
                 }
                 Ok(())
             }

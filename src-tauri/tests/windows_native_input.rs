@@ -281,7 +281,7 @@ fn native_harness_types_text_double_clicks_and_presses_a_key() {
                 enabled: true,
                 delay_ms: 100,
                 text: text.into(),
-                char_delay_ms: Some(10),
+                char_delay_ms: None,
             },
             InputStep::KeyPress {
                 id: new_step_id(),

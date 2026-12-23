@@ -1,5 +1,6 @@
 import { useState } from "react";
 import {
+  DEFAULT_CHAR_DELAY_MS,
   KEY_CHOICES,
   KEY_MODIFIERS,
   MAX_TYPED_CHARACTERS,
@@ -65,15 +66,15 @@ function TypeTextFields({ step, disabled, onChange }: {
   return (
     <>
       <label className="field">
-        <span>Wait between characters (ms)</span>
-        <input type="number" min="0" placeholder="0" value={step.charDelayMs ?? ""} disabled={disabled} onChange={(event) => changeDelay(event.target.value)} />
+        <span>Wait after each character (ms)</span>
+        <input type="number" min="0" placeholder={String(DEFAULT_CHAR_DELAY_MS)} value={step.charDelayMs ?? ""} disabled={disabled} onChange={(event) => changeDelay(event.target.value)} />
       </label>
       <label className="field step-editor-wide">
         <span>Text to type</span>
         <textarea value={step.text} maxLength={MAX_TYPED_CHARACTERS * 2} disabled={disabled} aria-describedby="type-text-help" onChange={(event) => onChange({ ...step, text: event.target.value })} />
       </label>
       <p className="playback-help step-editor-wide" id="type-text-help">
-        A new line presses Enter and a tab presses Tab. The text is saved in the macro as readable text, so do not enter passwords.
+        A new line presses Enter and a tab presses Tab. Some apps lose characters when the wait is shorter than {DEFAULT_CHAR_DELAY_MS} ms. The text is saved in the macro as readable text, so do not enter passwords.
       </p>
     </>
   );

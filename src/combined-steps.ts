@@ -4,6 +4,8 @@ import type { InputStep, KeyModifier, MouseButton } from "./types";
 export type CombinedStep = Extract<InputStep, { type: "typeText" | "click" | "keyPress" }>;
 
 export const MAX_TYPED_CHARACTERS = 10_000;
+/** Mirrors the native default. Shorter waits lost characters in Notepad. */
+export const DEFAULT_CHAR_DELAY_MS = 50;
 export const KEY_MODIFIERS: readonly KeyModifier[] = ["ctrl", "shift", "alt", "win"];
 const MOUSE_BUTTONS: readonly MouseButton[] = ["left", "right", "middle", "x1", "x2"];
 const FIELDS: Record<CombinedStep["type"], readonly string[]> = {
@@ -42,7 +44,7 @@ export function validateCombinedStep(step: CombinedStep): string | null {
       return "Text to type contains an unsupported character.";
     }
     if (step.charDelayMs !== undefined && !wholeNumber(step.charDelayMs, 0, Number.MAX_SAFE_INTEGER)) {
-      return "Wait between characters must be a non-negative whole number.";
+      return "Wait after each character must be a non-negative whole number.";
     }
     return null;
   }
@@ -121,9 +123,9 @@ export function typedTextSummary(text: string): string {
 /** The planned waits inside a step, after its own wait before the step. */
 export function waitsInsideStepMs(step: { type: string }): bigint {
   if (step.type !== "typeText") return 0n;
-  const { text, charDelayMs } = step as Extract<InputStep, { type: "typeText" }>;
-  if (charDelayMs === undefined || !wholeNumber(charDelayMs, 0, Number.MAX_SAFE_INTEGER)) return 0n;
-  return BigInt(charDelayMs) * BigInt(Math.max(0, [...text].length - 1));
+  const { text, charDelayMs = DEFAULT_CHAR_DELAY_MS } = step as Extract<InputStep, { type: "typeText" }>;
+  if (!wholeNumber(charDelayMs, 0, Number.MAX_SAFE_INTEGER)) return 0n;
+  return BigInt(charDelayMs) * BigInt([...text].length);
 }
 
 /** The key or button that a press releases again, as `heldInputAction` identifies it. */

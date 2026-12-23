@@ -520,7 +520,7 @@ export type InputStep =
       enabled: boolean;
       delayMs: number;
       text: string;
-      /** Wait between two characters. Left out when there is none. */
+      /** Wait after each character. Left out for the default wait. */
       charDelayMs?: number;
     }
   | {

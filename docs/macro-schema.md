@@ -155,8 +155,10 @@ has one, but does not load it, and refuses to import it.
 
 - `text` has 1 to 10,000 characters. A line feed presses Enter and a tab presses
   Tab; any other control character is refused.
-- `charDelayMs` is the wait between two characters. It is optional, is left out
-  when unset, and fixed timing does not replace it.
+- `charDelayMs` is the wait after each character, including the last. It is
+  optional and left out when unset, which means 50 ms. Shorter waits, down to
+  `0`, are accepted, but some apps then lose or repeat characters. Fixed timing
+  does not replace this wait.
 - `clicks` is `1` or `2`.
 - `modifiers` lists `ctrl`, `shift`, `alt` and `win` in the order they go down,
   each at most once. Playback uses the left keys. A modifier that an earlier step

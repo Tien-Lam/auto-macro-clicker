@@ -257,7 +257,7 @@ export function simulateMacroPreview(macro: DiagnosticMacro, rawPlan: VisualPlan
         const waits = waitsInsideStepMs(step);
         if (waits > 0n) {
           if (budget()) return finish("truncated", "Preview event budget reached while text is typed; later behavior is unknown.");
-          if (wait(waits, "wait", `Waits between typed characters ${waits} ms`, at)) return finish("durationLimit", "Scheduled active-time cap interrupted typing.");
+          if (wait(waits, "wait", `Waits after typed characters ${waits} ms`, at)) return finish("durationLimit", "Scheduled active-time cap interrupted typing.");
         }
       }
       cursor++;

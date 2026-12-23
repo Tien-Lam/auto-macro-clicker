@@ -61,7 +61,8 @@ duplication keeps saved visual conditions; unsaved condition drafts are not
 copied. Review the target and coordinates before running a duplicate.
 
 A **Type text** step types its characters whatever the keyboard layout is, with an
-optional wait between them. A new line presses Enter and a tab presses Tab. The
+wait after each one: 50 ms unless you set another. Shorter waits are faster, but
+some apps, such as Notepad, then lose or repeat characters. A new line presses Enter and a tab presses Tab. The
 text is stored and exported as readable text, so do not use it for passwords.
 Some games and remote desktops ignore typed characters; use key steps there. A
 **Key press** step cannot be set to `Ctrl+Alt+Esc`, which stays reserved. The

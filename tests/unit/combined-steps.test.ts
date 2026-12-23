@@ -74,11 +74,13 @@ describe("typing, click and key press steps", () => {
     expect(await parseRecoverySnapshot(encodeRecoverySnapshot(entries))).toEqual(entries);
   });
 
-  it("counts the waits between characters in the estimate and the preview", () => {
+  it("counts the waits after characters in the estimate and the preview", () => {
     const profile = macro(text({ text: "a😀c", charDelayMs: 20, delayMs: 5 }));
-    expect(analyzeMacroDiagnostics(profile).duration.perRunMs).toBe(45);
+    expect(analyzeMacroDiagnostics(profile).duration.perRunMs).toBe(65);
     const preview = simulateMacroPreview(profile, plan(profile));
-    expect(preview.elapsedMs).toBe("45");
+    expect(preview.elapsedMs).toBe("65");
+    expect(analyzeMacroDiagnostics(macro(text())).duration.perRunMs).toBe(150);
+    expect(analyzeMacroDiagnostics(macro(text({ charDelayMs: 0 }))).duration.perRunMs).toBe(0);
     expect(preview.events.map(({ kind }) => kind)).toEqual(["stepDelay", "action", "wait", "runEnd"]);
     profile.playback.durationMs = 30;
     expect(simulateMacroPreview(profile, plan(profile))).toMatchObject({ status: "durationLimit", elapsedMs: "30" });

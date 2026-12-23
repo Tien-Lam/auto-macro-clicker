@@ -13,7 +13,7 @@ use tauri::{AppHandle, Emitter};
 use crate::{
     model::{
         new_step_id, InputStep, KeyCodes, KeyModifier, MacroProfile, MouseButton, PlaybackConfig,
-        PlaybackState, PlaybackStatus, TimingMode,
+        PlaybackState, PlaybackStatus, TimingMode, DEFAULT_CHAR_DELAY_MS,
     },
     platform::{self, DispatchError},
 };
@@ -709,18 +709,7 @@ fn run_profile_inner<M: PlaybackMechanics>(
                 // A pause only ends the run before the first input that follows
                 // a visual condition. Later inputs of the step wait for resume.
                 let mut input_cancel = &step_cancel;
-                for (index, inputs) in presses(step, held_inputs).enumerate() {
-                    if index > 0
-                        && !wait_with_controls(
-                            character_delay(step),
-                            cancel.flag(),
-                            &paused,
-                            &mut clock,
-                            duration_limit,
-                        )
-                    {
-                        return Ok(());
-                    }
+                for inputs in presses(step, held_inputs) {
                     for input in &inputs {
                         let dispatched = dispatch_input_step_if_not_cancelled(
                             input_cancel,
@@ -734,6 +723,19 @@ fn run_profile_inner<M: PlaybackMechanics>(
                             return Ok(());
                         }
                         input_cancel = &cancel;
+                    }
+                    // The wait also follows the last character, because the next
+                    // step could replace it.
+                    if let InputStep::TypeText { char_delay_ms, .. } = step {
+                        if !wait_with_controls(
+                            char_delay_ms.unwrap_or(DEFAULT_CHAR_DELAY_MS),
+                            cancel.flag(),
+                            &paused,
+                            &mut clock,
+                            duration_limit,
+                        ) {
+                            return Ok(());
+                        }
                     }
                 }
             }
@@ -774,13 +776,6 @@ fn presses<'a>(
             Box::new(std::iter::once(key_press_inputs(step, held_inputs)))
         }
         _ => Box::new(std::iter::once(vec![step.clone()])),
-    }
-}
-
-fn character_delay(step: &InputStep) -> u64 {
-    match step {
-        InputStep::TypeText { char_delay_ms, .. } => char_delay_ms.unwrap_or(0),
-        _ => 0,
     }
 }
 
@@ -1676,6 +1671,24 @@ mod tests {
             "nothing is typed while playback is paused"
         );
         assert_eq!(*calls.lock(), ["focus", "dispatch:a", "dispatch:b"]);
+    }
+
+    #[test]
+    fn every_character_is_followed_by_the_default_wait_when_none_is_set() {
+        for (delay, characters_wait) in [(None, true), (Some(0), false)] {
+            let started = Instant::now();
+            let (result, _, calls) = run_steps(
+                vec![type_text("ab", delay)],
+                InjectedPlaybackMechanics::failing_on(usize::MAX),
+                |_, _| Ok(()),
+            );
+            result.unwrap();
+            assert_eq!(calls, ["dispatch:a", "dispatch:b"]);
+            assert_eq!(
+                started.elapsed() >= Duration::from_millis(2 * DEFAULT_CHAR_DELAY_MS),
+                characters_wait
+            );
+        }
     }
 
     #[test]
