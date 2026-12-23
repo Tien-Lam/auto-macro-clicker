@@ -271,8 +271,10 @@ refuses them.
   same offset, and so do the presses of a double-click. Other moves and wheel
   steps stay exact. With `useCurrentPosition` the pointer is still off by the last
   distance when the user moves it, so the next click can land up to twice the
-  distance from where the user leaves it. This does not add up. After a jump by
-  touch or pen, the next click can likewise be centred up to the distance away.
+  distance from where the user leaves it. This does not add up. Touch, a pen,
+  remote desktop or another program can set an exact position instead of moving
+  the pointer from where it is. The clicks are then centred up to the distance
+  away from that position, until the pointer moves again.
   The app moves the pointer right before each such press. A jump by touch, pen or
   another program at that moment can occasionally be undone while clicking goes
   on at the old place. Moving the pointer off the target again or pressing
