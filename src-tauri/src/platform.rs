@@ -532,14 +532,16 @@ pub(crate) fn pointer_position() -> Result<(i32, i32), String> {
 }
 
 /// Like `play_step`, for a pointer action whose position came from the pointer
-/// itself. The user may be moving it, so that is not a reason to refuse.
+/// itself. The user may be moving it, so that is not a reason to refuse. `seen`
+/// is where the pointer was then, and becomes where it was at dispatch.
 #[cfg(windows)]
 pub(crate) fn play_step_at_pointer(
     target: &TargetSpec,
     step: &InputStep,
+    seen: &mut (i32, i32),
     is_cancelled: &dyn Fn() -> bool,
 ) -> Result<bool, DispatchError> {
-    selected::play_step_at_pointer(target, step, is_cancelled)
+    selected::play_step_at_pointer(target, step, seen, is_cancelled)
         .map_err(DispatchError::definitely_not_dispatched)
 }
 
@@ -547,6 +549,7 @@ pub(crate) fn play_step_at_pointer(
 pub(crate) fn play_step_at_pointer(
     target: &TargetSpec,
     step: &InputStep,
+    _seen: &mut (i32, i32),
     is_cancelled: &dyn Fn() -> bool,
 ) -> Result<bool, DispatchError> {
     play_step(target, step, is_cancelled)

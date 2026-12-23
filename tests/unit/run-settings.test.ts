@@ -73,6 +73,10 @@ describe("optional run settings", () => {
     expect(count(...click(), ...click(501))).toBe(2);
     expect(count(...click(), ...click(0, 50))).toBe(2);
     expect(count(createInputStep("keyDown"), ...click(), createInputStep("keyUp"), createInputStep("mouseMove"))).toBe(1);
+    const clickStep = (clicks: 1 | 2) => ({ ...createInputStep("click"), clicks }) as InputStep;
+    expect(count(clickStep(1), clickStep(1), clickStep(1))).toBe(2);
+    expect(count(clickStep(1), clickStep(2), clickStep(1))).toBe(3);
+    expect(count(createInputStep("typeText"), createInputStep("keyPress"))).toBe(2);
     expect(randomDelaysPerRun(macro({}, ...click()))).toBe(0);
   });
 });

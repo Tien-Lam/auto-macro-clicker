@@ -86,6 +86,11 @@ struct PointerPlacement {
     placed: Point,
 }
 
+struct PendingClick {
+    point: Point,
+    is_press: bool,
+}
+
 /// Applies the optional settings to one playback.
 pub(crate) struct RunVariation<R> {
     use_current_position: bool,
@@ -96,8 +101,10 @@ pub(crate) struct RunVariation<R> {
     held: Vec<HeldButton>,
     last_press: Option<Press>,
     pointer: Option<PointerPlacement>,
-    /// The point of a click that was just placed and not read back yet.
-    settling: Option<Point>,
+    /// Where the pointer should be when the placed step is dispatched.
+    expected: Option<Point>,
+    /// A placed press or its release that is not dispatched yet.
+    pending: Option<PendingClick>,
 }
 
 impl<R: FnMut(u64) -> u64> RunVariation<R> {
@@ -110,17 +117,21 @@ impl<R: FnMut(u64) -> u64> RunVariation<R> {
             held: Vec::new(),
             last_press: None,
             pointer: None,
-            settling: None,
+            expected: None,
+            pending: None,
         }
-    }
-
-    pub(crate) fn uses_current_position(&self) -> bool {
-        self.use_current_position
     }
 
     /// Every run gets a new position, however short the wait between runs is.
     pub(crate) fn begin_run(&mut self) {
         self.last_press = None;
+    }
+
+    /// A step that is a whole double-click never pairs with an earlier click.
+    pub(crate) fn begin_step(&mut self, step: &InputStep) {
+        if matches!(step, InputStep::Click { clicks: 2, .. }) {
+            self.last_press = None;
+        }
     }
 
     /// The random wait to add before `step`. Only a new key or button press
@@ -136,8 +147,10 @@ impl<R: FnMut(u64) -> u64> RunVariation<R> {
             return 0;
         }
         let is_new_press = match step {
-            InputStep::KeyDown { .. } => true,
-            InputStep::MouseDown { button, x, y, .. } => {
+            InputStep::KeyDown { .. } | InputStep::KeyPress { .. } | InputStep::TypeText { .. } => {
+                true
+            }
+            InputStep::MouseDown { button, x, y, .. } | InputStep::Click { button, x, y, .. } => {
                 let press_at = now.saturating_add(Duration::from_millis(planned_delay_ms));
                 self.double_click_offset(*button, (*x, *y), press_at)
                     .is_none()
@@ -158,6 +171,8 @@ impl<R: FnMut(u64) -> u64> RunVariation<R> {
         now: Duration,
         pointer: impl FnOnce() -> Result<Point, String>,
     ) -> Result<Option<InputStep>, String> {
+        self.expected = None;
+        self.pending = None;
         if !self.use_current_position && self.radius_px == 0 {
             return Ok(None);
         }
@@ -175,7 +190,9 @@ impl<R: FnMut(u64) -> u64> RunVariation<R> {
                     .or(double_click_offset)
                     .unwrap_or_else(|| self.random_offset());
                 let base = if self.use_current_position {
-                    self.anchor(pointer()?)
+                    let actual = pointer()?;
+                    self.expected = Some(actual);
+                    self.anchor(actual)
                 } else {
                     recorded
                 };
@@ -198,7 +215,10 @@ impl<R: FnMut(u64) -> u64> RunVariation<R> {
                         anchor: base,
                         placed: point,
                     });
-                    self.settling = Some(point);
+                    self.pending = Some(PendingClick {
+                        point,
+                        is_press: true,
+                    });
                 }
                 point
             }
@@ -210,15 +230,32 @@ impl<R: FnMut(u64) -> u64> RunVariation<R> {
                     .map(|index| self.held.remove(index));
                 match held {
                     Some(held) if self.use_current_position => {
-                        self.settling = Some(held.point);
+                        // After a jump during the press, only its point is known.
+                        self.expected = Some(
+                            self.pointer
+                                .as_ref()
+                                .map_or(held.point, |pointer| pointer.placed),
+                        );
+                        self.pending = Some(PendingClick {
+                            point: held.point,
+                            is_press: false,
+                        });
                         held.point
                     }
                     Some(held) => offset_point((*x, *y), held.offset),
-                    None if self.use_current_position => pointer()?,
+                    None if self.use_current_position => {
+                        let actual = pointer()?;
+                        self.expected = Some(actual);
+                        actual
+                    }
                     None => return Ok(None),
                 }
             }
-            InputStep::Wheel { .. } if self.use_current_position => pointer()?,
+            InputStep::Wheel { .. } if self.use_current_position => {
+                let actual = pointer()?;
+                self.expected = Some(actual);
+                actual
+            }
             InputStep::MouseMove { x, y, .. } | InputStep::Wheel { x, y, .. } => {
                 // A drag moves as a whole, so its path keeps the press offset.
                 let Some(held) = self.held.last() else {
@@ -226,24 +263,50 @@ impl<R: FnMut(u64) -> u64> RunVariation<R> {
                 };
                 offset_point((*x, *y), held.offset)
             }
-            InputStep::KeyDown { .. } | InputStep::KeyUp { .. } | InputStep::Wait { .. } => {
-                return Ok(None)
-            }
+            // Playback splits a click step into presses and releases first.
+            InputStep::Click { .. }
+            | InputStep::KeyDown { .. }
+            | InputStep::KeyUp { .. }
+            | InputStep::KeyPress { .. }
+            | InputStep::TypeText { .. }
+            | InputStep::Wait { .. } => return Ok(None),
         };
         Ok(Some(at_point(step.clone(), point)))
     }
 
-    /// Records where the pointer really is after a step. A screen edge can stop
-    /// a click short by up to the random distance, which must not look as if the
-    /// user had moved the pointer. Any other difference is the user's.
-    pub(crate) fn pointer_settled(&mut self, actual: Point) {
-        let Some(point) = self.settling.take() else {
+    /// Where the pointer should be now, for a step placed at the pointer.
+    pub(crate) fn expected_pointer(&self) -> Option<Point> {
+        self.expected
+    }
+
+    /// Follows the pointer after a step that was placed at it. The user had it
+    /// at `seen` just before the input, and it is at `settled` after it.
+    ///
+    /// A screen edge can stop a click short by up to the random distance, which
+    /// must not look as if the user had moved the pointer.
+    pub(crate) fn dispatched(&mut self, seen: Point, settled: Point) {
+        let (Some(expected), Some(pending)) = (self.expected.take(), self.pending.take()) else {
             return;
         };
-        if !within(actual, point, self.radius_px.max(1)) {
+        let moved = difference(seen, expected);
+        if let Some(pointer) = &mut self.pointer {
+            pointer.anchor = offset_point(pointer.anchor, moved);
+        }
+        let left_at = if pending.is_press {
+            let point = offset_point(pending.point, moved);
+            if let Some(held) = self.held.last_mut() {
+                held.point = point;
+            }
+            point
+        } else if moved == (0, 0) {
+            pending.point
+        } else {
+            seen
+        };
+        if !within(settled, left_at, self.radius_px.max(1)) {
             self.pointer = None;
         } else if let Some(pointer) = &mut self.pointer {
-            pointer.placed = actual;
+            pointer.placed = settled;
         }
     }
 
@@ -253,11 +316,7 @@ impl<R: FnMut(u64) -> u64> RunVariation<R> {
         let Some(pointer) = &self.pointer else {
             return actual;
         };
-        let moved = (
-            actual.0.saturating_sub(pointer.placed.0),
-            actual.1.saturating_sub(pointer.placed.1),
-        );
-        offset_point(pointer.anchor, moved)
+        offset_point(pointer.anchor, difference(actual, pointer.placed))
     }
 
     fn double_click_offset(
@@ -311,6 +370,32 @@ fn offset_point(point: Point, offset: Point) -> Point {
         point.0.saturating_add(offset.0),
         point.1.saturating_add(offset.1),
     )
+}
+
+fn difference(left: Point, right: Point) -> Point {
+    (
+        left.0.saturating_sub(right.0),
+        left.1.saturating_sub(right.1),
+    )
+}
+
+/// Adapts a step placed at the pointer to a movement from `seen` to `actual`
+/// since then. A press or scroll moves along. A release stays at its press, and
+/// the second value is where the pointer must go back to after it.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub(crate) fn follow_pointer(
+    step: &InputStep,
+    seen: Point,
+    actual: Point,
+) -> (InputStep, Option<Point>) {
+    let moved = difference(actual, seen);
+    match step {
+        InputStep::MouseUp { .. } => (step.clone(), (moved != (0, 0)).then_some(actual)),
+        InputStep::MouseDown { x, y, .. } | InputStep::Wheel { x, y, .. } => {
+            (at_point(step.clone(), offset_point((*x, *y), moved)), None)
+        }
+        _ => (step.clone(), None),
+    }
 }
 
 fn at_point(mut step: InputStep, point: Point) -> InputStep {
@@ -389,6 +474,12 @@ mod tests {
             .unwrap()
             .unwrap_or_else(|| step.clone());
         point(&step)
+    }
+
+    /// Ends a step during which the user did not move the pointer.
+    fn settled<R: FnMut(u64) -> u64>(variation: &mut RunVariation<R>, actual: Point) {
+        let seen = variation.expected_pointer().unwrap_or(actual);
+        variation.dispatched(seen, actual);
     }
 
     #[test]
@@ -505,7 +596,7 @@ mod tests {
             assert_eq!(press, (103, 103));
             // The release goes to the press even if the user moved meanwhile.
             assert_eq!(placed(&mut variation, &up(0, 0), 0, (400, 400)), press);
-            variation.pointer_settled(press);
+            settled(&mut variation, press);
             pointer = press;
         }
         variation.begin_run();
@@ -524,7 +615,7 @@ mod tests {
             let mut variation = RunVariation::new(&settings, |max| max / 2);
             placed(&mut variation, &down(0, 0), 0, (100, 100));
             placed(&mut variation, &up(0, 0), 0, (100, 100));
-            variation.pointer_settled((100, 100));
+            settled(&mut variation, (100, 100));
             let wheel = InputStep::Wheel {
                 id: new_step_id(),
                 enabled: true,
@@ -534,7 +625,7 @@ mod tests {
                 y: 0,
             };
             assert_eq!(placed(&mut variation, &wheel, 9, (900, 700)), (900, 700));
-            variation.pointer_settled((900, 700));
+            settled(&mut variation, (900, 700));
             let click = placed(&mut variation, &down(0, 0), 900, (900, 700));
             assert_eq!(click, (900, 700));
         }
@@ -558,7 +649,7 @@ mod tests {
                 pointer.0 += 1;
                 let press = placed(&mut variation, &down(0, 0), 0, pointer);
                 assert!(within(press, (100 + moved, 100), 3), "{press:?} at {moved}");
-                variation.pointer_settled(press);
+                settled(&mut variation, press);
                 pointer = press;
             }
         }
@@ -578,7 +669,7 @@ mod tests {
             let press = placed(&mut variation, &down(0, 0), 0, pointer);
             assert_eq!(press, (click * 60 + 3, 3));
             placed(&mut variation, &up(0, 0), 0, press);
-            variation.pointer_settled(press);
+            settled(&mut variation, press);
             pointer = (press.0 + 60, press.1);
         }
 
@@ -591,7 +682,7 @@ mod tests {
             assert_eq!(placed(&mut variation, &down(0, 0), 0, pointer), (50, 50));
             placed(&mut variation, &up(0, 0), 0, pointer);
             pointer = (49, 49);
-            variation.pointer_settled(pointer);
+            settled(&mut variation, pointer);
         }
     }
 
@@ -601,7 +692,7 @@ mod tests {
         let mut variation = RunVariation::new(&settings, |max| max);
         placed(&mut variation, &down(0, 0), 0, (100, 100));
         placed(&mut variation, &up(0, 0), 0, (100, 100));
-        variation.pointer_settled((140, 100));
+        settled(&mut variation, (140, 100));
         assert_eq!(
             placed(&mut variation, &down(0, 0), 0, (140, 100)),
             (140, 100)
@@ -617,7 +708,7 @@ mod tests {
         let mut variation = RunVariation::new(&settings, |max| max / 2 - 3);
         assert_eq!(placed(&mut variation, &down(0, 0), 0, (1, 50)), (-2, 47));
         placed(&mut variation, &up(0, 0), 0, (0, 47));
-        variation.pointer_settled((0, 47));
+        settled(&mut variation, (0, 47));
         variation.begin_run();
         assert_eq!(placed(&mut variation, &down(0, 0), 0, (0, 47)), (-2, 47));
     }

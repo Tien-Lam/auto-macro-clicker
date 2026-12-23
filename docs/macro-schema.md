@@ -141,6 +141,37 @@ Version 1 stores:
 - notes
 - created and updated timestamps as RFC 3339 text; an entry with any other form is kept but not loaded
 
+### Typing, click and key press steps
+
+These steps were added after 1.1.0 and keep `schemaVersion: 1`. A macro without
+them is still written in the 1.1.0 form. Version 1.1.0 keeps a stored macro that
+has one, but does not load it, and refuses to import it.
+
+```json
+{ "type": "typeText", "id": "a", "enabled": true, "delayMs": 0, "text": "Hello", "charDelayMs": 20 }
+{ "type": "click", "id": "b", "enabled": true, "delayMs": 0, "button": "left", "clicks": 2, "x": 40, "y": 60 }
+{ "type": "keyPress", "id": "c", "enabled": true, "delayMs": 0, "vk": 83, "scanCode": 0, "extended": false, "label": "S", "modifiers": ["ctrl"] }
+```
+
+- `text` has 1 to 10,000 characters. A line feed presses Enter and a tab presses
+  Tab; any other control character is refused.
+- `charDelayMs` is the wait after each character, including the last. It is
+  optional and left out when unset, which means 50 ms. Shorter waits, down to
+  `0`, are accepted, but some apps then lose or repeat characters. Fixed timing
+  does not replace this wait.
+- `clicks` is `1` or `2`.
+- `modifiers` lists `ctrl`, `shift`, `alt` and `win` in the order they go down,
+  each at most once. Playback uses the left keys. A modifier that an earlier step
+  already holds is not pressed again and stays held afterwards.
+- `Ctrl+Alt+Esc` is refused, also with more modifiers.
+- Every other field is required, and unknown fields are refused. An import does
+  not correct a value; it only gives each step a new `id`.
+
+Playback splits each step into single inputs. Every input gets its own target
+check, stop check and held-input tracking. A character is pressed and released in
+one call. Pausing and the stop-after limit take effect between characters, not
+between the inputs of one click or key press.
+
 ## Import Rules
 
 - Missing `schemaVersion` is treated as legacy version 1 and normalized before saving.
@@ -174,6 +205,7 @@ These rules keep exports forward-compatible without letting unknown future data 
 - `vk`: `0` to `65535`
 - `scanCode`: `0` to `65535`
 - `processId`, `repeatCount`: `0` to `4294967295`
+- `charDelayMs`: `0` to `Number.MAX_SAFE_INTEGER`
 - mouse `x`, `y`, and wheel `delta`: `-2147483648` to `2147483647`
 - `randomRadiusPx`: `0` to `1000`
 - `hwnd`, `delayMs`, `durationMs`, `initialDelayMs`, `repeatDelayMs`, `fixedStepDelayMs`, and `randomDelayMs`: `0` to `Number.MAX_SAFE_INTEGER`
@@ -197,12 +229,16 @@ refuses them.
 
 - `runUntilStopped`: repeat with no end. `repeatCount` stays in the file but is
   not used. `durationMs` still ends the run. `repeatDelayMs` must be at least 10.
+  It is a wait between runs, and the checks before each input add time, so short
+  intervals run slower than the number suggests.
 - `useCurrentPosition`: button and wheel steps act where the pointer is, not at
-  their `x` and `y`. The release goes to the position of its press. Enabled
+  their `x` and `y`. The release goes to the position of its press, and the
+  pointer then goes back to where the user moved it in between. Enabled
   `mouseMove` steps cannot run together with this setting.
 - `randomDelayMs`: the longest random extra wait, drawn again before each new key
   or button press. There is none before a release, while any input is held, or
-  before the next press of a double-click. The extra wait counts as active time.
+  before the next press of a double-click. A `typeText`, `keyPress` or `click` step
+  gets at most one, before the step. The extra wait counts as active time.
 - `randomRadiusPx`: the furthest that a click can land from its position, drawn
   again for each click. A press, its release and any drag between them use the
   same offset, and so do the presses of a double-click. Other moves and wheel

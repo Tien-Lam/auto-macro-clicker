@@ -12,8 +12,8 @@ use tauri::{AppHandle, Emitter};
 
 use crate::{
     model::{
-        new_step_id, InputStep, MacroProfile, MouseButton, PlaybackConfig, PlaybackState,
-        PlaybackStatus, TimingMode,
+        new_step_id, InputStep, KeyCodes, KeyModifier, MacroProfile, MouseButton, PlaybackConfig,
+        PlaybackState, PlaybackStatus, TimingMode, DEFAULT_CHAR_DELAY_MS,
     },
     platform::{self, DispatchError},
     run_settings::{ensure_runnable, random_up_to, RunVariation},
@@ -499,14 +499,16 @@ trait PlaybackMechanics {
     fn pointer_position(&self) -> Result<(i32, i32), String> {
         platform::pointer_position()
     }
-    /// Dispatches a step whose position came from `pointer_position`.
+    /// Dispatches a step whose position came from `pointer_position`. `seen` is
+    /// where the pointer was then, and becomes where the user had it at dispatch.
     fn dispatch_at_pointer(
         &self,
         target: &crate::model::TargetSpec,
         step: &InputStep,
+        seen: &mut (i32, i32),
         is_cancelled: &dyn Fn() -> bool,
     ) -> Result<bool, DispatchError> {
-        platform::play_step_at_pointer(target, step, is_cancelled)
+        platform::play_step_at_pointer(target, step, seen, is_cancelled)
     }
 }
 
@@ -656,6 +658,7 @@ fn run_profile_inner<M: PlaybackMechanics>(
                 break;
             }
 
+            variation.begin_step(step);
             let planned_delay_ms = planned_step_delay(&profile.playback, step);
             let delay_ms = planned_delay_ms.saturating_add(variation.extra_delay(
                 step,
@@ -729,25 +732,45 @@ fn run_profile_inner<M: PlaybackMechanics>(
                     return Ok(());
                 }
             } else {
-                let placed =
-                    variation.place(step, clock.tick(paused.load(Ordering::SeqCst)), || {
-                        mechanics.pointer_position()
-                    })?;
-                let at_pointer = placed.is_some() && variation.uses_current_position();
-                let dispatched = dispatch_input_step_if_not_cancelled(
-                    &step_cancel,
-                    &profile.target,
-                    placed.as_ref().unwrap_or(step),
-                    at_pointer,
-                    mechanics,
-                    held_inputs,
-                    before_input,
-                )?;
-                if !dispatched {
-                    return Ok(());
-                }
-                if at_pointer {
-                    variation.pointer_settled(mechanics.pointer_position()?);
+                // A pause only ends the run before the first input that follows
+                // a visual condition. Later inputs of the step wait for resume.
+                let mut input_cancel = &step_cancel;
+                for inputs in presses(step, held_inputs) {
+                    for input in &inputs {
+                        let now = clock.tick(paused.load(Ordering::SeqCst));
+                        let placed =
+                            variation.place(input, now, || mechanics.pointer_position())?;
+                        let mut pointer = variation.expected_pointer();
+                        let dispatched = dispatch_input_step_if_not_cancelled(
+                            input_cancel,
+                            &profile.target,
+                            placed.as_ref().unwrap_or(input),
+                            pointer.as_mut(),
+                            mechanics,
+                            held_inputs,
+                            before_input,
+                        )?;
+                        if !dispatched {
+                            return Ok(());
+                        }
+                        if let Some(seen) = pointer {
+                            variation.dispatched(seen, mechanics.pointer_position()?);
+                        }
+                        input_cancel = &cancel;
+                    }
+                    // The wait also follows the last character, because the next
+                    // step could replace it.
+                    if let InputStep::TypeText { char_delay_ms, .. } = step {
+                        if !wait_with_controls(
+                            char_delay_ms.unwrap_or(DEFAULT_CHAR_DELAY_MS),
+                            cancel.flag(),
+                            &paused,
+                            &mut clock,
+                            duration_limit,
+                        ) {
+                            return Ok(());
+                        }
+                    }
                 }
             }
             cursor += 1;
@@ -775,6 +798,170 @@ fn run_profile_inner<M: PlaybackMechanics>(
     Ok(())
 }
 
+/// Splits a step into the single inputs that the backend accepts, so that each
+/// one gets its own target check, stop check and held-input tracking. Playback
+/// can pause between two groups, but not inside one.
+fn presses<'a>(
+    step: &'a InputStep,
+    held_inputs: &[HeldInput],
+) -> Box<dyn Iterator<Item = Vec<InputStep>> + 'a> {
+    match step {
+        InputStep::TypeText { text, .. } => Box::new(
+            text.chars()
+                .map(move |character| character_inputs(step, character)),
+        ),
+        InputStep::Click { .. } => Box::new(std::iter::once(click_inputs(step))),
+        InputStep::KeyPress { .. } => {
+            Box::new(std::iter::once(key_press_inputs(step, held_inputs)))
+        }
+        _ => Box::new(std::iter::once(vec![step.clone()])),
+    }
+}
+
+fn key_input(step_id: &str, key: KeyCodes, label: &str, down: bool) -> InputStep {
+    let (id, enabled, delay_ms) = (step_id.to_string(), true, 0);
+    let KeyCodes {
+        vk,
+        scan_code,
+        extended,
+    } = key;
+    let label = label.to_string();
+    if down {
+        InputStep::KeyDown {
+            id,
+            enabled,
+            delay_ms,
+            vk,
+            scan_code,
+            extended,
+            label,
+        }
+    } else {
+        InputStep::KeyUp {
+            id,
+            enabled,
+            delay_ms,
+            vk,
+            scan_code,
+            extended,
+            label,
+        }
+    }
+}
+
+/// The inputs that type one character of a text step. Line breaks and tabs are
+/// keys, because apps do not expect them as characters.
+fn character_inputs(step: &InputStep, character: char) -> Vec<InputStep> {
+    let (vk, scan_code, label) = match character {
+        '\n' => (0x0D, 0x1C, "Enter"),
+        '\t' => (0x09, 0x0F, "Tab"),
+        _ => {
+            return vec![InputStep::TypeText {
+                id: step.id().to_string(),
+                enabled: true,
+                delay_ms: 0,
+                text: character.to_string(),
+                char_delay_ms: None,
+            }]
+        }
+    };
+    let key = KeyCodes {
+        vk,
+        scan_code,
+        extended: false,
+    };
+    [true, false]
+        .map(|down| key_input(step.id(), key, label, down))
+        .into()
+}
+
+fn click_inputs(step: &InputStep) -> Vec<InputStep> {
+    let InputStep::Click {
+        id,
+        button,
+        clicks,
+        x,
+        y,
+        ..
+    } = step
+    else {
+        return Vec::new();
+    };
+    (0..*clicks)
+        .flat_map(|_| {
+            [
+                InputStep::MouseDown {
+                    id: id.clone(),
+                    enabled: true,
+                    delay_ms: 0,
+                    button: *button,
+                    x: *x,
+                    y: *y,
+                },
+                InputStep::MouseUp {
+                    id: id.clone(),
+                    enabled: true,
+                    delay_ms: 0,
+                    button: *button,
+                    x: *x,
+                    y: *y,
+                },
+            ]
+        })
+        .collect()
+}
+
+/// A modifier that an earlier step already holds is used as it is, and stays
+/// held for the steps that follow.
+fn key_press_inputs(step: &InputStep, held_inputs: &[HeldInput]) -> Vec<InputStep> {
+    let InputStep::KeyPress {
+        id,
+        vk,
+        scan_code,
+        extended,
+        label,
+        modifiers,
+        ..
+    } = step
+    else {
+        return Vec::new();
+    };
+    let is_held = |modifier: &KeyModifier| {
+        held_inputs.iter().any(|input| {
+            matches!(
+                input,
+                HeldInput::Key { vk, scan_code, extended, .. }
+                    if modifier.is_key(KeyCodes {
+                        vk: *vk,
+                        scan_code: *scan_code,
+                        extended: *extended,
+                    })
+            )
+        })
+    };
+    let mut keys: Vec<_> = modifiers
+        .iter()
+        .filter(|modifier| !is_held(modifier))
+        .map(|modifier| (modifier.codes(), modifier.label()))
+        .collect();
+    keys.push((
+        KeyCodes {
+            vk: *vk,
+            scan_code: *scan_code,
+            extended: *extended,
+        },
+        label.as_str(),
+    ));
+    let downs = keys
+        .iter()
+        .map(|(key, label)| key_input(id, *key, label, true));
+    let ups = keys
+        .iter()
+        .rev()
+        .map(|(key, label)| key_input(id, *key, label, false));
+    downs.chain(ups).collect()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum HeldInput {
     Key {
@@ -788,6 +975,8 @@ enum HeldInput {
         x: i32,
         y: i32,
     },
+    /// A typed character whose release Windows did not accept.
+    Character(String),
 }
 
 impl HeldInput {
@@ -815,6 +1004,13 @@ impl HeldInput {
                 x: *x,
                 y: *y,
             },
+            Self::Character(text) => InputStep::TypeText {
+                id: new_step_id(),
+                enabled: true,
+                delay_ms: 0,
+                text: text.clone(),
+                char_delay_ms: None,
+            },
         }
     }
 }
@@ -822,16 +1018,15 @@ impl HeldInput {
 fn play_step_with_tracking<M: PlaybackMechanics>(
     target: &crate::model::TargetSpec,
     step: &InputStep,
-    at_pointer: bool,
+    pointer: Option<&mut (i32, i32)>,
     mechanics: &M,
     held_inputs: &mut Vec<HeldInput>,
     cancel: &PlaybackCancel,
 ) -> Result<bool, String> {
     let is_cancelled = || cancel.is_cancelled();
-    let dispatched = if at_pointer {
-        mechanics.dispatch_at_pointer(target, step, &is_cancelled)
-    } else {
-        mechanics.dispatch(target, step, &is_cancelled)
+    let dispatched = match pointer {
+        Some(seen) => mechanics.dispatch_at_pointer(target, step, seen, &is_cancelled),
+        None => mechanics.dispatch(target, step, &is_cancelled),
     };
     match dispatched {
         Ok(true) => {
@@ -852,7 +1047,7 @@ fn dispatch_input_step_if_not_cancelled<M: PlaybackMechanics>(
     cancel: &PlaybackCancel,
     target: &crate::model::TargetSpec,
     step: &InputStep,
-    at_pointer: bool,
+    pointer: Option<&mut (i32, i32)>,
     mechanics: &M,
     held_inputs: &mut Vec<HeldInput>,
     before_input: &mut impl FnMut(&InputStep) -> Result<(), String>,
@@ -875,7 +1070,7 @@ fn dispatch_input_step_if_not_cancelled<M: PlaybackMechanics>(
         return Ok(false);
     }
 
-    play_step_with_tracking(target, step, at_pointer, mechanics, held_inputs, cancel)
+    play_step_with_tracking(target, step, pointer, mechanics, held_inputs, cancel)
 }
 
 fn release_held_step_after_guard_failure<M: PlaybackMechanics>(
@@ -904,7 +1099,9 @@ fn release_step_with_tracking<M: PlaybackMechanics>(
 
 fn reserve_potential_held_input(held_inputs: &mut Vec<HeldInput>, step: &InputStep) -> bool {
     let before = held_inputs.len();
-    if matches!(
+    if let InputStep::TypeText { text, .. } = step {
+        held_inputs.push(HeldInput::Character(text.clone()));
+    } else if matches!(
         step,
         InputStep::KeyDown { .. } | InputStep::MouseDown { .. }
     ) {
@@ -979,7 +1176,14 @@ fn remember_or_forget_held_input(held_inputs: &mut Vec<HeldInput>, step: &InputS
                 )
             });
         }
-        InputStep::MouseMove { .. } | InputStep::Wheel { .. } | InputStep::Wait { .. } => {}
+        // A character is pressed and released in one call, and the other steps
+        // here reach the backend as separate downs and ups.
+        InputStep::MouseMove { .. }
+        | InputStep::Wheel { .. }
+        | InputStep::Wait { .. }
+        | InputStep::TypeText { .. }
+        | InputStep::Click { .. }
+        | InputStep::KeyPress { .. } => {}
     }
 }
 
@@ -1014,7 +1218,10 @@ fn step_releases_held_input(held_inputs: &[HeldInput], step: &InputStep) -> bool
         | InputStep::MouseMove { .. }
         | InputStep::MouseDown { .. }
         | InputStep::Wheel { .. }
-        | InputStep::Wait { .. } => false,
+        | InputStep::Wait { .. }
+        | InputStep::TypeText { .. }
+        | InputStep::Click { .. }
+        | InputStep::KeyPress { .. } => false,
     }
 }
 
@@ -1257,6 +1464,7 @@ mod tests {
     use crate::model::{new_step_id, InputStep, MouseButton};
 
     use super::*;
+    use crate::run_settings::follow_pointer;
 
     struct InjectedPlaybackMechanics {
         calls: Arc<Mutex<Vec<String>>>,
@@ -1342,6 +1550,7 @@ mod tests {
     fn input_label(step: &InputStep) -> &str {
         match step {
             InputStep::KeyDown { label, .. } | InputStep::KeyUp { label, .. } => label,
+            InputStep::TypeText { text, .. } => text,
             _ => "mouse",
         }
     }
@@ -1356,6 +1565,313 @@ mod tests {
             extended: false,
             label: label.into(),
         }
+    }
+
+    fn type_text(text: &str, char_delay_ms: Option<u64>) -> InputStep {
+        InputStep::TypeText {
+            id: "text".into(),
+            enabled: true,
+            delay_ms: 0,
+            text: text.into(),
+            char_delay_ms,
+        }
+    }
+
+    fn key_press(modifiers: Vec<KeyModifier>) -> InputStep {
+        InputStep::KeyPress {
+            id: "press".into(),
+            enabled: true,
+            delay_ms: 0,
+            vk: 0x43,
+            scan_code: 0,
+            extended: false,
+            label: "C".into(),
+            modifiers,
+        }
+    }
+
+    /// Runs the steps and returns the result, the inputs that passed the
+    /// target check, and every call that reached the backend.
+    fn run_steps(
+        steps: Vec<InputStep>,
+        mechanics: InjectedPlaybackMechanics,
+        mut before_input: impl FnMut(&InputStep, &Arc<AtomicBool>) -> Result<(), String>,
+    ) -> (Result<(), String>, Vec<InputStep>, Vec<String>) {
+        let mut profile = MacroProfile::empty("combined steps");
+        profile.steps = steps;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut checked = Vec::new();
+        let execution = run_profile_with_mechanics_detailed(
+            profile,
+            PlaybackCancel::from_flag(cancel.clone()),
+            Arc::new(AtomicBool::new(false)),
+            &mechanics,
+            |step| {
+                checked.push(step.clone());
+                before_input(step, &cancel)
+            },
+        );
+        assert!(execution.pending_releases.is_empty());
+        let calls = mechanics.calls.lock().split_off(1);
+        (execution.result, checked, calls)
+    }
+
+    #[test]
+    fn typed_text_checks_the_target_before_each_character_and_presses_enter_and_tab() {
+        let (result, checked, calls) = run_steps(
+            vec![type_text("é😀\n\t", None)],
+            InjectedPlaybackMechanics::failing_on(usize::MAX),
+            |_, _| Ok(()),
+        );
+        result.unwrap();
+        assert_eq!(
+            calls,
+            [
+                "dispatch:é",
+                "dispatch:😀",
+                "dispatch:Enter",
+                "dispatch:Enter",
+                "dispatch:Tab",
+                "dispatch:Tab"
+            ]
+        );
+        assert_eq!(checked.len(), calls.len());
+        assert!(matches!(checked[2], InputStep::KeyDown { vk: 0x0D, .. }));
+        assert!(matches!(checked[3], InputStep::KeyUp { vk: 0x0D, .. }));
+    }
+
+    #[test]
+    fn typing_stops_when_the_target_is_lost_or_playback_is_cancelled() {
+        let (result, _, calls) = run_steps(
+            vec![type_text("abc", None)],
+            InjectedPlaybackMechanics::failing_on(usize::MAX),
+            |step, _| match step {
+                InputStep::TypeText { text, .. } if text == "b" => Err("target lost".into()),
+                _ => Ok(()),
+            },
+        );
+        assert_eq!(result.unwrap_err(), "target lost");
+        assert_eq!(calls, ["dispatch:a"]);
+
+        let started = Instant::now();
+        let (result, _, calls) = run_steps(
+            vec![type_text("abc", Some(60_000))],
+            InjectedPlaybackMechanics::failing_on(usize::MAX),
+            |_, cancel| {
+                let cancel = cancel.clone();
+                thread::spawn(move || {
+                    thread::sleep(Duration::from_millis(30));
+                    cancel.store(true, Ordering::SeqCst);
+                });
+                Ok(())
+            },
+        );
+        result.unwrap();
+        assert_eq!(calls, ["dispatch:a"]);
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn stop_after_limit_and_pause_apply_between_typed_characters() {
+        let mut profile = MacroProfile::empty("slow typing");
+        profile.steps = vec![type_text("abc", Some(60_000))];
+        profile.playback.duration_ms = Some(40);
+        let mechanics = InjectedPlaybackMechanics::failing_on(usize::MAX);
+        run_profile_with_mechanics(
+            profile.clone(),
+            PlaybackCancel::new(),
+            Arc::new(AtomicBool::new(false)),
+            &mechanics,
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(*mechanics.calls.lock(), ["focus", "dispatch:a"]);
+
+        profile.steps = vec![type_text("ab", None)];
+        profile.playback.duration_ms = None;
+        let mechanics = InjectedPlaybackMechanics::failing_on(usize::MAX);
+        let calls = mechanics.calls.clone();
+        let paused = Arc::new(AtomicBool::new(false));
+        let mut resume = None;
+        run_profile_with_mechanics(
+            profile,
+            PlaybackCancel::new(),
+            paused.clone(),
+            &mechanics,
+            |_| {
+                if resume.is_none() {
+                    paused.store(true, Ordering::SeqCst);
+                    let (paused, calls) = (paused.clone(), calls.clone());
+                    resume = Some(thread::spawn(move || {
+                        thread::sleep(Duration::from_millis(60));
+                        let while_paused = calls.lock().clone();
+                        paused.store(false, Ordering::SeqCst);
+                        while_paused
+                    }));
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            resume.unwrap().join().unwrap(),
+            ["focus", "dispatch:a"],
+            "nothing is typed while playback is paused"
+        );
+        assert_eq!(*calls.lock(), ["focus", "dispatch:a", "dispatch:b"]);
+    }
+
+    #[test]
+    fn every_character_is_followed_by_the_default_wait_when_none_is_set() {
+        for (delay, characters_wait) in [(None, true), (Some(0), false)] {
+            let started = Instant::now();
+            let (result, _, calls) = run_steps(
+                vec![type_text("ab", delay)],
+                InjectedPlaybackMechanics::failing_on(usize::MAX),
+                |_, _| Ok(()),
+            );
+            result.unwrap();
+            assert_eq!(calls, ["dispatch:a", "dispatch:b"]);
+            assert_eq!(
+                started.elapsed() >= Duration::from_millis(2 * DEFAULT_CHAR_DELAY_MS),
+                characters_wait
+            );
+        }
+    }
+
+    #[test]
+    fn a_character_that_may_be_down_is_released() {
+        let (result, _, calls) = run_steps(
+            vec![type_text("ab", None)],
+            InjectedPlaybackMechanics::failing_on(1),
+            |_, _| Ok(()),
+        );
+        assert_eq!(result.unwrap_err(), "injected dispatch failure");
+        assert_eq!(calls, ["dispatch:a", "release:a"]);
+    }
+
+    #[test]
+    fn key_press_holds_modifiers_around_the_key_and_releases_in_reverse() {
+        let (result, checked, calls) = run_steps(
+            vec![key_press(vec![KeyModifier::Ctrl, KeyModifier::Shift])],
+            InjectedPlaybackMechanics::failing_on(usize::MAX),
+            |_, _| Ok(()),
+        );
+        result.unwrap();
+        let expected = ["Ctrl", "Shift", "C", "C", "Shift", "Ctrl"];
+        assert_eq!(calls, expected.map(|label| format!("dispatch:{label}")));
+        assert!(checked[..3]
+            .iter()
+            .all(|step| matches!(step, InputStep::KeyDown { .. })));
+        assert!(checked[3..]
+            .iter()
+            .all(|step| matches!(step, InputStep::KeyUp { .. })));
+    }
+
+    #[test]
+    fn stopping_or_losing_the_target_inside_a_key_press_releases_what_it_holds() {
+        for lose_target in [false, true] {
+            let (result, _, calls) = run_steps(
+                vec![key_press(vec![KeyModifier::Ctrl, KeyModifier::Shift])],
+                InjectedPlaybackMechanics::failing_on(usize::MAX),
+                |step, cancel| {
+                    if input_label(step) == "C" {
+                        if lose_target {
+                            return Err("target lost".into());
+                        }
+                        cancel.store(true, Ordering::SeqCst);
+                    }
+                    Ok(())
+                },
+            );
+            assert_eq!(result.is_err(), lose_target);
+            assert_eq!(
+                calls,
+                [
+                    "dispatch:Ctrl",
+                    "dispatch:Shift",
+                    "release:Shift",
+                    "release:Ctrl"
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn key_press_keeps_a_modifier_that_an_earlier_step_holds() {
+        let held_ctrl = key_input("held", KeyModifier::Ctrl.codes(), "Held Ctrl", true);
+        let (result, _, calls) = run_steps(
+            vec![
+                held_ctrl,
+                key_press(vec![KeyModifier::Ctrl, KeyModifier::Alt]),
+            ],
+            InjectedPlaybackMechanics::failing_on(usize::MAX),
+            |_, _| Ok(()),
+        );
+        result.unwrap();
+        assert_eq!(
+            calls,
+            [
+                "dispatch:Held Ctrl",
+                "dispatch:Alt",
+                "dispatch:C",
+                "dispatch:C",
+                "dispatch:Alt",
+                "release:Held Ctrl"
+            ]
+        );
+    }
+
+    #[test]
+    fn double_click_makes_two_full_clicks_and_a_stop_releases_the_button() {
+        let click = InputStep::Click {
+            id: "click".into(),
+            enabled: true,
+            delay_ms: 0,
+            button: MouseButton::Right,
+            clicks: 2,
+            x: 5,
+            y: 6,
+        };
+        let (result, checked, _) = run_steps(
+            vec![click.clone()],
+            InjectedPlaybackMechanics::failing_on(usize::MAX),
+            |_, _| Ok(()),
+        );
+        result.unwrap();
+        assert_eq!(checked.len(), 4);
+        for pair in checked.chunks(2) {
+            assert!(matches!(
+                pair,
+                [
+                    InputStep::MouseDown {
+                        button: MouseButton::Right,
+                        x: 5,
+                        y: 6,
+                        ..
+                    },
+                    InputStep::MouseUp {
+                        button: MouseButton::Right,
+                        x: 5,
+                        y: 6,
+                        ..
+                    }
+                ]
+            ));
+        }
+
+        let (result, _, calls) = run_steps(
+            vec![click],
+            InjectedPlaybackMechanics::failing_on(usize::MAX),
+            |step, cancel| {
+                if matches!(step, InputStep::MouseUp { .. }) {
+                    cancel.store(true, Ordering::SeqCst);
+                }
+                Ok(())
+            },
+        );
+        result.unwrap();
+        assert_eq!(calls, ["dispatch:mouse", "release:mouse"]);
     }
 
     struct ScriptedVisualMechanics {
@@ -1797,7 +2313,7 @@ mod tests {
             &cancel,
             &crate::model::TargetSpec::Global,
             &key_down("A", 65),
-            false,
+            None,
             &mechanics,
             &mut held_inputs,
             &mut before_input,
@@ -1858,12 +2374,17 @@ mod tests {
         );
     }
 
+    /// Gets the number of finished actions and the pointer, and returns the pointer.
+    type UserMove = fn(usize, (i32, i32)) -> (i32, i32);
+
     /// Records pointer actions and moves a pretend pointer.
     struct PointerMechanics {
         pointer: Mutex<(i32, i32)>,
         actions: Mutex<Vec<(&'static str, (i32, i32))>>,
         releases: AtomicUsize,
         on_action: Box<dyn Fn(usize) + Send + Sync>,
+        /// Where the user moves the pointer while the target is being checked.
+        user_move: Option<UserMove>,
     }
 
     impl PointerMechanics {
@@ -1873,6 +2394,7 @@ mod tests {
                 actions: Mutex::new(Vec::new()),
                 releases: AtomicUsize::new(0),
                 on_action: Box::new(on_action),
+                user_move: None,
             }
         }
 
@@ -1916,9 +2438,21 @@ mod tests {
             &self,
             _: &crate::model::TargetSpec,
             step: &InputStep,
+            seen: &mut (i32, i32),
             _: &dyn Fn() -> bool,
         ) -> Result<bool, DispatchError> {
-            self.record(step)
+            if let Some(user_move) = self.user_move {
+                let mut pointer = self.pointer.lock();
+                *pointer = user_move(self.actions.lock().len(), *pointer);
+            }
+            let actual = *self.pointer.lock();
+            let (step, back_to) = follow_pointer(step, *seen, actual);
+            *seen = actual;
+            let result = self.record(&step);
+            if let Some(point) = back_to {
+                *self.pointer.lock() = point;
+            }
+            result
         }
     }
 
@@ -2030,6 +2564,78 @@ mod tests {
             assert_eq!(click[0].1, click[1].1);
             let (x, y) = (click[0].1 .0 - 500, click[0].1 .1 - 300);
             assert!(x * x + y * y <= 64, "drifted to {x},{y}");
+        }
+    }
+
+    #[test]
+    fn a_click_does_not_pull_the_pointer_back_from_where_the_user_moves_it() {
+        // The user jumps away during the check before action 2 (a press) in one
+        // run, and before action 3 (a release) in the other.
+        for (user_move, second_click) in [
+            (
+                (|done, pointer| if done == 2 { (900, 700) } else { pointer }) as UserMove,
+                (900, 700),
+            ),
+            (
+                |done, pointer| if done == 3 { (900, 700) } else { pointer },
+                (100, 100),
+            ),
+        ] {
+            let mut profile = clicker(0, 0);
+            profile.playback.repeat_count = Some(4);
+            profile.playback.use_current_position = true;
+            let mut mechanics = PointerMechanics::new((100, 100), |_| {});
+            mechanics.user_move = Some(user_move);
+            run_profile_with_mechanics(
+                profile,
+                PlaybackCancel::new(),
+                Arc::new(AtomicBool::new(false)),
+                &mechanics,
+                |_| Ok(()),
+            )
+            .unwrap();
+            let clicks: Vec<_> = mechanics
+                .actions
+                .lock()
+                .chunks(2)
+                .map(|click| {
+                    assert_eq!(click[0].1, click[1].1, "press and release differ");
+                    click[0].1
+                })
+                .collect();
+            assert_eq!(clicks, [(100, 100), second_click, (900, 700), (900, 700)]);
+            assert_eq!(*mechanics.pointer.lock(), (900, 700));
+        }
+    }
+
+    #[test]
+    fn a_double_click_step_keeps_one_random_position() {
+        let mut profile = clicker(100, 100);
+        let click = |clicks| InputStep::Click {
+            id: new_step_id(),
+            enabled: true,
+            delay_ms: 0,
+            button: MouseButton::Left,
+            clicks,
+            x: 100,
+            y: 100,
+        };
+        profile.steps = vec![click(1), click(2)];
+        profile.playback.repeat_count = Some(20);
+        profile.playback.random_radius_px = Some(50);
+        let mechanics = PointerMechanics::new((0, 0), |_| {});
+        run_profile_with_mechanics(
+            profile,
+            PlaybackCancel::new(),
+            Arc::new(AtomicBool::new(false)),
+            &mechanics,
+            |_| Ok(()),
+        )
+        .unwrap();
+        let actions = mechanics.actions.lock();
+        assert_eq!(actions.len(), 120);
+        for run in actions.chunks(6) {
+            assert!(run[2..].iter().all(|action| action.1 == run[2].1));
         }
     }
 

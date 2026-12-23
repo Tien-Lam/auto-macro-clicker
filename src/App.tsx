@@ -95,6 +95,8 @@ import {
   validateInputStep,
 } from "./macro-utils";
 import type { InputStepType } from "./macro-utils";
+import { CombinedStepFields } from "./combined-step-fields";
+import { isCombinedStep } from "./combined-steps";
 import type {
   CapabilityRequestKind,
   EmergencyStopHotkeyStatus,
@@ -2439,7 +2441,7 @@ function TimelineRow({
   onEdit: () => void;
   onDelete: () => void;
 }) {
-  const icon = step.type.startsWith("key") ? (
+  const icon = step.type.startsWith("key") || step.type === "typeText" ? (
     <Keyboard size={18} />
   ) : step.type === "wait" ? (
     <Clock3 size={18} />
@@ -2580,6 +2582,9 @@ function StepEditor({
               onChange={(event) => onTypeChange(event.target.value as InputStepType)}
             >
               <option value="wait">Wait</option>
+              <option value="typeText">Type text</option>
+              <option value="click">Click</option>
+              <option value="keyPress">Key press</option>
               <option value="keyDown">Key down</option>
               <option value="keyUp">Key up</option>
               <option value="mouseMove">Mouse move</option>
@@ -2599,6 +2604,8 @@ function StepEditor({
           <input type="checkbox" checked={step.enabled} disabled={pending} onChange={(event) => patch({ enabled: event.target.checked })} />
           <span>Enabled</span>
         </label>
+
+        {isCombinedStep(step) && <CombinedStepFields key={step.id} step={step} disabled={pending} onChange={onChange} />}
 
         {(step.type === "keyDown" || step.type === "keyUp") && (
           <>

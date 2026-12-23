@@ -136,6 +136,7 @@ fn profile_info(raw: &str) -> Result<ProfileInfo> {
         1 => {
             let profile: MacroProfile =
                 serde_json::from_str(raw).context("invalid bundle schema v1 macro")?;
+            profile.validate_steps().map_err(anyhow::Error::msg)?;
             if profile.updated_at < profile.created_at {
                 bail!("updatedAt must not be earlier than createdAt");
             }

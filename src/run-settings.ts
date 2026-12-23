@@ -1,3 +1,4 @@
+import { waitsInsideStepMs } from "./combined-steps";
 import type { MacroProfile, PlaybackConfig } from "./types";
 
 /** These match `run_settings.rs`, which has the final say. */
@@ -76,6 +77,8 @@ export function randomDelaysPerRun({ playback, steps }: Pick<MacroProfile, "play
   let lastPress: { button: string; x: number; y: number; at: number; completesDoubleClick: boolean } | null = null;
   for (const step of steps) {
     if (!step.enabled) continue;
+    // A step that is a whole double-click never pairs with an earlier click.
+    if (step.type === "click" && step.clicks === 2) lastPress = null;
     now += step.type === "wait" ? step.durationMs : playback.timingMode === "fixed" ? playback.fixedStepDelayMs : step.delayMs;
     if (step.type === "keyDown" || step.type === "keyUp") {
       const key = `${step.vk}:${step.scanCode}:${step.extended}`;
@@ -84,13 +87,16 @@ export function randomDelaysPerRun({ playback, steps }: Pick<MacroProfile, "play
         if (held.size === 0) count += 1;
         held.add(key);
       }
+    } else if (step.type === "keyPress" || step.type === "typeText") {
+      if (held.size === 0) count += 1;
+      now += Number(waitsInsideStepMs(step));
     } else if (step.type === "mouseUp") held.delete(step.button);
-    else if (step.type === "mouseDown") {
+    else if (step.type === "mouseDown" || step.type === "click") {
       const repeatsClick: boolean = lastPress !== null && lastPress.button === step.button && !lastPress.completesDoubleClick && now - lastPress.at <= DOUBLE_CLICK_TIME_MS &&
         Math.abs(step.x - lastPress.x) <= DOUBLE_CLICK_DISTANCE_PX && Math.abs(step.y - lastPress.y) <= DOUBLE_CLICK_DISTANCE_PX;
       if (held.size === 0 && !repeatsClick) count += 1;
-      held.add(step.button);
-      lastPress = { button: step.button, x: step.x, y: step.y, at: now, completesDoubleClick: repeatsClick };
+      if (step.type === "mouseDown") held.add(step.button);
+      lastPress = { button: step.button, x: step.x, y: step.y, at: now, completesDoubleClick: repeatsClick || (step.type === "click" && step.clicks === 2) };
     }
   }
   return count;
