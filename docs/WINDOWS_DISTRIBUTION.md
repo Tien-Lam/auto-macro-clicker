@@ -32,6 +32,12 @@ The installer is configured as a current-user install so users do not need Admin
 
 The installer uses Tauri's WebView2 `downloadBootstrapper` mode. On a clean Windows machine without WebView2 already installed, installation requires network access so the bootstrapper can download the runtime.
 
+The app contains the Tesseract engine and its small English model, so reading text
+needs no download or Windows language pack. `.cargo/config.toml` selects that
+model and links the C++ runtime into the app, because `MSVCP140.dll` is missing
+on some clean Windows installations. The installer carries the required notices
+from `src-tauri/licenses/text-recognition.txt`; update them with the engine.
+
 ## Icon Assets
 
 The source icon is `src-tauri/icons/app-icon.svg`.

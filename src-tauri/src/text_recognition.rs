@@ -445,12 +445,9 @@ fn remove_frames(ink: &mut [u8], width: usize, min_ink: u8) {
             shapes.join(at, at - 1);
         }
         if at >= width {
-            for above in
-                (at - width - usize::from(x > 0))..=(at - width + usize::from(x + 1 < width))
-            {
-                if ink[above] > min_ink {
-                    shapes.join(at, above);
-                }
+            let above = at - width - usize::from(x > 0)..=at - width + usize::from(x + 1 < width);
+            for above in above.filter(|above| ink[*above] > min_ink) {
+                shapes.join(at, above);
             }
         }
     }
@@ -481,9 +478,9 @@ fn remove_frames(ink: &mut [u8], width: usize, min_ink: u8) {
         w.max(h) > LONG && w.min(h) <= THIN
             || w.min(h) > MIN_OUTLINE && shape.pixels * 100 < w * h * 12
     });
-    for at in 0..ink.len() {
-        if ink[at] > min_ink && found.contains_key(&shapes.root(at)) {
-            ink[at] = 0;
+    for (at, level) in ink.iter_mut().enumerate() {
+        if *level > min_ink && found.contains_key(&shapes.root(at)) {
+            *level = 0;
         }
     }
 }
@@ -994,35 +991,5 @@ mod windows_tests {
         assert!(recognize(&frame, &|| true)
             .unwrap_err()
             .contains("cancelled"));
-    }
-
-    #[test]
-    fn temporary_corpus() {
-        let (mut ok, mut total, mut numbers, mut refused) = (0, 0, 0, 0);
-        let mut missed = std::collections::BTreeMap::<(String, String), i32>::new();
-        let mut wrong = vec![];
-        let start = std::time::Instant::now();
-        for font in ["Segoe UI", "Consolas", "Arial", "Tahoma"] {
-            for height in [12, 14, 16, 20, 28] {
-                for (ink, paper) in [(0, 0xFFFFFF), (0xE8E8E8, 0x202020), (0x66E0FF, 0x1F1F7A)] {
-                    for (text, value) in [("Gold: 1,234", Some(1234.0)), ("HP 73/100", None), ("Inventory full", None), ("99%", Some(99.0)), ("7", Some(7.0)), ("42", Some(42.0)), ("-15", Some(-15.0)), ("3.14", Some(3.14)), ("12:45", None), ("Level 8", Some(8.0)), ("Connection lost", None), ("OK", None), ("$1,299.50", Some(1299.5)), ("Save changes?", None), ("0", Some(0.0)), ("Wave 101", Some(101.0))] {
-                        let read = recognize(&drawn(text, font, height, ink, paper), &|| false).unwrap();
-                        let bare = |s: &str| s.split_whitespace().collect::<String>();
-                        total += 1;
-                        if bare(&read.text()) == bare(text) { ok += 1 } else { *missed.entry((text.into(), read.text())).or_default() += 1 }
-                        if let Some(value) = value {
-                            numbers += 1;
-                            match read.number(Position::Only, DecimalMark::Point) {
-                                Ok(n) if n.value == value => {}
-                                Ok(n) => wrong.push((text, n.value, font, height)),
-                                Err(_) => refused += 1,
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        println!("corpus {ok}/{total} numbers {numbers} refused {refused} wrong {wrong:?} in {:?}", start.elapsed());
-        println!("corpus missed {missed:?}");
     }
 }

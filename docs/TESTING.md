@@ -133,6 +133,14 @@ separately. The unit tier additionally verifies the checked-in PNG/ICO headers,
 dimensions, and NSIS bundle references. An actual installer build and lifecycle
 remain the responsibility of the disposable hosted installer smoke workflow.
 
+Text recognition tests in `src-tauri/src/text_recognition.rs` read text that Windows
+itself draws, so they run only on Windows. The first Windows build downloads the
+pinned Tesseract and Leptonica sources and the English model, checks their
+hashes, and compiles them with CMake and the Visual Studio C++ tools. A
+cross-check from Linux with the `x86_64-pc-windows-gnu` target needs
+`CXXFLAGS=-D_USE_MATH_DEFINES` and, because MinGW file names are lower case, a
+`libWs2_32.a` link to its `libws2_32.a`.
+
 ## Interactive Windows harness
 
 The ignored harness in `src-tauri/tests/windows_native_input.rs` creates disposable Win32 windows and sends real keyboard/mouse input. Run it only in an interactive Windows session where brief focus and pointer changes are acceptable.

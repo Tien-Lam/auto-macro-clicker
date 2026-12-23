@@ -10,6 +10,7 @@
       "icons/128x128@2x.png",
       "icons/icon.ico"
     ],
+    "resources": { "licenses/text-recognition.txt": "licenses/text-recognition.txt" },
     "windows": {
       "allowDowngrades": false,
       "webviewInstallMode": {
