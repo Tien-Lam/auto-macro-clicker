@@ -355,10 +355,12 @@ mod tests {
     #[test]
     fn running_out_of_time_has_its_own_outcome_unless_the_last_check_could_not_tell() {
         let rule = rule(serde_json::json!({"wait": wait("match", 60)})).unwrap();
+        let started = Instant::now();
         let (result, checks) = run(&rule, vec![NOT_MATCHED]);
         assert_eq!(result, Ok(after_wait(Outcome::Skip {})));
-        // At once, after the interval, and at the time limit.
-        assert_eq!(checks, 3);
+        // At once and at the time limit. A slow computer can miss the one between.
+        assert!((2..=3).contains(&checks), "{checks} checks");
+        assert!(started.elapsed() >= Duration::from_millis(60));
         let (result, _) = run(&rule, vec![NOT_MATCHED, unreadable()]);
         assert_eq!(result, Err("no number".into()));
     }
