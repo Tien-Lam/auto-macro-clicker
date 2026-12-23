@@ -214,7 +214,7 @@ struct StoredRule {
     on_mismatch: Outcome,
 }
 /// A field may be left out, but an explicit null is refused.
-fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+pub(crate) fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     deserializer: D,
 ) -> Result<Option<T>, D::Error> {
     T::deserialize(deserializer).map(Some)
@@ -695,6 +695,44 @@ mod tests {
         let empty_future =
             r#"{"schemaVersion":3,"key":{"platform":"windows","macroId":"m"},"rules":[]}"#;
         assert!(refused(empty_future.into()));
+    }
+    #[test]
+    fn color_and_bar_rules_keep_their_exact_form_and_refuse_anything_else() {
+        let with =
+            |detector: &str| chance_plan().replace(r#"{"kind":"chance","percent":30}"#, detector);
+        let accepted = |text: &str| {
+            serde_json::from_str::<Plan>(text).is_ok_and(|plan| plan.validate().is_ok())
+        };
+        const AREA: &str = r#""rect":{"x":-5,"y":10,"width":90,"height":4}"#;
+        let pixel = format!(
+            r##"{{"kind":"pixel","scope":{{"kind":"region",{AREA}}},"color":"#c80000","tolerance":10}}"##
+        );
+        let bar = format!(
+            r##"{{"kind":"bar","scope":{{"kind":"region",{AREA}}},"direction":"right","color":"#c80000","tolerance":10,"comparison":"atLeast","percent":50}}"##
+        );
+        let two_colors = bar.replace(r#""tolerance""#, r##""emptyColor":"#282828","tolerance""##);
+        for detector in [&pixel, &bar, &two_colors] {
+            let text = with(detector);
+            assert!(accepted(&text), "{text}");
+            let plan: Plan = serde_json::from_str(&text).unwrap();
+            assert_eq!(serde_json::to_string(&plan).unwrap(), text);
+            for (from, to) in [
+                (r#""tolerance":10"#, r#""tolerance":256"#),
+                (r#""tolerance":10"#, r#""tolerance":10,"future":1"#),
+                (r##""#c80000""##, r##""#C80000""##),
+                (r#""region""#, r#""location""#),
+            ] {
+                assert!(!accepted(&with(&detector.replace(from, to))), "{to}");
+            }
+        }
+        for (from, to) in [
+            (r#""right""#, r#""sideways""#),
+            (r#""atLeast""#, r#""equals""#),
+            (r#""percent":50"#, r#""percent":101"#),
+            (r#""tolerance""#, r#""emptyColor":null,"tolerance""#),
+        ] {
+            assert!(!accepted(&with(&bar.replace(from, to))), "{to}");
+        }
     }
     #[test]
     fn an_unreadable_check_is_an_error_and_never_a_mismatch() {
