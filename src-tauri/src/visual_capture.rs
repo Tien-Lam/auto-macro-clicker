@@ -595,6 +595,7 @@ mod native {
 }
 
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)]
 mod geometry_tests {
     use super::*;
 
