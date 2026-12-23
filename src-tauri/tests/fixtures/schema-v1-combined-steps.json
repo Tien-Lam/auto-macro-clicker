@@ -1,0 +1,26 @@
+[
+  {
+    "schemaVersion": 1,
+    "id": "combined-steps",
+    "name": "Typing, click and key press",
+    "target": { "kind": "global" },
+    "trigger": { "kind": "manual" },
+    "playback": {
+      "repeatCount": 1,
+      "durationMs": null,
+      "initialDelayMs": 0,
+      "repeatDelayMs": 0,
+      "timingMode": "recorded",
+      "fixedStepDelayMs": 40
+    },
+    "steps": [
+      { "type": "typeText", "id": "text", "enabled": true, "delayMs": 5, "text": "Zoë 仕事 😀\n\tend" },
+      { "type": "typeText", "id": "slow-text", "enabled": false, "delayMs": 0, "text": "abc", "charDelayMs": 20 },
+      { "type": "click", "id": "click", "enabled": true, "delayMs": 0, "button": "right", "clicks": 2, "x": -10, "y": 20 },
+      { "type": "keyPress", "id": "press", "enabled": true, "delayMs": 0, "vk": 67, "scanCode": 0, "extended": false, "label": "C", "modifiers": ["ctrl", "shift"] }
+    ],
+    "notes": "",
+    "createdAt": "2026-12-23T00:00:00Z",
+    "updatedAt": "2026-12-23T00:00:00Z"
+  }
+]

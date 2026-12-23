@@ -1,5 +1,6 @@
 import type { LibraryEntryMetadata } from "./library-organization";
 import { normalizeLibraryTags } from "./library-organization";
+import { combinedStepFields, isCombinedStep } from "./combined-steps";
 import { validateInputStep } from "./macro-utils";
 import { parseJsonWithMetadata, validateIntegerLexemes, validateSchemaV2ImportForMock } from "./schema-v2-import-validation";
 import type { InputStep, InspectedSchemaV2MacroProfile, MacroProfile } from "./types";
@@ -62,7 +63,8 @@ async function validateV1Macro(value: Record<string, unknown>) {
     const fields = ["type", "id", "enabled"];
     fields.push("delayMs");
     if (step.type === "wait") fields.push("durationMs");
-    if (step.type === "keyDown" || step.type === "keyUp") fields.push("vk", "scanCode", "extended", "label");
+    if (isCombinedStep(step)) fields.push(...combinedStepFields(step));
+    else if (step.type === "keyDown" || step.type === "keyUp") fields.push("vk", "scanCode", "extended", "label");
     else if (step.type === "mouseMove") fields.push("x", "y");
     else if (step.type === "mouseDown" || step.type === "mouseUp") fields.push("button", "x", "y");
     else if (step.type === "wheel") fields.push("delta", "x", "y");

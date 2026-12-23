@@ -1,4 +1,5 @@
 import { clickEnd, conditionOutcomes, describeMatchPosition, type MatchPosition } from "./condition-action";
+import { isCombinedStep, pressedInput, waitsInsideStepMs } from "./combined-steps";
 import { heldInputAction, type DiagnosticMacro } from "./macro-diagnostics";
 import { stepDetail, stepTitle, validateInputStep } from "./macro-utils";
 import type { InputStep, SchemaV2InputStep } from "./types";
@@ -65,6 +66,8 @@ export function previewStepDescription(step: Step): string {
     if (step.type === "scroll") return `Scroll ${step.scroll.axis} ${step.scroll.delta} ${step.scroll.unit} at ${location}`;
     return `${step.button} button ${step.type === "buttonDown" ? "down" : "up"} at ${location}`;
   }
+  if (step.type === "keyPress") return stepTitle(step).slice(0, 128);
+  if (step.type === "typeText") return `${stepTitle(step)}: ${stepDetail(step)}`;
   return `${stepTitle(step as InputStep)}: ${stepDetail(step as InputStep)} (Windows desktop pixels)`;
 }
 
@@ -90,7 +93,7 @@ function validatePreviewInput(macro: DiagnosticMacro, rawPlan: VisualPlan, choic
     if (typeof step.id !== "string" || !step.id.trim() || step.id.length > 128 || ids.has(step.id) || typeof step.enabled !== "boolean" || !validMs(step.delayMs)) throw new Error("Preview requires unique step identities and valid enabled/delay fields.");
     ids.add(step.id);
     const types = v2 ? (macro.platform === "macos" ? ["keyDown", "keyUp", "pointerMove", "buttonDown", "buttonUp", "scroll", "wait"] : ["keyDown", "keyUp", "wait"]) : ["keyDown", "keyUp", "mouseMove", "mouseDown", "mouseUp", "wheel", "wait"];
-    if (!types.includes(step.type)) throw new Error("Unsupported input behavior in preview.");
+    if (!types.includes(step.type) && (v2 || !isCombinedStep(step))) throw new Error("Unsupported input behavior in preview.");
     if (!v2) {
       const error = validateInputStep(step as InputStep);
       if (error) throw new Error(error);
@@ -180,7 +183,7 @@ export function simulateMacroPreview(macro: DiagnosticMacro, rawPlan: VisualPlan
       held: heldLabels(), heldCount: held.size, scenarioUnvisitedStepIds: status === "complete" || status === "conditionStop" ? steps.filter(({ step }) => !visited.has(step.id)).map(({ step }) => step.id) : [] };
   };
   const budget = () => events.length >= PREVIEW_MAX_EVENTS;
-  const wait = (duration: number, kind: PreviewEventKind, description: string, at?: { step: Step; index: number }) => {
+  const wait = (duration: number | bigint, kind: PreviewEventKind, description: string, at?: { step: Step; index: number }) => {
     const requested = BigInt(duration);
     const start = elapsed;
     const remaining = limit === null ? requested : limit - active;
@@ -269,9 +272,23 @@ export function simulateMacroPreview(macro: DiagnosticMacro, rawPlan: VisualPlan
             else finding({ code: "unmatchedRelease", run, stepId: step.id, stepIndex: at.index, message: `${action.label.slice(0, 128)} goes up without a matching earlier down in this scenario.` });
           }
         }
+        const press = pressedInput(step);
+        if (press) {
+          for (const [identity, entry] of held) {
+            if (entry.identity !== press.identity) continue;
+            held.delete(identity);
+            finding({ code: "repeatedHold", run, stepId: step.id, stepIndex: at.index, message: `${press.label.slice(0, 128)} is already held when this step presses it, and this step releases it.` });
+            break;
+          }
+        }
         emit("action", position && "x" in step ? `${stepTitle(step)} at ${describeMatchPosition(position)}, not at its stored position` : previewStepDescription(step), elapsed, at);
         if (step.type === "mouseDown" && rule?.matchPosition) click = { position: rule.matchPosition, end: clickEnd(enabledSteps, cursor, (id) => rules.has(id), stepTime) };
         else if (step.type === "mouseUp" && click?.end === undefined && !held.size) click = null;
+        const waits = waitsInsideStepMs(step);
+        if (waits > 0n) {
+          if (budget()) return finish("truncated", "Preview event budget reached while text is typed; later behavior is unknown.");
+          if (wait(waits, "wait", `Waits after typed characters ${waits} ms`, at)) return finish("durationLimit", "Scheduled active-time cap interrupted typing.");
+        }
       }
       cursor++;
     }

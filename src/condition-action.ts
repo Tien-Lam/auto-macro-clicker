@@ -47,7 +47,7 @@ export function validateConditionAction(rule: VisualRule, platform: VisualKey["p
 
 /** Whether a step type can start at a matched place. A release cannot: it belongs where its press was. */
 export function usesMatchedPlace(stepType: string): boolean {
-  return ["mouseMove", "mouseDown", "wheel"].includes(stepType);
+  return ["mouseMove", "mouseDown", "wheel", "click"].includes(stepType);
 }
 
 const SAME_SPOT = 4;
