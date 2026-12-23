@@ -651,7 +651,7 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
           ? entry.name
           : `Entry ${index + 1}`,
         raw: JSON.stringify(entry),
-        unreadable: !isMockRecord(entry) || (entry.schemaVersion !== 2 && !Array.isArray(entry.steps)),
+        unreadable: !isMockRecord(entry) || (entry.schemaVersion !== 2 && !isCompleteMockV1Profile(entry)),
       })) as T;
     }
     case "inspect_macro_import": {
@@ -1769,6 +1769,14 @@ function sameHotkey(left: string, right: string): boolean {
 
 function hotkeyFingerprint(combo: string): string {
   return shortcutIdentity(combo, "windows");
+}
+
+/** Mirrors the fields `MacroProfile` in `model.rs` requires and allows. */
+function isCompleteMockV1Profile(entry: Record<string, unknown>): boolean {
+  const required = ["id", "name", "target", "trigger", "playback", "steps", "notes", "createdAt", "updatedAt"];
+  return required.every((field) => entry[field] !== undefined) &&
+    Array.isArray(entry.steps) &&
+    Object.keys(entry).every((field) => field === "schemaVersion" || required.includes(field));
 }
 
 function isMockRecord(value: unknown): value is Record<string, unknown> {

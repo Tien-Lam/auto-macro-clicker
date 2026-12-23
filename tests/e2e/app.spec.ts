@@ -1916,19 +1916,32 @@ test("a list import resets hotkeys and refuses entries that are not macros", asy
     name: "list.json",
     mimeType: "application/json",
     buffer: Buffer.from(JSON.stringify([
-      { name: "Bound copy", trigger: { kind: "hotkey", combo: "Ctrl+Alt+P" }, steps: [] },
+      {
+        schemaVersion: 1,
+        id: "bound-original",
+        name: "Bound copy",
+        target: { kind: "global" },
+        trigger: { kind: "hotkey", combo: "Ctrl+Alt+P" },
+        playback: { repeatCount: 1, durationMs: null, initialDelayMs: 0, repeatDelayMs: 0, timingMode: "recorded", fixedStepDelayMs: 40 },
+        steps: [{ type: "mouseDown", id: "old", enabled: true, delay_ms: 5000, button: "left", x: 1, y: 2 }],
+        notes: "",
+        createdAt: "2026-01-01T00:00:00Z",
+        updatedAt: "2026-01-01T00:00:00Z",
+      },
       {},
     ])),
   });
   await expect(page.locator(".status-alert")).toContainText("Imported 1 of 2 macros. Not imported: Entry 2:");
   await expect(page.locator(".macro-item")).toHaveCount(before + 1);
-  const trigger = await page.evaluate(async () => {
+  const copy = await page.evaluate(async () => {
     const modulePath = "/src/ipc.ts";
     const { invoke } = (await import(modulePath)) as typeof import("../../src/ipc");
-    const macros = await invoke<Array<{ name: string; trigger: { kind: string } }>>("list_macros");
-    return macros.find((macro) => macro.name === "Bound copy")?.trigger.kind;
+    const macros = await invoke<Array<{ name: string; trigger: { kind: string }; steps: Array<{ delayMs: number }> }>>("list_macros");
+    return macros.find((macro) => macro.name === "Bound copy");
   });
-  expect(trigger).toBe("manual");
+  expect(copy?.trigger.kind).toBe("manual");
+  // Legacy field spellings keep their recorded timing.
+  expect(copy?.steps.map((step) => step.delayMs)).toEqual([5000]);
 });
 
 test("an invalid draft keeps the last version that could be recovered", async ({ page }) => {

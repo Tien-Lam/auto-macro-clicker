@@ -1091,7 +1091,7 @@ fn split_macro_import(
 ) -> Result<Vec<schema_v2::MacroImportEntry>, String> {
     let mut entries = schema_v2::split_macro_import(&raw)?;
     for entry in &mut entries {
-        entry.unreadable = state.store.is_unreadable_v1_entry(&entry.raw);
+        entry.unreadable |= state.store.is_unreadable_v1_entry(&entry.raw);
     }
     Ok(entries)
 }

@@ -21,6 +21,8 @@ unsaved repair draft: retarget each attachment and branch destination before
 saving. Missing or disabled attachments block playback until repaired. Only
 forward branches to enabled steps are accepted. Conditions are reevaluated on
 every run, before the attached action, after its configured delay.
+Deleting a macro also deletes its saved conditions, unless the pre-v2 backup could
+restore that macro or the entry cannot be read by this version.
 Pausing during evaluation invalidates the match and aborts that run; it cannot
 be reused after resume. Start a new run to evaluate the current screen again.
 Unsaved condition drafts and pending capture results stay attached to their
@@ -130,6 +132,12 @@ Version 1 stores:
 - Imported editable schema-version 1 macros always receive a new local `id`,
   `createdAt`, and `updatedAt`.
 - Imported editable schema-version 1 steps always receive new local step IDs.
+- A JSON list, as written by **Export all**, is imported one entry at a time. An
+  entry with missing, unknown or duplicate fields is refused and reported by name
+  without blocking the others. Editable copies get a Manual trigger, and the list
+  carries no visual conditions; use a complete macro bundle to keep them.
+- Legacy snake_case spellings of step and window-target fields, such as
+  `delay_ms`, keep their values.
 - Missing optional sections are filled with schema-version 1 defaults.
 - Imported or previously stored window targets without durable identity remain readable but are refused for replay until the user refreshes targets and reselects the intended window. This prevents stale HWND/PID reuse from redirecting input.
 - Numeric fields are bounded before save. Integer fields with Rust sizes smaller than JavaScript's safe integer range use the Rust bounds; `u64`-backed millisecond fields are capped at JavaScript's `Number.MAX_SAFE_INTEGER` for JSON precision safety. Imported `scanCode` values outside the Windows `u16` range are rejected instead of clamped to a potentially unrelated key.
