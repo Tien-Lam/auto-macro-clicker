@@ -656,7 +656,13 @@ fn run_profile_inner<M: PlaybackMechanics>(
             if cancel.is_cancelled() {
                 return Ok(());
             }
-            let outcome = outcome?;
+            let outcome = outcome.map_err(|error| {
+                if step_cancel.is_cancelled() {
+                    "playback stopped because it was paused while a visual condition was being checked; run the macro again".to_string()
+                } else {
+                    error
+                }
+            })?;
             if step_cancel.is_cancelled() {
                 return Ok(());
             }
@@ -1333,11 +1339,11 @@ mod tests {
             if let Some(cancel) = &self.cancel {
                 cancel.store(true, Ordering::SeqCst);
             }
-            if self.fail {
-                return Err("capture failure".into());
-            }
             if let Some(epoch) = &self.pause_epoch {
                 epoch.fetch_add(2, Ordering::SeqCst);
+            }
+            if self.fail {
+                return Err("capture failure".into());
             }
             Ok(self.outcome.clone())
         }
@@ -1447,6 +1453,32 @@ mod tests {
             |_| Ok(()),
         )
         .unwrap();
+        assert_eq!(mechanics.backend.dispatch_count.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn pausing_during_a_failing_capture_says_that_pausing_ended_the_run() {
+        let cancel = PlaybackCancel::new();
+        let step = key_down("A", 65);
+        let mechanics = ScriptedVisualMechanics {
+            backend: InjectedPlaybackMechanics::failing_on(usize::MAX),
+            attach: step.id().into(),
+            outcome: crate::visual::Outcome::Continue {},
+            fail: true,
+            cancel: None,
+            pause_epoch: Some(cancel.pause_epoch.clone()),
+        };
+        let mut profile = MacroProfile::empty("paused");
+        profile.steps = vec![step];
+        let error = run_profile_with_mechanics(
+            profile,
+            cancel,
+            Arc::new(AtomicBool::new(false)),
+            &mechanics,
+            |_| Ok(()),
+        )
+        .unwrap_err();
+        assert!(error.contains("paused"), "{error}");
         assert_eq!(mechanics.backend.dispatch_count.load(Ordering::SeqCst), 0);
     }
 
