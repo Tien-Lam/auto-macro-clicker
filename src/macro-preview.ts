@@ -162,6 +162,7 @@ export function simulateMacroPreview(macro: DiagnosticMacro, rawPlan: VisualPlan
   // Like native playback, a press that is moved or skipped takes the rest of its click with it.
   let click: { position: MatchPosition | null; end: number | undefined } | null = null;
   const enabledSteps = steps.map(({ step }) => step);
+  const stepTime = (step: Step) => step.type === "wait" ? step.durationMs : macro.playback.timingMode === "fixed" ? macro.playback.fixedStepDelayMs : step.delayMs;
   const visited = new Set<string>();
   const config = macro.playback;
   const limit = config.durationMs ? BigInt(config.durationMs) : null;
@@ -235,7 +236,7 @@ export function simulateMacroPreview(macro: DiagnosticMacro, rawPlan: VisualPlan
         emit("condition", `Hypothetical ${choice}${waited}: ${outcome.kind}${outcome.kind === "jump" ? ` to step ${steps[positions.get(outcome.stepId)!].index + 1}` : ""}`, elapsed, at, rule.id);
         if (outcome.kind === "stop") return finish("conditionStop", "Hypothetical visual outcome stops the macro before its attached action.");
         if (outcome.kind === "skip") {
-          const end = rule.wait || rule.matchPosition ? clickEnd(enabledSteps, cursor, (id) => rules.has(id)) : undefined;
+          const end = rule.wait || rule.matchPosition ? clickEnd(enabledSteps, cursor, (id) => rules.has(id), stepTime) : undefined;
           if (end !== undefined) click = { position: null, end };
           cursor++; continue;
         }
@@ -269,7 +270,7 @@ export function simulateMacroPreview(macro: DiagnosticMacro, rawPlan: VisualPlan
           }
         }
         emit("action", position && "x" in step ? `${stepTitle(step)} at ${describeMatchPosition(position)}, not at its stored position` : previewStepDescription(step), elapsed, at);
-        if (step.type === "mouseDown" && rule?.matchPosition) click = { position: rule.matchPosition, end: clickEnd(enabledSteps, cursor, (id) => rules.has(id)) };
+        if (step.type === "mouseDown" && rule?.matchPosition) click = { position: rule.matchPosition, end: clickEnd(enabledSteps, cursor, (id) => rules.has(id), stepTime) };
         else if (step.type === "mouseUp" && click?.end === undefined && !held.size) click = null;
       }
       cursor++;

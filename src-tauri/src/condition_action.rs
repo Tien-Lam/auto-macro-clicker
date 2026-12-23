@@ -76,14 +76,17 @@ impl From<Outcome> for Decision {
 
 /// How far apart, in pixels, two presses can be and still be one double-click.
 const SAME_SPOT: u32 = 4;
+/// The longest time between two presses of one double-click.
+const DOUBLE_CLICK_MS: u64 = 500;
 
 /// The last step of the click that the press at `start` begins: its release, or
-/// that of the last press that directly repeats it on the same spot, as in a
-/// recorded double-click. None when no release follows.
+/// that of the last press that quickly repeats it on the same spot, as in a
+/// recorded double-click. `delay_ms` is the time a step takes before its input. None when no release follows.
 pub(crate) fn click_end(
     steps: &[&InputStep],
     start: usize,
     has_condition: &dyn Fn(&InputStep) -> bool,
+    delay_ms: &dyn Fn(&InputStep) -> u64,
 ) -> Option<usize> {
     let InputStep::MouseDown {
         button,
@@ -95,7 +98,7 @@ pub(crate) fn click_end(
         return None;
     };
     let same_spot =
-        |x: i32, y: i32| x.abs_diff(*start_x) <= SAME_SPOT && y.abs_diff(*start_y) <= SAME_SPOT;
+        |(x, y): (i32, i32)| x.abs_diff(*start_x) <= SAME_SPOT && y.abs_diff(*start_y) <= SAME_SPOT;
     let release_after = |press: usize| {
         (press + 1..steps.len())
             .find_map(|index| match steps[index] {
@@ -106,26 +109,31 @@ pub(crate) fn click_end(
             .flatten()
     };
     let mut end = release_after(start)?;
-    let mut next = end + 1;
-    while let Some(step) = steps.get(next).filter(|step| !has_condition(step)) {
-        match step {
-            InputStep::Wait { .. } => {}
-            InputStep::MouseMove { x, y, .. } if same_spot(*x, *y) => {}
-            InputStep::MouseDown {
-                button: again,
-                x,
-                y,
-                ..
-            } if again == button && same_spot(*x, *y) => {
-                let Some(release) = release_after(next) else {
-                    break;
-                };
-                end = release;
-                next = release;
-            }
-            _ => break,
+    let mut press = start;
+    while let Some(again) = (end + 1..steps.len()).find(|index| {
+        !matches!(
+            steps[*index],
+            InputStep::Wait { .. } | InputStep::MouseMove { .. }
+        )
+    }) {
+        let is_press =
+            matches!(steps[again], InputStep::MouseDown { button: down, .. } if down == button);
+        let Some(release) = release_after(again).filter(|_| is_press) else {
+            break;
+        };
+        let elapsed = steps[press + 1..=again]
+            .iter()
+            .fold(0_u64, |total, step| total.saturating_add(delay_ms(step)));
+        // A slower click, or a drag from the same spot, is a separate action.
+        if elapsed > DOUBLE_CLICK_MS
+            || steps[end + 1..=release]
+                .iter()
+                .any(|step| has_condition(step) || step.position().is_some_and(|at| !same_spot(at)))
+        {
+            break;
         }
-        next += 1;
+        press = again;
+        end = release;
     }
     Some(end)
 }

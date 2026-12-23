@@ -51,9 +51,10 @@ export function usesMatchedPlace(stepType: string): boolean {
 }
 
 const SAME_SPOT = 4;
-/** The last step of the click that a press begins, including a directly repeated press on the same spot.
+const DOUBLE_CLICK_MS = 500;
+/** The last step of the click that a press begins, including a quick repeat on the same spot.
  * Undefined when no release follows. Same rule as the backend. */
-export function clickEnd(steps: readonly { id: string; type: string; button?: string; x?: number; y?: number }[], start: number, hasCondition: (id: string) => boolean): number | undefined {
+export function clickEnd<T extends { id: string; type: string; button?: string; x?: number; y?: number }>(steps: readonly T[], start: number, hasCondition: (id: string) => boolean, delayMs: (step: T) => number): number | undefined {
   const press = steps[start];
   if (press?.type !== "mouseDown") return undefined;
   const sameSpot = (step: { x?: number; y?: number }) => Math.abs(step.x! - press.x!) <= SAME_SPOT && Math.abs(step.y! - press.y!) <= SAME_SPOT;
@@ -63,14 +64,14 @@ export function clickEnd(steps: readonly { id: string; type: string; button?: st
   };
   let end = releaseAfter(start);
   if (end === undefined) return undefined;
-  for (let next = end + 1; next < steps.length && !hasCondition(steps[next].id); next++) {
-    const step = steps[next];
-    if (step.type === "wait" || (step.type === "mouseMove" && sameSpot(step))) continue;
-    const release = step.type === "mouseDown" && step.button === press.button && sameSpot(step) ? releaseAfter(next) : undefined;
-    if (release === undefined) break;
-    end = next = release;
+  for (let previous = start; ;) {
+    const again = steps.findIndex((step, at) => at > end! && step.type !== "wait" && step.type !== "mouseMove");
+    const release = again >= 0 && steps[again].type === "mouseDown" && steps[again].button === press.button ? releaseAfter(again) : undefined;
+    // A slower click, or a drag from the same spot, is a separate action.
+    if (release === undefined || steps.slice(previous + 1, again + 1).reduce((total, step) => total + delayMs(step), 0) > DOUBLE_CLICK_MS ||
+      steps.slice(end + 1, release + 1).some((step) => hasCondition(step.id) || (step.x !== undefined && !sameSpot(step)))) return end;
+    previous = again; end = release;
   }
-  return end;
 }
 
 const stop: VisualOutcome = { kind: "stop" };

@@ -36,7 +36,7 @@ export function ConditionActionFields({ rule, platform, stepType, onChange }: {
         <label className="field"><span>Time limit (ms)</span><input type="number" min="1" max={MAX_WAIT_MS} value={wait.timeoutMs} onChange={(event) => onChange(withWait(rule, { ...wait, timeoutMs: Number(event.target.value) }))} /></label>
         <label className="field"><span>Interval (ms)</span><input type="number" min={MIN_WAIT_INTERVAL_MS} max={MAX_WAIT_MS} value={wait.intervalMs} onChange={(event) => onChange(withWait(rule, { ...wait, intervalMs: Number(event.target.value) }))} /></label>
       </div>
-      <p id={waitHelp} className="playback-help">Pausing or stopping the macro ends the wait and the run. The macro&apos;s own time limit ends it too. Skipping a button press skips its whole click.</p>
+      <p id={waitHelp} className="playback-help">Pausing or stopping the macro ends the wait and the run. The macro&apos;s own time limit ends it too.{platform === "windows" && " Skipping a button press skips its whole click or double-click."}</p>
     </>}
     {platform === "windows" && <>
       <label className="toggle"><input type="checkbox" checked={Boolean(matchPosition)} disabled={Boolean(reason) && !matchPosition} aria-describedby={placeHelp} onChange={(event) => onChange(withMatchPosition(rule, event.target.checked ? { offsetX: 0, offsetY: 0 } : null))} />Use the matched place for this action</label>

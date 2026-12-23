@@ -68,9 +68,9 @@ time limit all end a wait and the run.
 or wheel step, and the Windows platform. Only a match may continue, so any other
 outcome that continues is refused, as is waiting for `noMatch`. After such a button
 press, the rest of the click uses the same place: every pointer action until that button
-is released, and presses of the same button that directly repeat it within 4 pixels of
-its recorded position, such as a double-click. A place that is not on any display is
-refused. When a rule with either field skips a button press, that same rest of the click
+is released, and a double-click's next press: the same button within 500 ms by the macro's
+timings, staying within 4 pixels of the recorded position. A place that is not on any display is
+refused. On Windows, when a rule with either field skips a button press, that same rest of the click
 is skipped too; other rules skip only the attached action. The
 target window and the place are checked immediately before each action.
 

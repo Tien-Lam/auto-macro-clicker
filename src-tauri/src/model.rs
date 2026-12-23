@@ -269,8 +269,14 @@ impl InputStep {
         }
     }
 
-    pub(crate) fn has_position(&self) -> bool {
-        self.at_position((0, 0)).is_some()
+    pub(crate) fn position(&self) -> Option<(i32, i32)> {
+        match self {
+            Self::MouseMove { x, y, .. }
+            | Self::MouseDown { x, y, .. }
+            | Self::MouseUp { x, y, .. }
+            | Self::Wheel { x, y, .. } => Some((*x, *y)),
+            Self::KeyDown { .. } | Self::KeyUp { .. } | Self::Wait { .. } => None,
+        }
     }
 
     /// The same step at another pointer position. None for a step without one.

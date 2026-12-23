@@ -102,9 +102,11 @@ describe("preview of waiting and the matched place", () => {
   it("skips the rest of a click with its press, and keeps a double-click together", () => {
     const at = (type: InputStep["type"], id: string, x: number) => step(type, id, { x, y: 1 });
     const double = macro(at("mouseDown", "a", 20), at("mouseUp", "b", 21), at("mouseMove", "c", 22), at("mouseDown", "d", 23), at("mouseUp", "e", 24), at("mouseDown", "f", 90), at("mouseUp", "g", 91));
-    expect(clickEnd(double.steps, 0, () => false)).toBe(4);
-    expect(clickEnd(double.steps, 0, (id) => id === "d")).toBe(1);
-    expect(clickEnd(double.steps.slice(0, 1), 0, () => false)).toBeUndefined();
+    expect(clickEnd(double.steps, 0, () => false, () => 100)).toBe(4);
+    expect(clickEnd(double.steps, 0, (id) => id === "d", () => 100)).toBe(1);
+    expect(clickEnd(double.steps, 0, () => false, () => 200)).toBe(1);
+    expect(clickEnd(double.steps.map((item) => item.id === "e" ? at("mouseUp", "e", 300) : item), 0, () => false, () => 0)).toBe(1);
+    expect(clickEnd(double.steps.slice(0, 1), 0, () => false, () => 0)).toBeUndefined();
     const skip = withWait(rule, { ...wait, onTimeout: { kind: "skip" } });
     const skipped = simulateMacroPreview(double, plan({ ...skip, wait: { ...wait, onTimeout: { kind: "skip" } } }), { r: "timeout" });
     expect(skipped.scenarioUnvisitedStepIds).toEqual(["a", "b", "c", "d", "e"]);

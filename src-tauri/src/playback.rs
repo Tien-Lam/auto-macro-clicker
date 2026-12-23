@@ -628,6 +628,10 @@ fn run_profile_inner<M: PlaybackMechanics>(
         .filter(|step| step.is_enabled())
         .collect();
     let has_condition = |step: &InputStep| mechanics.has_visual_condition(step);
+    let step_time = |step: &InputStep| match step {
+        InputStep::Wait { duration_ms, .. } => *duration_ms,
+        _ => planned_step_delay(&profile.playback, step),
+    };
 
     // A press that moves to a matched place, or is skipped, takes the rest of its
     // click with it. Otherwise the release would go to the recorded position.
@@ -653,7 +657,7 @@ fn run_profile_inner<M: PlaybackMechanics>(
             }
 
             click = click.filter(|click| click.end.is_none_or(|end| cursor <= end));
-            if matches!(click, Some(ActiveClick { place: None, .. })) && step.has_position() {
+            if matches!(click, Some(ActiveClick { place: None, .. })) && step.position().is_some() {
                 cursor += 1;
                 continue;
             }
@@ -695,12 +699,10 @@ fn run_profile_inner<M: PlaybackMechanics>(
                 crate::visual::Outcome::Stop {} => return Ok(()),
                 crate::visual::Outcome::Skip {} => {
                     if decision.skip_whole_click {
-                        click = click_end(&enabled_steps, cursor, &has_condition).map(|end| {
-                            ActiveClick {
-                                place: None,
-                                end: Some(end),
-                            }
-                        });
+                        let end = click_end(&enabled_steps, cursor, &has_condition, &step_time);
+                        if end.is_some() {
+                            click = Some(ActiveClick { place: None, end });
+                        }
                     }
                     cursor += 1;
                     continue;
@@ -764,7 +766,7 @@ fn run_profile_inner<M: PlaybackMechanics>(
                 if decision.position.is_some() && matches!(step, InputStep::MouseDown { .. }) {
                     click = Some(ActiveClick {
                         place: decision.position,
-                        end: click_end(&enabled_steps, cursor, &has_condition),
+                        end: click_end(&enabled_steps, cursor, &has_condition, &step_time),
                     });
                 } else if click.is_some_and(|click| click.end.is_none())
                     && !held_inputs
@@ -1725,6 +1727,34 @@ mod tests {
             positions,
             [place, place, place, place, place, (90, 1), (91, 1)]
         );
+    }
+
+    #[test]
+    fn a_slow_repeat_or_a_drag_from_the_same_spot_is_a_separate_action() {
+        let place = (500, 600);
+        for (between, release, together) in [(400, 21, true), (501, 21, false), (0, 301, false)] {
+            let steps = vec![
+                mouse("mouseDown", "left", 20),
+                mouse("mouseUp", "left", 20),
+                InputStep::Wait {
+                    id: "between".into(),
+                    enabled: true,
+                    delay_ms: 0,
+                    duration_ms: between,
+                },
+                mouse("mouseDown", "left", 21),
+                mouse("mouseUp", "left", release),
+            ];
+            let mechanics = at_match(&steps[0]);
+            let (result, positions) = checked_positions(steps, &mechanics, false);
+            result.unwrap();
+            let second = if together {
+                [place, place]
+            } else {
+                [(21, 1), (release, 1)]
+            };
+            assert_eq!(positions, [place, place, second[0], second[1]]);
+        }
     }
 
     #[test]
