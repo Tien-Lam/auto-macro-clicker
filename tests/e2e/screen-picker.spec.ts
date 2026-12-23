@@ -106,3 +106,38 @@ test("conditions for a Mac macro do not offer the Windows picker", async ({ page
   await expect(page.getByRole("button", { name: "Capture new condition" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Pick area on screen" })).toHaveCount(0);
 });
+
+async function addCondition(page: Page, kind: string) {
+  await page.goto("/");
+  await page.getByText("Visual conditions (0)", { exact: true }).click();
+  await page.getByLabel("New condition checks").selectOption(kind);
+  await page.getByRole("button", { name: "Add condition" }).click();
+}
+
+test("a picked color fills a color condition, and its point when it checks one", async ({ page }) => {
+  await addCondition(page, "pixel");
+  await page.getByRole("button", { name: "Pick color and point on screen" }).click();
+  await expect(page.getByText("Point: -1200, 340")).toBeVisible();
+  await expect(page.getByLabel("Color (#0cc85a)", { exact: true })).toBeVisible();
+  await page.getByLabel("Look for the color").selectOption("screen");
+  await page.getByLabel("Color (#0cc85a)", { exact: true }).fill("#112233");
+  await expect(page.getByLabel("Color (#112233)", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Pick color on screen" }).click();
+  await expect(page.getByLabel("Color (#0cc85a)", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Look for the color")).toHaveValue("screen");
+  await page.getByRole("button", { name: "Save conditions" }).click();
+  await expect(page.getByText("Visual conditions saved.")).toBeVisible();
+});
+
+test("a bar condition picks its area and each color separately", async ({ page }) => {
+  await addCondition(page, "bar");
+  await page.getByRole("button", { name: "Pick bar on screen" }).click();
+  await expect(page.getByText("Bar area: -1200, 340, 80 × 40")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Pick empty color on screen" })).toHaveCount(0);
+  await page.getByLabel("Also check the empty color").check();
+  await page.getByRole("button", { name: "Pick empty color on screen" }).click();
+  await expect(page.getByLabel("Empty color (#0cc85a)", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Filled color (#ff0000)", { exact: true })).toBeVisible();
+  const results = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze();
+  expect(results.violations).toEqual([]);
+});

@@ -33,7 +33,7 @@ See [Testing](docs/TESTING.md) for focused checks and the interactive native-inp
 - Stop recording or playback globally with `Ctrl+Alt+Esc`.
 - Store macros locally as JSON under the app data directory.
 - Edit every step type, insert manual or newly recorded steps, re-record a selected range, move contiguous ranges, bulk delete, and filter long timelines.
-- Pick a mouse step's position or a visual condition's capture area from the screen, with a magnifier and keyboard control, instead of typing coordinates (Windows).
+- Pick a step's position or a visual condition's area, point and colors from the screen, with a magnifier and keyboard control, instead of typing coordinates (Windows).
 - Add single steps that type text in any language, click once or twice, or press a key with modifiers.
 - Undo and redo timeline changes, duplicate or copy/paste input steps within the app, and preview bulk timing adjustments.
 - Duplicate macros with their saved visual conditions and a manual (unbound) trigger.
