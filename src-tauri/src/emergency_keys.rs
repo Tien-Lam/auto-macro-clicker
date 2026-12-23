@@ -306,10 +306,11 @@ impl EmergencyKeyWatch {
 impl EmergencyKeyWatch {
     /// Ends the watch after a run. If a key that Windows never saw is still down,
     /// this first waits for its release, which only the watch can see. Without
-    /// that, the next tap on the key could be taken for a repeat.
-    pub(crate) fn finish(self) {
+    /// that, the next tap on the key could be taken for a repeat. An emergency
+    /// stop does not wait.
+    pub(crate) fn finish(self, emergency_stopped: impl Fn() -> bool) {
         let deadline = Instant::now() + KEPT_KEY_RELEASE_LIMIT;
-        while hotkey_presses().has_kept_key() && Instant::now() < deadline {
+        while !emergency_stopped() && hotkey_presses().has_kept_key() && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(5));
         }
     }

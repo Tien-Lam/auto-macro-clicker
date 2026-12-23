@@ -119,10 +119,13 @@ impl PlaybackCancel {
                     self.pause_epoch.load(Ordering::SeqCst) != *expected
                         || paused.load(Ordering::SeqCst)
                 })
-            || self
-                .emergency_epoch
-                .as_ref()
-                .is_some_and(|(epoch, expected)| epoch.load(Ordering::SeqCst) != *expected)
+            || self.is_emergency()
+    }
+
+    fn is_emergency(&self) -> bool {
+        self.emergency_epoch
+            .as_ref()
+            .is_some_and(|(epoch, expected)| epoch.load(Ordering::SeqCst) != *expected)
     }
 
     fn flag(&self) -> &AtomicBool {
@@ -248,6 +251,8 @@ impl PlaybackRuntime {
                     return;
                 }
             };
+            #[cfg(windows)]
+            let stop = cancel.clone();
             let target = profile.target.clone();
             let execution = run_profile_with_mechanics_detailed(
                 profile,
@@ -262,7 +267,7 @@ impl PlaybackRuntime {
             // Another macro can start as soon as this one is finished.
             #[cfg(windows)]
             let last_sent_press = {
-                emergency_watch.finish();
+                emergency_watch.finish(|| stop.is_emergency());
                 crate::emergency_keys::last_sent_press()
             };
             #[cfg(not(windows))]
