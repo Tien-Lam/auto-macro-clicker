@@ -215,3 +215,24 @@ test("keeps a very long timeline responsive and reachable", async ({ page }) => 
   await page.getByLabel("Search steps").fill("9876");
   await expect(rows).toHaveCount(1);
 });
+
+test("step controls do not overlap at the minimum window size", async ({ page }) => {
+  await page.setViewportSize({ width: 1040, height: 680 });
+  await page.goto("/");
+  await expect(page.locator(".hidden-input")).toBeEnabled();
+  await page.locator(".hidden-input").setInputFiles({
+    name: "controls.macro.json", mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify({ name: "Controls", steps: [
+      { type: "wait", durationMs: 50, delayMs: 0 },
+      { type: "mouseMove", x: 1, y: 1, delayMs: 1 },
+    ] })),
+  });
+  const rows = page.locator(".timeline-row");
+  await expect(rows).toHaveCount(2);
+  const overlaps = await rows.evaluateAll((elements) => elements.flatMap((row) => {
+    const boxes = [...row.children].map((child) => child.getBoundingClientRect()).filter((box) => box.width > 0);
+    return boxes.flatMap((a, i) => boxes.slice(i + 1).filter((b) =>
+      a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1).map(() => i));
+  }));
+  expect(overlaps).toEqual([]);
+});
