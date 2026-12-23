@@ -22,8 +22,9 @@ location, bounded-region, visible-window, and desktop scopes against a known
 match and a changed/below-threshold image. Confirm overlays are included, moved
 or closed windows cannot redirect target identity. On Windows, have a
 script repeatedly bring another window to the front while visible-window captures
-run, and confirm each capture either shows the target or fails. A switch before
-the capture starts is expected to bring the target forward. Confirm disconnected displays or
+run, and confirm each capture either shows the target or fails. During playback
+a window condition must stop the run without bringing the target forward; only
+testing a condition from the app may do that. Confirm disconnected displays or
 out-of-bounds regions produce errors. Verify Retina/standard-density and negative
 display coordinates without implicit scaling. On Mac, deny Screen Recording and
 confirm capture fails without a prompt; only the explicit permission action may
