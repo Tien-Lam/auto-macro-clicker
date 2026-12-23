@@ -101,8 +101,11 @@ mismatch outcomes.
 Scopes are a fixed location, bounded region, selected visible window, or visible
 desktop. Outcomes are continue, stop, skip the attached action, or jump forward.
 Similarity is `100 × (1 − mean absolute RGB difference / 255)`, without scaling,
-OCR, or color-invariant recognition. Desktop searches return the first qualifying
-translation, not the highest score. A negative result does not claim a best score.
+OCR, or color-invariant recognition. A search matches when any translation qualifies.
+Its place and similarity are the best among the translations that overlap the first
+qualifying one, row by row, so an equally good or better picture elsewhere is not
+considered. For very large pictures at a low threshold this last step may stop early
+at the best place so far. A negative result does not claim a best score.
 Search work and capture memory are bounded; exhausting a bound is an error.
 
 Native capture uses visible desktop pixels, including occlusion. Mac capture
