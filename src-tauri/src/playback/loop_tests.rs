@@ -526,25 +526,29 @@ fn a_moved_press_loses_its_place_when_an_earlier_step_of_the_next_pass_releases_
         }
     }
     let mouse = |id, kind, x| step(id, json!({"type": kind, "button": "left", "x": x, "y": x}));
-    let mut profile = MacroProfile::empty("moved");
-    profile.steps = vec![
+    let place = (70, 80);
+    let play = |steps: Vec<InputStep>| {
+        let mut profile = MacroProfile::empty("moved");
+        profile.steps = steps;
+        let mechanics = Moves(RefCell::default());
+        run_profile_with_mechanics(
+            profile,
+            PlaybackCancel::new(),
+            Arc::default(),
+            &mechanics,
+            |_| Ok(()),
+        )
+        .unwrap();
+        mechanics.0.into_inner()
+    };
+    let played = play(vec![
         step("start", json!({"type": "loopStart", "count": 2})),
         mouse("release", "mouseUp", 1),
         step("move", json!({"type": "mouseMove", "x": 2, "y": 2})),
         mouse("down", "mouseDown", 3),
         step("end", json!({"type": "loopEnd"})),
         mouse("last", "mouseUp", 4),
-    ];
-    let mechanics = Moves(RefCell::default());
-    run_profile_with_mechanics(
-        profile,
-        PlaybackCancel::new(),
-        Arc::default(),
-        &mechanics,
-        |_| Ok(()),
-    )
-    .unwrap();
-    let place = (70, 80);
+    ]);
     let expected = [
         ("release", (1, 1)),
         ("move", (2, 2)),
@@ -554,10 +558,17 @@ fn a_moved_press_loses_its_place_when_an_earlier_step_of_the_next_pass_releases_
         ("down", place),
         ("last", place),
     ];
-    assert_eq!(
-        mechanics.0.into_inner(),
-        expected.map(|(id, at)| (id.to_string(), at))
-    );
+    assert_eq!(played, expected.map(|(id, at)| (id.to_string(), at)));
+    // A press before the loop keeps its place for the whole double-click.
+    let played = play(vec![
+        mouse("down", "mouseDown", 3),
+        step("start", json!({"type": "loopStart", "count": 2})),
+        step("end", json!({"type": "loopEnd"})),
+        mouse("up", "mouseUp", 3),
+        mouse("again", "mouseDown", 3),
+        mouse("last", "mouseUp", 3),
+    ]);
+    assert!(played.len() == 4 && played.iter().all(|(_, at)| *at == place));
 }
 
 #[test]

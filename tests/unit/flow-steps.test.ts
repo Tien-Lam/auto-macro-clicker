@@ -69,6 +69,8 @@ describe("loops", () => {
     profile.steps[1] = { ...createInputStep("keyDown"), id: "a" };
     profile.steps.push({ ...createInputStep("keyUp"), id: "up" });
     expect(analyzeMacroDiagnostics(profile).findings).toMatchObject([{ code: "repeated-hold", stepIndex: 1 }]);
+    profile.steps = [{ ...base("outer"), type: "loopStart", count: 2 }, ...profile.steps.slice(0, 3), { ...base("outer-end"), type: "loopEnd" }, profile.steps[3]];
+    expect(analyzeMacroDiagnostics(profile).findings).toHaveLength(1);
   });
 
   it("counts every pass in the duration", () => {
@@ -106,6 +108,10 @@ describe("the preview", () => {
     const result = preview(profile, [place], { "r-down": "match" });
     const moved = result.events.filter((event) => event.kind === "action").map((event) => `${event.stepId}${event.description.includes("not at its stored") ? "*" : ""}`);
     expect(moved.join(" ")).toBe("up move down* up* move down* last*");
+    // A press before the loop keeps its place for the whole double-click.
+    profile.steps = [mouse("down", "mouseDown"), ...steps("2( n+1 )"), mouse("up", "mouseUp"), mouse("down2", "mouseDown"), mouse("up2", "mouseUp")];
+    const both = preview(profile, [place], { "r-down": "match" }).events.filter((event) => event.kind === "action");
+    expect(both.map((event) => event.description.includes("not at its stored"))).toEqual([true, true, true, true]);
   });
 
   it("asks for an outcome only when a value comes from the screen", () => {

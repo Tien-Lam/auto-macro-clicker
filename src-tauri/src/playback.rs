@@ -718,7 +718,11 @@ fn run_profile_inner<M: PlaybackMechanics>(
                     if decision.skip_whole_click {
                         let end = click_end(&enabled_steps, cursor, &has_condition, &step_time);
                         if end.is_some() {
-                            click = Some(ActiveClick { place: None, end });
+                            click = Some(ActiveClick {
+                                press: cursor,
+                                place: None,
+                                end,
+                            });
                         }
                     }
                     // Skipping a loop start skips its loop, and skipping a loop
@@ -787,8 +791,8 @@ fn run_profile_inner<M: PlaybackMechanics>(
                         return Ok(());
                     }
                     // A skipped press is decided again in the next pass. A moved
-                    // one that is still held keeps its place until its release,
-                    // which can now also be an earlier step of the loop.
+                    // one that is still held keeps its place until its release.
+                    // For a press inside the loop, that can now be an earlier step.
                     click = click
                         .filter(|click| {
                             click.place.is_some()
@@ -796,7 +800,10 @@ fn run_profile_inner<M: PlaybackMechanics>(
                                     .iter()
                                     .any(|input| matches!(input, HeldInput::Mouse { .. }))
                         })
-                        .map(|click| ActiveClick { end: None, ..click });
+                        .map(|click| ActiveClick {
+                            end: click.end.filter(|_| click.press < first),
+                            ..click
+                        });
                     cursor = first;
                     continue;
                 }
@@ -847,6 +854,7 @@ fn run_profile_inner<M: PlaybackMechanics>(
                 }
                 if decision.position.is_some() && matches!(step, InputStep::MouseDown { .. }) {
                     click = Some(ActiveClick {
+                        press: cursor,
                         place: decision.position,
                         end: click_end(&enabled_steps, cursor, &has_condition, &step_time),
                     });
@@ -881,6 +889,8 @@ fn run_profile_inner<M: PlaybackMechanics>(
 /// The click that a condition moved or skipped.
 #[derive(Clone, Copy)]
 struct ActiveClick {
+    /// Index of the press that begins it.
+    press: usize,
     /// None when the click is skipped.
     place: Option<(i32, i32)>,
     /// Index of its last step. None while no later step of this run releases it.

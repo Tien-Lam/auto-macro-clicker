@@ -177,7 +177,7 @@ export function simulateMacroPreview(macro: DiagnosticMacro, rawPlan: VisualPlan
   const held = new Map<string, { identity: string; label: string }>();
   const heldLabels = () => { const labels: string[] = []; for (const entry of held.values()) { labels.push(entry.label); if (labels.length === PREVIEW_HELD_LABEL_LIMIT) break; } return labels; };
   // Like native playback, a press that is moved or skipped takes the rest of its click with it.
-  let click: { position: MatchPosition | null; end: number | undefined } | null = null;
+  let click: { press: number; position: MatchPosition | null; end: number | undefined } | null = null;
   const enabledSteps = steps.map(({ step }) => step);
   const stepTime = (step: Step) => step.type === "wait" ? step.durationMs : plannedDelayMs(step, macro.playback);
   const visited = new Set<string>();
@@ -268,7 +268,7 @@ export function simulateMacroPreview(macro: DiagnosticMacro, rawPlan: VisualPlan
         if (outcome.kind === "stop") return finish("conditionStop", "Hypothetical visual outcome stops the macro before its attached action.");
         if (outcome.kind === "skip") {
           const end = rule.wait || rule.matchPosition ? clickEnd(enabledSteps, cursor, (id) => rules.has(id), stepTime) : undefined;
-          if (end !== undefined) click = { position: null, end };
+          if (end !== undefined) click = { press: cursor, position: null, end };
           // Skipping a loop start skips its loop.
           cursor = (loopStarts.get(cursor)?.end ?? cursor) + 1; continue;
         }
@@ -300,8 +300,8 @@ export function simulateMacroPreview(macro: DiagnosticMacro, rawPlan: VisualPlan
           inner.pass++;
           if (wait(LOOP_PASS_PAUSE_MS, "loop", `Back to the start of the loop: pass ${inner.pass} of at most ${inner.loop.count}`, at)) return finish("durationLimit", "Scheduled active-time cap interrupted a loop.");
           // Like native playback, a skipped press is decided again in the next pass, and a moved
-          // one keeps its place until its release, which can now be an earlier step of the loop.
-          click = click?.position && [...held.values()].some(({ identity }) => identity.startsWith("button:")) ? { ...click, end: undefined } : null;
+          // one keeps its place until its release. For a press inside the loop, that can now be an earlier step.
+          click = click?.position && [...held.values()].some(({ identity }) => identity.startsWith("button:")) ? { ...click, end: click.press <= inner.loop.start ? click.end : undefined } : null;
           cursor = inner.loop.start + 1; continue;
         }
         emit("loop", "Loop ends", elapsed, at);
@@ -337,7 +337,7 @@ export function simulateMacroPreview(macro: DiagnosticMacro, rawPlan: VisualPlan
           }
         }
         emit("action", position && "x" in step ? `${stepTitle(step)} at ${describeMatchPosition(position)}, not at its stored position` : previewStepDescription(step), elapsed, at);
-        if (step.type === "mouseDown" && rule?.matchPosition) click = { position: rule.matchPosition, end: clickEnd(enabledSteps, cursor, (id) => rules.has(id), stepTime) };
+        if (step.type === "mouseDown" && rule?.matchPosition) click = { press: cursor, position: rule.matchPosition, end: clickEnd(enabledSteps, cursor, (id) => rules.has(id), stepTime) };
         else if (step.type === "mouseUp" && click?.end === undefined && !held.size) click = null;
         const waits = waitsInsideStepMs(step);
         if (waits > 0n) {

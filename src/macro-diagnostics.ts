@@ -104,6 +104,7 @@ export function analyzeMacroDiagnostics(macro: DiagnosticMacro): MacroDiagnostic
   const places = loopPlaces(macro.steps);
   /** How often the step at hand runs in one run of the macro, when no condition leaves a loop. */
   let times = 1n;
+  const heldAcrossPasses = new Set<string>();
   macro.steps.forEach((step, stepIndex) => {
     if (!step.enabled) return;
     const count = BigInt(passes.get(enabledCount) ?? 1);
@@ -126,7 +127,9 @@ export function analyzeMacroDiagnostics(macro: DiagnosticMacro): MacroDiagnostic
       times /= count;
       if (count > 1n && partner !== undefined) {
         for (const input of held.values()) {
-          if (input.stepIndex > partner) findings.push({ stepId: input.stepId, stepIndex: input.stepIndex, code: "repeated-hold", severity: "warning", message: `${input.label} is still held when the loop goes back, so it goes down again in the next pass. Check the sequence.` });
+          if (input.stepIndex <= partner || heldAcrossPasses.has(input.stepId)) continue;
+          heldAcrossPasses.add(input.stepId);
+          findings.push({ stepId: input.stepId, stepIndex: input.stepIndex, code: "repeated-hold", severity: "warning", message: `${input.label} is still held when the loop goes back. Check that the next pass releases it before it goes down again.` });
         }
       }
       perRun += (count - 1n) * BigInt(LOOP_PASS_PAUSE_MS) * times;
