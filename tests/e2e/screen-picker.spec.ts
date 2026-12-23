@@ -72,3 +72,22 @@ test("the picker control is accessible and fits at the minimum window size", asy
   expect(results.violations).toEqual([]);
   await page.screenshot({ path: "/tmp/editor.png" });
 });
+
+test("fills a condition's capture area and captures it", async ({ page }) => {
+  await page.goto("/");
+  await page.getByText("Visual conditions (0)", { exact: true }).click();
+  await page.getByRole("button", { name: "Pick area on screen" }).click();
+  for (const [field, value] of [["X", "-1200"], ["Y", "340"], ["width", "80"], ["height", "40"]]) {
+    await expect(page.getByLabel(`Capture ${field}`, { exact: true })).toHaveValue(value);
+  }
+  await page.getByRole("button", { name: "Capture new condition" }).click();
+  await expect(page.getByText("Search bounds: -1200, 340, 80 × 40")).toBeVisible();
+});
+
+test("conditions for a Mac macro do not offer the Windows picker", async ({ page }) => {
+  await page.goto("/?mockPlatform=macos&mockForeignSchemaV2=1&mockMacTargets=1");
+  await page.getByRole("button", { name: "MacBook editing macro, inactive schema v2 macos macro" }).click();
+  await page.getByText("Visual conditions (0)", { exact: true }).click();
+  await expect(page.getByRole("button", { name: "Capture new condition" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Pick area on screen" })).toHaveCount(0);
+});

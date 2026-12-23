@@ -2,6 +2,7 @@ import { useState } from "react";
 import { describeDetection, detectorKindList, detectorKinds, type Detection, type Detector, type DetectorKind } from "./detectors";
 import { DetectorEditor } from "./detectors/editor";
 import { invoke } from "./ipc";
+import { ScreenPickButton } from "./screen-picker";
 import { useSessionRecovery } from "./session-recovery-provider";
 import { useVisualConditionsDraft } from "./visual-condition-drafts";
 import { parseVisualPlan, storedVisualPlan, validateVisualAttachments } from "./visual-conditions";
@@ -83,6 +84,7 @@ export function VisualConditionsPanel({ macroKey, steps, target, disabled, emerg
     {detectorKinds[kind].usesScreen && <fieldset disabled={locked} className="visual-fields">
       <legend>Reference capture area</legend>
       <div className="two-column">{(["x", "y", "width", "height"] as const).map((field) => <label className="field" key={field}><span>{field === "x" || field === "y" ? `Capture ${field.toUpperCase()}` : `Capture ${field}`}</span><input type="number" min={field === "width" || field === "height" ? 1 : undefined} value={area[field]} onChange={(event) => updateDraft({ area: { ...area, [field]: Number(event.target.value) }, dirty: true })} /></label>)}</div>
+      {platform === "windows" && <ScreenPickButton mode="area" disabled={locked} emergencyGeneration={emergencyGeneration} onPick={({ rect }) => updateDraft({ area: rect, dirty: true, status: "Area picked. Keep it uncovered by this window while you capture or test." })} />}
       {platform === "macos" && <button className="secondary-button" type="button" onClick={() => void perform(async () => {
         const granted = await invoke<boolean>("visual_capture_permission", { request: true }); updateDraft({ status: granted ? "Screen-capture permission granted." : "Screen Recording access is not granted. Enable it in macOS settings and restart if requested." });
       })}>Request screen-capture permission</button>}
