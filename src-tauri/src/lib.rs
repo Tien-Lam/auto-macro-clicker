@@ -2393,6 +2393,10 @@ async fn test_visual_condition(
 
 pub fn run() {
     let app = tauri::Builder::default()
+        // By default, tao registers for raw keyboard input while its window has
+        // focus. Windows then skips this process's low-level keyboard hooks, so
+        // recording and the emergency stop would miss keys pressed in the app.
+        .device_event_filter(tauri::DeviceEventFilter::Always)
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();
