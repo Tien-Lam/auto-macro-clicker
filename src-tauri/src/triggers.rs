@@ -1,5 +1,6 @@
 use std::{
     collections::HashSet,
+    path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc, Arc,
@@ -23,10 +24,12 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut as PluginShortcut
 
 use crate::model::{
     EmergencyStopHotkeyStatus, GamepadAvailability, GamepadInfo, GamepadRegistrationStatus,
-    GamepadStatus, HotkeyRegistrationStatus, MacroProfile, TriggerFired, TriggerHealthStatus,
-    TriggerSpec,
+    GamepadStatus, HotkeyRegistrationStatus, MacroProfile, PlaybackState, TriggerFired,
+    TriggerHealthStatus, TriggerMode, TriggerSpec,
 };
 use crate::platform::{hotkey_health, refresh_hotkeys, shutdown_hotkeys, HotkeyBackend};
+use crate::playback::PlaybackRuntime;
+use crate::schedules::{validate_schedule, ScheduleRuntime};
 #[cfg(target_os = "macos")]
 use crate::shortcut::emergency_stop_display;
 #[cfg(windows)]
@@ -37,6 +40,9 @@ use crate::shortcut::{
     current_platform as current_shortcut_platform, parse_shortcut, validate_registration,
     EMERGENCY_STOP_STORAGE,
 };
+#[cfg(windows)]
+use crate::trigger_runs::HeldHotkeys;
+use crate::trigger_runs::{RunClaim, TriggerRuns};
 
 pub const DEFAULT_EMERGENCY_STOP_HOTKEY: &str = EMERGENCY_STOP_STORAGE;
 const MAX_HOTKEY_BINDINGS: usize = 256;
@@ -156,18 +162,111 @@ impl TriggerDispatchState {
 struct TriggerDispatch {
     app: AppHandle,
     state: Arc<RwLock<TriggerDispatchState>>,
+    playback: PlaybackRuntime,
+    runs: TriggerRuns,
 }
 
 impl TriggerDispatch {
-    fn new(app: AppHandle) -> Self {
+    fn new(app: AppHandle, playback: PlaybackRuntime) -> Self {
         Self {
             app,
             state: Arc::new(RwLock::new(TriggerDispatchState::new())),
+            playback,
+            runs: TriggerRuns::default(),
         }
+    }
+
+    /// Handles a hotkey or button press. A hold returns the flag to set when
+    /// the key is released.
+    fn press(
+        &self,
+        macro_id: &str,
+        source: String,
+        mode: Option<TriggerMode>,
+        (generation, trigger_revision): (u64, u64),
+    ) -> Option<Arc<AtomicBool>> {
+        let now = Instant::now();
+        let (trigger_run, ended) = match mode {
+            None => (None, None),
+            Some(TriggerMode::Toggle) => {
+                let run = self.runs.press_toggle(macro_id, now, || {
+                    self.playback.on_trigger_press(&self.app, macro_id, true)
+                })?;
+                (Some(run), None)
+            }
+            Some(TriggerMode::Hold) => {
+                let (run, ended) = self.runs.press_hold(macro_id, now, || {
+                    self.playback.on_trigger_press(&self.app, macro_id, false)
+                })?;
+                // A refresh that began before this hold existed did not end it.
+                if self.event_revision() != Some(trigger_revision) {
+                    ended.store(true, Ordering::SeqCst);
+                    return None;
+                }
+                (Some(run), Some(ended))
+            }
+        };
+        self.emit_fired(macro_id, source, generation, trigger_revision, trigger_run);
+        ended
+    }
+
+    /// Asks for a scheduled run, or returns why it is skipped.
+    fn start_scheduled(
+        &self,
+        macro_id: &str,
+        expected_epoch: u64,
+        emergency_stop_pending: &AtomicBool,
+        emergency_epoch: &AtomicU64,
+    ) -> Result<(), String> {
+        let Some((generation, trigger_revision)) =
+            trigger_event_snapshot(emergency_stop_pending, emergency_epoch, self)
+                .filter(|(generation, _)| *generation == expected_epoch)
+        else {
+            return Err(self.state.read().error.clone().unwrap_or_else(|| {
+                "a recording, an emergency stop or a trigger change was in progress".into()
+            }));
+        };
+        let busy = || "another macro was running or starting".to_string();
+        if self.playback.status().state != PlaybackState::Idle {
+            return Err(busy());
+        }
+        let run = self
+            .runs
+            .request_scheduled(macro_id, Instant::now())
+            .ok_or_else(busy)?;
+        self.emit_fired(
+            macro_id,
+            "schedule".into(),
+            generation,
+            trigger_revision,
+            Some(run),
+        );
+        Ok(())
+    }
+
+    fn emit_fired(
+        &self,
+        macro_id: &str,
+        source: String,
+        generation: u64,
+        trigger_revision: u64,
+        trigger_run: Option<u64>,
+    ) {
+        let _ = self.app.emit(
+            "trigger:fired",
+            TriggerFired {
+                macro_id: macro_id.to_string(),
+                source,
+                generation,
+                trigger_revision,
+                trigger_run,
+            },
+        );
     }
 
     fn begin_refresh(&self) {
         self.state.write().begin_refresh();
+        self.runs.end_holds();
         self.emit_status();
     }
 
@@ -178,6 +277,7 @@ impl TriggerDispatch {
 
     fn fail(&self, error: String) {
         self.state.write().fail(error);
+        self.runs.end_holds();
         self.emit_status();
     }
 
@@ -213,6 +313,7 @@ impl TriggerDispatch {
 pub struct TriggerRuntime {
     hotkeys: HotkeyRuntime,
     gamepads: GamepadRuntime,
+    schedules: ScheduleRuntime,
     dispatch: TriggerDispatch,
 }
 
@@ -226,11 +327,27 @@ impl TriggerRuntime {
         app: AppHandle,
         safety_stop: SafetyStopSignal,
         emergency_generation: Arc<AtomicU64>,
+        playback: PlaybackRuntime,
+        schedule_pause_marker: PathBuf,
     ) -> Self {
         let gamepad_emergency_epoch = safety_stop.signal_epoch.clone();
         let gamepad_emergency_pending = safety_stop.pending.clone();
-        let dispatch = TriggerDispatch::new(app.clone());
+        let dispatch = TriggerDispatch::new(app.clone(), playback);
+        let schedules = ScheduleRuntime::new(
+            app.clone(),
+            safety_stop.signal_epoch.clone(),
+            schedule_pause_marker,
+            {
+                let dispatch = dispatch.clone();
+                let pending = safety_stop.pending.clone();
+                let epoch = safety_stop.signal_epoch.clone();
+                move |macro_id, expected_epoch| {
+                    dispatch.start_scheduled(macro_id, expected_epoch, &pending, &epoch)
+                }
+            },
+        );
         Self {
+            schedules,
             hotkeys: HotkeyRuntime::new(
                 app.clone(),
                 safety_stop,
@@ -284,10 +401,11 @@ impl TriggerRuntime {
 
         for macro_profile in macros {
             match &macro_profile.trigger {
-                TriggerSpec::Hotkey { combo } if !combo.trim().is_empty() => {
+                TriggerSpec::Hotkey { combo, mode } if !combo.trim().is_empty() => {
                     hotkeys.push(HotkeyBinding {
                         macro_id: macro_profile.id.clone(),
                         combo: combo.clone(),
+                        mode: *mode,
                     });
                 }
                 _ => {}
@@ -305,6 +423,7 @@ impl TriggerRuntime {
         }
         let hotkey_result = refresh_hotkeys(&self.hotkeys, hotkeys);
         self.gamepads.refresh(macros);
+        self.schedules.refresh(macros);
         match hotkey_result {
             Ok(outcome) => {
                 let registration_statuses = self.hotkeys.registration_statuses();
@@ -361,6 +480,14 @@ impl TriggerRuntime {
 
     pub fn ensure_trigger_event_current(&self, revision: u64) -> Result<(), String> {
         self.dispatch.validate_event(revision)
+    }
+
+    pub(crate) fn claim_run(&self, run: u64, macro_id: &str) -> RunClaim {
+        self.dispatch.runs.claim(run, macro_id, Instant::now())
+    }
+
+    pub(crate) fn schedules(&self) -> &ScheduleRuntime {
+        &self.schedules
     }
 
     pub fn mark_restoration_failure(&self, error: String) {
@@ -443,14 +570,20 @@ fn ensure_emergency_stop_available(status: &EmergencyStopHotkeyStatus) -> Result
 pub fn validate_trigger(trigger: &TriggerSpec) -> Result<(), String> {
     match trigger {
         TriggerSpec::Manual => Ok(()),
-        TriggerSpec::Hotkey { combo } => {
+        TriggerSpec::Schedule { schedule } => {
+            if !cfg!(windows) {
+                return Err("scheduled macros are only supported on Windows".into());
+            }
+            validate_schedule(schedule)
+        }
+        TriggerSpec::Hotkey { combo, .. } => {
             if combo.trim().is_empty() {
                 Err("hotkey trigger must include a key combination".into())
             } else {
                 validate_hotkey_combo(combo)
             }
         }
-        TriggerSpec::GamepadButton { device, button } => {
+        TriggerSpec::GamepadButton { device, button, .. } => {
             if device.as_ref().is_some_and(|value| value.trim().is_empty()) {
                 return Err("gamepad device must be non-empty or null".into());
             }
@@ -476,6 +609,7 @@ fn canonical_gamepad_button(button: &str) -> Option<&'static str> {
 struct HotkeyBinding {
     macro_id: String,
     combo: String,
+    mode: Option<TriggerMode>,
 }
 
 #[derive(Clone)]
@@ -483,6 +617,7 @@ struct GamepadBinding {
     macro_id: String,
     device: Option<String>,
     button: String,
+    mode: Option<TriggerMode>,
     validation_error: Option<String>,
 }
 
@@ -570,6 +705,7 @@ fn spawn_gamepad_thread(
             }
         };
         let mut last_device_refresh = Instant::now() - Duration::from_secs(10);
+        let mut held_buttons = Vec::new();
 
         loop {
             if last_device_refresh.elapsed() >= Duration::from_secs(2) {
@@ -595,7 +731,16 @@ fn spawn_gamepad_thread(
             }
 
             while let Some(event) = gilrs.next_event() {
-                if let EventType::ButtonPressed(button, _) = event.event {
+                match event.event {
+                    EventType::ButtonReleased(_, code) => {
+                        end_held_buttons(&mut held_buttons, |held| *held != (event.id, code));
+                    }
+                    EventType::Disconnected => {
+                        end_held_buttons(&mut held_buttons, |(id, _)| *id != event.id);
+                    }
+                    _ => {}
+                }
+                if let EventType::ButtonPressed(button, code) = event.event {
                     let Some((trigger_generation, trigger_revision)) = trigger_event_snapshot(
                         &emergency_stop_pending,
                         &emergency_epoch,
@@ -611,22 +756,36 @@ fn spawn_gamepad_thread(
                             continue;
                         }
                         if binding.button.eq_ignore_ascii_case(&button_name) {
-                            let _ = app.emit(
-                                "trigger:fired",
-                                TriggerFired {
-                                    macro_id: binding.macro_id,
-                                    source: format!("gamepad:{button_name}"),
-                                    generation: trigger_generation,
-                                    trigger_revision,
-                                },
-                            );
+                            if let Some(ended) = dispatch.press(
+                                &binding.macro_id,
+                                format!("gamepad:{button_name}"),
+                                binding.mode,
+                                (trigger_generation, trigger_revision),
+                            ) {
+                                held_buttons.push(((event.id, code), ended));
+                            }
                         }
                     }
                 }
             }
+            // The release event can be lost together with the device.
+            end_held_buttons(&mut held_buttons, |(id, code)| {
+                gilrs
+                    .connected_gamepad(*id)
+                    .is_some_and(|gamepad| gamepad.state().is_pressed(*code))
+            });
 
             thread::sleep(Duration::from_millis(16));
         }
+    });
+}
+
+fn end_held_buttons<T>(held: &mut Vec<(T, Arc<AtomicBool>)>, is_still_held: impl Fn(&T) -> bool) {
+    held.retain(|(button, ended)| {
+        if !is_still_held(button) {
+            ended.store(true, Ordering::SeqCst);
+        }
+        !ended.load(Ordering::SeqCst)
     });
 }
 
@@ -638,7 +797,12 @@ fn gamepad_bindings(macros: &[MacroProfile]) -> Vec<GamepadBinding> {
     macros
         .iter()
         .filter_map(|macro_profile| {
-            let TriggerSpec::GamepadButton { device, button } = &macro_profile.trigger else {
+            let TriggerSpec::GamepadButton {
+                device,
+                button,
+                mode,
+            } = &macro_profile.trigger
+            else {
                 return None;
             };
             Some(GamepadBinding {
@@ -647,6 +811,7 @@ fn gamepad_bindings(macros: &[MacroProfile]) -> Vec<GamepadBinding> {
                 button: canonical_gamepad_button(button)
                     .unwrap_or_else(|| button.trim())
                     .to_string(),
+                mode: *mode,
                 validation_error: device.as_ref().map(|_| {
                     "device-specific gamepad triggers are not supported in V1; use any connected gamepad"
                         .to_string()
@@ -1044,7 +1209,7 @@ impl MacosHotkeyRuntime {
                 let epoch = emergency_epoch.clone();
                 let trigger_dispatch = dispatch.clone();
                 app.global_shortcut()
-                    .on_shortcut(shortcut, move |app, _shortcut, event| {
+                    .on_shortcut(shortcut, move |_app, _shortcut, event| {
                         if event.state != ShortcutState::Pressed {
                             return;
                         }
@@ -1056,14 +1221,12 @@ impl MacosHotkeyRuntime {
                                 activation_revision,
                             )
                         {
-                            let _ = app.emit(
-                                "trigger:fired",
-                                TriggerFired {
-                                    macro_id: binding.macro_id.clone(),
-                                    source: format!("hotkey:{}", binding.combo),
-                                    generation,
-                                    trigger_revision,
-                                },
+                            trigger_dispatch.emit_fired(
+                                &binding.macro_id,
+                                format!("hotkey:{}", binding.combo),
+                                generation,
+                                trigger_revision,
+                                None,
                             );
                         }
                     })
@@ -1191,7 +1354,13 @@ fn refresh_macos_hotkey_bindings(
 
     let mut statuses = Vec::with_capacity(bindings.len());
     for binding in bindings {
-        let registration = validate_registration(&binding.combo, ShortcutPlatform::Macos)
+        let supported_mode = if binding.mode.is_some() {
+            Err("start and stop or hold hotkeys are not supported on macOS".to_string())
+        } else {
+            Ok(())
+        };
+        let registration = supported_mode
+            .and_then(|()| validate_registration(&binding.combo, ShortcutPlatform::Macos))
             .map(|shortcut| shortcut.storage_combo())
             .and_then(|combo| {
                 combo
@@ -1376,16 +1545,18 @@ fn hotkey_thread(
     let _ = ready_tx.send(());
 
     let mut next_id = MACRO_HOTKEY_START_ID;
+    let mut held = HeldHotkeys::default();
 
     loop {
         process_hotkey_messages(
-            &app,
             &registered,
+            &mut held,
             emergency_stop_registered,
             &emergency_stop,
             EMERGENCY_STOP_ID,
             &trigger_dispatch,
         );
+        held.update(key_is_down);
 
         if let Ok(command) = rx.try_recv() {
             match command {
@@ -1415,6 +1586,15 @@ fn hotkey_thread(
                         },
                     );
 
+                    held.registered(
+                        registered
+                            .values()
+                            .filter(|binding| binding.mode.is_some())
+                            .filter_map(|binding| parse_hotkey(&binding.combo).ok())
+                            .map(|parsed| parsed.vk),
+                        key_is_down,
+                    );
+
                     *registration_statuses.write() = statuses.clone();
                     let _ = app.emit("trigger:status", statuses.clone());
                     let errors = statuses
@@ -1442,6 +1622,7 @@ fn hotkey_thread(
                         }
                     }
                     registered.clear();
+                    held.end_all();
                     let _ = reply_tx.send(());
                     break;
                 }
@@ -1515,9 +1696,16 @@ fn begin_refresh_if_pending(state: &AtomicU8) -> bool {
 }
 
 #[cfg(windows)]
+fn key_is_down(vk: u32) -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+
+    unsafe { GetAsyncKeyState(vk as i32) < 0 }
+}
+
+#[cfg(windows)]
 fn process_hotkey_messages(
-    app: &AppHandle,
     registered: &HashMap<i32, HotkeyBinding>,
+    held: &mut HeldHotkeys,
     emergency_stop_registered: bool,
     emergency_stop: &SafetyStopSignal,
     emergency_stop_id: i32,
@@ -1545,15 +1733,21 @@ fn process_hotkey_messages(
                         trigger_dispatch,
                     ),
                 ) {
-                    let _ = app.emit(
-                        "trigger:fired",
-                        TriggerFired {
-                            macro_id: binding.macro_id.clone(),
-                            source: format!("hotkey:{}", binding.combo),
-                            generation,
-                            trigger_revision,
-                        },
-                    );
+                    let vk = (msg.lParam as u32 >> 16) & 0xFFFF;
+                    if crate::emergency_keys::is_own_press(vk, msg.time)
+                        || binding.mode.is_some() && !held.accepts_press(vk)
+                    {
+                        continue;
+                    }
+                    if let Some(ended) = trigger_dispatch.press(
+                        &binding.macro_id,
+                        format!("hotkey:{}", binding.combo),
+                        binding.mode,
+                        (generation, trigger_revision),
+                    ) {
+                        crate::emergency_keys::end_on_release(vk, ended.clone());
+                        held.hold(vk, ended);
+                    }
                 }
             } else {
                 TranslateMessage(&msg);
@@ -1790,18 +1984,22 @@ mod macos_hotkey_tests {
             HotkeyBinding {
                 macro_id: "ok".into(),
                 combo: "Cmd+P".into(),
+                mode: None,
             },
             HotkeyBinding {
                 macro_id: "bad".into(),
                 combo: "Fn+F1".into(),
+                mode: None,
             },
             HotkeyBinding {
                 macro_id: "collision".into(),
                 combo: DEFAULT_EMERGENCY_STOP_HOTKEY.into(),
+                mode: None,
             },
             HotkeyBinding {
                 macro_id: "native-failure".into(),
                 combo: "Shift+F8".into(),
+                mode: None,
             },
         ];
         let (statuses, maintenance_errors) = refresh_macos_hotkey_bindings(
@@ -1865,6 +2063,7 @@ mod macos_hotkey_tests {
                 binding: HotkeyBinding {
                     macro_id: "one".into(),
                     combo: "Cmd+P".into(),
+                    mode: None,
                 },
             },
             MacosRegisteredHotkey {
@@ -1872,6 +2071,7 @@ mod macos_hotkey_tests {
                 binding: HotkeyBinding {
                     macro_id: "two".into(),
                     combo: "Shift+F8".into(),
+                    mode: None,
                 },
             },
         ];
@@ -2073,15 +2273,21 @@ mod tests {
 
     #[test]
     fn rejects_empty_and_unsupported_trigger_bindings() {
-        assert!(validate_trigger(&TriggerSpec::Hotkey { combo: " ".into() }).is_err());
+        assert!(validate_trigger(&TriggerSpec::Hotkey {
+            combo: " ".into(),
+            mode: None,
+        })
+        .is_err());
         assert!(validate_trigger(&TriggerSpec::GamepadButton {
             device: None,
             button: "LaunchMissiles".into(),
+            mode: None,
         })
         .is_err());
         assert!(validate_trigger(&TriggerSpec::GamepadButton {
             device: Some(" ".into()),
             button: "South".into(),
+            mode: None,
         })
         .is_err());
     }
@@ -2091,6 +2297,7 @@ mod tests {
         assert!(validate_trigger(&TriggerSpec::GamepadButton {
             device: None,
             button: "South".into(),
+            mode: None,
         })
         .is_ok());
     }
@@ -2101,6 +2308,7 @@ mod tests {
         profile.trigger = TriggerSpec::GamepadButton {
             device: None,
             button: " south ".into(),
+            mode: None,
         };
 
         assert!(validate_trigger(&profile.trigger).is_ok());
@@ -2121,12 +2329,14 @@ mod tests {
                     macro_id: "valid".into(),
                     device: None,
                     button: "South".into(),
+                    mode: None,
                     validation_error: None,
                 },
                 GamepadBinding {
                     macro_id: "legacy-invalid".into(),
                     device: None,
                     button: "LaunchMissiles".into(),
+                    mode: None,
                     validation_error: Some("unsupported gamepad button 'LaunchMissiles'".into()),
                 },
             ],
@@ -2155,6 +2365,7 @@ mod tests {
                 macro_id: "bound".into(),
                 device: None,
                 button: "South".into(),
+                mode: None,
                 validation_error: None,
             }],
         });
@@ -2171,16 +2382,19 @@ mod tests {
         valid.trigger = TriggerSpec::GamepadButton {
             device: None,
             button: "South".into(),
+            mode: None,
         };
         let mut device_specific = MacroProfile::empty("Device specific");
         device_specific.trigger = TriggerSpec::GamepadButton {
             device: Some("session:old:gilrs:GamepadId(0)".into()),
             button: "South".into(),
+            mode: None,
         };
         let mut invalid = MacroProfile::empty("Invalid");
         invalid.trigger = TriggerSpec::GamepadButton {
             device: None,
             button: "LaunchMissiles".into(),
+            mode: None,
         };
         let bindings = gamepad_bindings(&[valid, device_specific, invalid]);
 
@@ -2204,6 +2418,7 @@ mod tests {
         profile.trigger = TriggerSpec::GamepadButton {
             device: Some("Xbox Wireless Controller".into()),
             button: "South".into(),
+            mode: None,
         };
         let status = gamepad_status_snapshot(&GamepadRuntimeState {
             revision: 1,
@@ -2269,10 +2484,12 @@ mod tests {
                 HotkeyBinding {
                     macro_id: "macro-a".into(),
                     combo: "Ctrl+Alt+A".into(),
+                    mode: None,
                 },
                 HotkeyBinding {
                     macro_id: "macro-b".into(),
                     combo: "Ctrl+Alt+B".into(),
+                    mode: None,
                 },
             ],
             &mut next_id,
@@ -2377,6 +2594,7 @@ mod tests {
     fn rejects_reserved_hotkey_trigger_before_persistence() {
         let trigger = TriggerSpec::Hotkey {
             combo: "Ctrl+Alt+Esc".into(),
+            mode: None,
         };
 
         let error = validate_trigger(&trigger).unwrap_err();

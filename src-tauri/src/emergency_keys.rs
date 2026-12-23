@@ -9,8 +9,8 @@ use std::{
     mem::zeroed,
     ptr::null_mut,
     sync::{
-        atomic::{AtomicU64, Ordering},
-        mpsc, OnceLock,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc, Arc, OnceLock,
     },
     thread,
     time::Duration,
@@ -19,7 +19,10 @@ use std::{
 use parking_lot::Mutex;
 use windows_sys::Win32::{
     Foundation::{LPARAM, LRESULT, WPARAM},
-    System::{SystemInformation::GetTickCount64, Threading::GetCurrentThreadId},
+    System::{
+        SystemInformation::{GetTickCount, GetTickCount64},
+        Threading::GetCurrentThreadId,
+    },
     UI::{
         Input::KeyboardAndMouse::{
             GetAsyncKeyState, VK_CONTROL, VK_ESCAPE, VK_LCONTROL, VK_LMENU, VK_MENU, VK_RCONTROL,
@@ -104,6 +107,54 @@ impl ShortcutKeys {
         self.esc_handled = true;
         KeyChange::Shortcut
     }
+}
+
+/// Hotkeys that run a macro while they are held. Windows' own key state mixes
+/// in the keys that the macro sends, so it can miss the user's release.
+static HELD_HOTKEYS: Mutex<Vec<(u32, Arc<AtomicBool>)>> = Mutex::new(Vec::new());
+
+/// Sets `ended` when the user releases the key while a macro runs.
+pub(crate) fn end_on_release(vk: u32, ended: Arc<AtomicBool>) {
+    let mut held = HELD_HOTKEYS.lock();
+    held.retain(|(_, ended)| !ended.load(Ordering::SeqCst));
+    held.push((vk, ended));
+}
+
+fn on_user_release(vk: u32) {
+    HELD_HOTKEYS.lock().retain(|(held, ended)| {
+        if *held == vk {
+            ended.store(true, Ordering::SeqCst);
+        }
+        *held != vk
+    });
+}
+
+/// How long after a macro's key press Windows may still report it as a hotkey.
+const OWN_HOTKEY_WINDOW_MS: u32 = 500;
+
+/// When this app last pressed each key. A press by the user removes the entry.
+static OWN_PRESSES: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
+
+/// Windows treats a key that a macro sends like one that the user pressed, so a
+/// macro that sends its own hotkey would start itself again.
+pub(crate) fn note_own_press(vk: u32) {
+    record_press(vk, Some(unsafe { GetTickCount() }));
+}
+
+fn record_press(vk: u32, sent_at: Option<u32>) {
+    let mut presses = OWN_PRESSES.lock();
+    presses.retain(|(pressed, _)| *pressed != vk);
+    if let Some(sent_at) = sent_at {
+        presses.push((vk, sent_at));
+    }
+}
+
+/// Whether the hotkey press at this message time was sent by this app.
+pub(crate) fn is_own_press(vk: u32, message_time: u32) -> bool {
+    OWN_PRESSES.lock().iter().any(|(pressed, sent_at)| {
+        // The two clocks can differ by one tick.
+        *pressed == vk && message_time.wrapping_sub(sent_at.wrapping_sub(16)) < OWN_HOTKEY_WINDOW_MS
+    })
 }
 
 struct Watched {
@@ -205,8 +256,18 @@ unsafe extern "system" fn watch_proc(code: i32, w_param: WPARAM, l_param: LPARAM
         // The Ctrl that Windows adds to a macro's AltGr does not carry the tag.
         let macro_altgr =
             keyboard.scanCode == ALTGR_CTRL_SCAN_CODE && keyboard.flags & LLKHF_INJECTED != 0;
-        if keyboard.dwExtraInfo != OWN_INPUT_TAG && !macro_altgr {
-            let down = matches!(w_param as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+        let down = matches!(w_param as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+        if keyboard.dwExtraInfo == OWN_INPUT_TAG {
+            // The hook sees the key that the current layout gives a scan code.
+            if down {
+                note_own_press(keyboard.vkCode);
+            }
+        } else if !macro_altgr {
+            if down {
+                record_press(keyboard.vkCode, None);
+            } else {
+                on_user_release(keyboard.vkCode);
+            }
             if let Some(watched) = watched().lock().as_mut() {
                 // Keep an accepted shortcut from other apps. Together with a key
                 // the macro holds, Windows could read it as a window switch.
@@ -274,6 +335,34 @@ mod tests {
         keys.on_key(VK_ESCAPE, false);
         keys.on_key(VK_LCONTROL, true);
         assert_eq!(press(&mut keys, VK_ESCAPE), KeyChange::Shortcut);
+    }
+
+    #[test]
+    fn only_a_press_the_app_sent_is_kept_from_starting_a_macro() {
+        const VK: u32 = 0xEA;
+        assert!(!is_own_press(VK, 1_000));
+        record_press(VK, Some(1_000));
+        assert!(is_own_press(VK, 1_000));
+        assert!(is_own_press(VK, 1_100));
+        assert!(!is_own_press(VK + 1, 1_100));
+        assert!(!is_own_press(VK, 1_000 + OWN_HOTKEY_WINDOW_MS));
+        // The tick count starts again after 49.7 days.
+        record_press(VK, Some(u32::MAX));
+        assert!(is_own_press(VK, 20));
+        record_press(VK, None);
+        assert!(!is_own_press(VK, 20));
+    }
+
+    #[test]
+    fn user_release_ends_only_the_hold_on_that_key() {
+        let [first, second] = [(); 2].map(|()| Arc::new(AtomicBool::new(false)));
+        end_on_release(0xE8, first.clone());
+        end_on_release(0xE9, second.clone());
+        on_user_release(0xE8);
+        assert!(first.load(Ordering::SeqCst));
+        assert!(!second.load(Ordering::SeqCst));
+        on_user_release(0xE9);
+        assert!(second.load(Ordering::SeqCst));
     }
 
     #[test]

@@ -453,8 +453,17 @@ export interface InactiveSchemaV1MacroSummary {
 
 export type TriggerSpec =
   | { kind: "manual" }
-  | { kind: "hotkey"; combo: string }
-  | { kind: "gamepadButton"; device?: string | null; button: string };
+  | { kind: "hotkey"; combo: string; mode?: TriggerMode }
+  | { kind: "gamepadButton"; device?: string | null; button: string; mode?: TriggerMode }
+  | { kind: "schedule"; schedule: TriggerSchedule };
+
+/** Left out when the trigger only starts the macro, as in version 1.1.0. */
+export type TriggerMode = "toggle" | "hold";
+
+export type TriggerSchedule =
+  | { kind: "every"; intervalMs: number }
+  /** A local 24-hour time such as "09:30". */
+  | { kind: "daily"; time: string };
 
 export type TimingMode = "recorded" | "fixed";
 
@@ -687,6 +696,15 @@ export interface TriggerFired {
   source: string;
   generation: number;
   triggerRevision: number;
+  /** Pass back to `play_macro`, so that a release or second press can end the run. */
+  triggerRun?: number;
+}
+
+export interface ScheduleStatus {
+  revision: number;
+  /** A safety stop happened and the user has not allowed schedules since. */
+  paused: boolean;
+  lastSkip: { macroId: string; reason: string; skippedAt: string } | null;
 }
 
 export interface EmergencyStopStatus {

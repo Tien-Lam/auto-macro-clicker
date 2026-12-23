@@ -16,6 +16,7 @@ use crate::{
         PlaybackStatus, TimingMode,
     },
     platform::{self, DispatchError},
+    trigger_runs::PlaybackAtPress,
 };
 
 #[derive(Clone)]
@@ -160,16 +161,23 @@ impl PlaybackRuntime {
         inner.status.state != PlaybackState::Stopping && inner.pending_releases.is_empty()
     }
 
+    /// `ended` belongs to the trigger that asked for this run. Setting it at any
+    /// time cancels the run.
+    #[allow(clippy::too_many_arguments)]
     pub fn play(
         &self,
         app: AppHandle,
         profile: MacroProfile,
+        ended: Option<Arc<AtomicBool>>,
         emergency_epoch: Arc<AtomicU64>,
         expected_epoch: u64,
         visual: crate::visual::VisualExecution,
         #[cfg(windows)] safety_stop: crate::triggers::SafetyStopSignal,
     ) -> Result<PlaybackStatus, String> {
-        let cancel = PlaybackCancel::with_emergency_epoch(emergency_epoch, expected_epoch);
+        let mut cancel = PlaybackCancel::with_emergency_epoch(emergency_epoch, expected_epoch);
+        if let Some(ended) = ended {
+            cancel.flag = ended;
+        }
         let paused = Arc::new(AtomicBool::new(false));
         let completion = Arc::new(PlaybackCompletion::default());
         let status = PlaybackStatus {
@@ -282,6 +290,46 @@ impl PlaybackRuntime {
             let _ = app.emit("error", error);
         }
         self.status()
+    }
+
+    /// Reports what a hotkey or button press finds, and stops the macro if it
+    /// is the one that runs and `stop` is set.
+    pub(crate) fn on_trigger_press(
+        &self,
+        app: &AppHandle,
+        macro_id: &str,
+        stop: bool,
+    ) -> PlaybackAtPress {
+        self.on_trigger_press_with_emitter(macro_id, stop, |status| {
+            let _ = app.emit("playback:state", status);
+        })
+    }
+
+    fn on_trigger_press_with_emitter(
+        &self,
+        macro_id: &str,
+        stop: bool,
+        mut emit: impl FnMut(PlaybackStatus),
+    ) -> PlaybackAtPress {
+        // The hotkey thread also receives the emergency shortcut, so it must not
+        // wait. Only a stop that is in progress holds this lock for long.
+        let Some(mut inner) = self.inner.try_lock_for(Duration::from_millis(50)) else {
+            return PlaybackAtPress::Stopping;
+        };
+        match inner.status.state {
+            PlaybackState::Stopping => PlaybackAtPress::Stopping,
+            PlaybackState::Running | PlaybackState::Paused
+                if stop && inner.status.macro_id.as_deref() == Some(macro_id) =>
+            {
+                if let Some(cancel) = &inner.cancel {
+                    cancel.flag.store(true, Ordering::SeqCst);
+                }
+                inner.status.state = PlaybackState::Stopping;
+                emit(inner.status.clone());
+                PlaybackAtPress::StoppedThis
+            }
+            _ => PlaybackAtPress::CanAsk,
+        }
     }
 
     pub fn cancel_and_wait(&self) -> Result<(), String> {
@@ -1869,6 +1917,81 @@ mod tests {
                 runtime.stop_with_emitter(emit);
             },
         );
+    }
+
+    #[test]
+    fn trigger_press_stops_only_its_own_running_macro_and_never_waits() {
+        let runtime = PlaybackRuntime::new();
+        let press = |macro_id: &str, stop| {
+            let mut events = Vec::new();
+            let found = runtime.on_trigger_press_with_emitter(macro_id, stop, |status| {
+                events.push(status.state);
+            });
+            (found, events)
+        };
+        assert_eq!(press("a", true), (PlaybackAtPress::CanAsk, vec![]));
+
+        for state in [PlaybackState::Running, PlaybackState::Paused] {
+            let cancel = PlaybackCancel::new();
+            {
+                let mut inner = runtime.inner.lock();
+                inner.status = PlaybackStatus {
+                    state,
+                    macro_id: Some("a".into()),
+                };
+                inner.cancel = Some(cancel.clone());
+            }
+            assert_eq!(press("b", true), (PlaybackAtPress::CanAsk, vec![]));
+            assert_eq!(press("a", false), (PlaybackAtPress::CanAsk, vec![]));
+            assert!(!cancel.is_cancelled());
+
+            // A dispatch in progress must not hold up the hotkey thread.
+            let _dispatch = cancel.dispatch_gate.lock();
+            assert_eq!(
+                press("a", true),
+                (PlaybackAtPress::StoppedThis, vec![PlaybackState::Stopping])
+            );
+            assert!(cancel.is_cancelled());
+            assert_eq!(press("a", true), (PlaybackAtPress::Stopping, vec![]));
+            assert_eq!(press("b", true), (PlaybackAtPress::Stopping, vec![]));
+        }
+
+        let _stop_in_progress = runtime.inner.lock();
+        assert_eq!(press("a", true), (PlaybackAtPress::Stopping, vec![]));
+    }
+
+    #[test]
+    fn ending_a_held_run_releases_what_the_macro_holds() {
+        let ended = Arc::new(AtomicBool::new(false));
+        let mechanics = InjectedPlaybackMechanics::failing_on(usize::MAX);
+        let mut profile = MacroProfile::empty("held run");
+        profile.steps = vec![
+            key_down("Shift", 16),
+            InputStep::Wait {
+                id: "wait".into(),
+                enabled: true,
+                delay_ms: 0,
+                duration_ms: 60_000,
+            },
+            key_down("Never", 65),
+        ];
+        let release = ended.clone();
+        let user = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(60));
+            release.store(true, Ordering::SeqCst);
+        });
+        run_profile_with_mechanics(
+            profile,
+            PlaybackCancel::from_flag(ended),
+            Arc::new(AtomicBool::new(false)),
+            &mechanics,
+            |_| Ok(()),
+        )
+        .unwrap();
+        user.join().unwrap();
+        let calls = mechanics.calls.lock();
+        assert!(calls.iter().any(|call| call.starts_with("release")));
+        assert!(!calls.iter().any(|call| call.contains("Never")));
     }
 
     #[test]

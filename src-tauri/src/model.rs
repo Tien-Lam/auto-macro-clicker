@@ -88,11 +88,61 @@ pub enum TriggerSpec {
     Manual,
     Hotkey {
         combo: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "present_value"
+        )]
+        mode: Option<TriggerMode>,
     },
     GamepadButton {
         device: Option<String>,
         button: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "present_value"
+        )]
+        mode: Option<TriggerMode>,
     },
+    Schedule {
+        schedule: TriggerSchedule,
+    },
+}
+
+/// What a hotkey or button does besides starting the macro. A trigger that only
+/// starts it has no mode, which is the form that version 1.1.0 wrote.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum TriggerMode {
+    Toggle,
+    Hold,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum TriggerSchedule {
+    Every {
+        interval_ms: u64,
+    },
+    /// A local 24-hour time such as `09:30`.
+    Daily {
+        time: String,
+    },
+}
+
+/// Refuses `null` for a field that is left out when it is unset.
+fn present_value<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -684,6 +734,26 @@ pub struct TriggerFired {
     pub source: String,
     pub generation: u64,
     pub trigger_revision: u64,
+    /// Set when the start can still be ended or refused by the trigger itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger_run: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleSkip {
+    pub macro_id: String,
+    pub reason: String,
+    pub skipped_at: UtcTimestamp,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleStatus {
+    pub revision: u64,
+    /// A safety stop happened and the user has not allowed schedules since.
+    pub paused: bool,
+    pub last_skip: Option<ScheduleSkip>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

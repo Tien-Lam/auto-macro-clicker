@@ -144,9 +144,21 @@ Version 1 stores:
 - Unsupported step types are rejected instead of silently dropped.
 - Unknown target kinds, trigger kinds, and mouse button names are rejected instead of being coerced to Global, Manual, or left-click behavior.
 - Empty or unsupported hotkey and gamepad bindings are rejected instead of being saved as dead triggers.
+- Hotkey and gamepad triggers accept an optional `mode`: `toggle` starts and
+  stops the macro, `hold` runs it while the key or button is held. The field is
+  left out for a trigger that only starts the macro. Any other value, including
+  `null` and `start`, is rejected.
+- A `schedule` trigger carries one `schedule` object: `{ "kind": "every",
+  "intervalMs": 60000 }` from 1,000 to 86,400,000, or `{ "kind": "daily", "time":
+  "09:30" }` with a local 24-hour time. Importing a macro file replaces it with a
+  Manual trigger, because a file must not start sending input by itself.
+- Version 1.1.0 keeps macros with a `mode` or a schedule as unsupported raw
+  entries and does not load them. Schema version 2 does not define either.
 - Supported gamepad button values are trimmed and canonicalized before native registration and dispatch.
 - Schema version 1 supports gamepad buttons from any connected controller and writes `device: null`. Imported or previously stored non-null device selectors remain readable but inactive because gilrs IDs are not durable hardware identities; selecting the Gamepad mode or a button replaces the legacy selector without silently broadening it on load.
 - Native trigger events carry the registration revision that observed them. Playback rejects an event if trigger registration was refreshed, suspended, or failed before the command executes.
+- Toggle, hold and scheduled trigger events also carry a run ID. Playback starts only while that run is still wanted: a release, a second press, or a delay of more than five seconds for a toggle or schedule ends it first.
+- A safety stop pauses schedules and records that in `schedules-paused` next to `macros.json`. Only the user's explicit permission removes the pause.
 - Native recording preview events carry an opaque capture-session ID. The frontend accepts only events for the active session, so delayed events cannot cross recording boundaries.
 - Keyboard steps store the Windows extended-key bit separately from the scan code; legacy keys without this field default to non-extended.
 

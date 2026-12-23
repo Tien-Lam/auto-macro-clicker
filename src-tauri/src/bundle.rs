@@ -177,14 +177,14 @@ fn profile_info(raw: &str) -> Result<ProfileInfo> {
                 bail!("bundle timing exceeds JavaScript safe integer range");
             }
             match &profile.trigger {
-                TriggerSpec::Hotkey { combo } => {
+                TriggerSpec::Hotkey { combo, .. } => {
                     crate::shortcut::parse_shortcut(
                         combo,
                         crate::shortcut::ShortcutPlatform::Windows,
                     )
                     .map_err(anyhow::Error::msg)?;
                 }
-                TriggerSpec::GamepadButton { device, button }
+                TriggerSpec::GamepadButton { device, button, .. }
                     if device
                         .as_ref()
                         .is_some_and(|s| s.trim().is_empty() || s.len() > 512)
@@ -213,6 +213,9 @@ fn profile_info(raw: &str) -> Result<ProfileInfo> {
                         ) =>
                 {
                     bail!("unknown bundle gamepad trigger");
+                }
+                TriggerSpec::Schedule { schedule } => {
+                    crate::schedules::validate_schedule(schedule).map_err(anyhow::Error::msg)?;
                 }
                 _ => {}
             }
@@ -305,6 +308,7 @@ mod tests {
         let mut profile = MacroProfile::empty("Guarded");
         profile.trigger = TriggerSpec::Hotkey {
             combo: "Ctrl+F8".into(),
+            mode: None,
         };
         profile.steps = vec![
             InputStep::Wait {

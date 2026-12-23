@@ -417,6 +417,18 @@ h2 {
   grid-template-columns: minmax(0, 1fr) 340px;
 }
 
+.workspace:has(> .schedule-notice) {
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.capability-alert.schedule-notice {
+  grid-column: 1 / -1;
+  flex-direction: row;
+  align-items: center;
+  margin: 10px 14px 0;
+  overflow-wrap: anywhere;
+}
+
 .inactive-workspace {
   display: flex;
   min-width: 0;
@@ -1133,6 +1145,10 @@ h2 {
   border-radius: 7px;
   background: var(--panel-subtle);
   padding: 3px;
+}
+
+.segmented-pairs {
+  grid-template-columns: repeat(2, 1fr);
 }
 
 .playback-help {

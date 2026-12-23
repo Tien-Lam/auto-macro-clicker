@@ -84,6 +84,13 @@ The generated `test-results/macos-platform-qa/matrix.json` records automated/sim
 - [ ] Occupy one saved macro hotkey while leaving another available; restart the app and confirm the available hotkey still fires while the unavailable combo is reported in startup/status health.
 - [ ] Press a macro trigger immediately before `Ctrl+Alt+Esc` and confirm a delayed trigger event cannot restart playback after emergency stop.
 - [ ] Trigger playback from a gamepad button when relevant hardware is available.
+- [ ] Use a start and stop hotkey to start and stop a macro, then press it three times quickly. Confirm that a press while playback is stopping never starts a run.
+- [ ] Hold a hold-to-run hotkey, with and without modifiers, and release it while the macro holds another key. Repeat with a macro that sends the same key. Confirm that the run ends and nothing stays held.
+- [ ] Hold a hold-to-run hotkey and save another macro. Confirm that the run ends and does not start again until the key is released and pressed.
+- [ ] Hold a hold-to-run gamepad button, release it, then repeat and disconnect the gamepad instead. Confirm that each run ends.
+- [ ] Run a macro whose last input is its own hotkey, once for each mode. Confirm that it neither starts again nor stops early.
+- [ ] Let a schedule start a macro, then let it come due during another run and during a recording. Confirm that those starts are skipped and shown.
+- [ ] Press `Ctrl+Alt+Esc` during a scheduled run, a toggled run and a held run. Confirm that each stops, that schedules stay paused after a restart, and that they run again only after they are allowed.
 - [ ] Use the current recording stop/discard controls during recording and confirm recording stops immediately.
 - [ ] Use the current playback stop control during playback and confirm playback stops immediately.
 - [ ] Confirm target/focus/permission failures advise refreshing and reselecting, manually foregrounding the intended window, matching privileges with a normal target, or uncovering/reviewing pointer coordinates as appropriate. They must not recommend Global as a bypass of selected-target protection.

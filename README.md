@@ -28,7 +28,8 @@ See [Testing](docs/TESTING.md) for focused checks and the interactive native-inp
 - Record keyboard and mouse input with Windows low-level hooks.
 - Replay input through `SendInput`.
 - Focus a selected target window before playback.
-- Run manually, by global hotkey, or by a supported button on any connected gamepad.
+- Run manually, by global hotkey, or by a supported button on any connected gamepad. A hotkey or button can start the macro, start and stop it, or run it while held.
+- Start a macro every day at a set time or at a regular interval while the app is open.
 - Configure explicit runs, an optional stop-after limit, start/between-run delays, and recorded or fixed action timing.
 - Stop recording or playback globally with `Ctrl+Alt+Esc`.
 - Store macros locally as JSON under the app data directory.
@@ -105,6 +106,8 @@ condition exports remain available.
 - Registered macro hotkeys are capped at 256 so trigger refresh work cannot starve the emergency-stop message loop.
 - If one macro hotkey is occupied, other valid hotkeys remain registered and the failed combo is reported in the UI.
 - Persisted unavailable hotkeys do not block unrelated edits or recording; each failed binding can be corrected incrementally, while a new or changed unavailable combo is rejected before commit.
+- Keys that a macro sends never act as macro hotkeys, so a macro cannot start or stop itself or another macro. A hotkey pressed within half a second of a macro sending the same key can also be ignored.
+- A scheduled start that finds the app busy, or that is late because the computer slept, is skipped and not queued. After an emergency stop nothing scheduled runs until you allow it again, also after a restart. A schedule in an imported macro file is not turned on.
 - Supported gamepad button names are trimmed and canonicalized before registration, so imported casing or surrounding whitespace cannot create a binding that validates but never fires.
 - Elevated-window guarantees, image recognition, scripting, cloud sync, and virtual gamepad replay are not supported.
 

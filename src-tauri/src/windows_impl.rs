@@ -1479,6 +1479,9 @@ fn normalize_absolute_mouse_coordinate(value: i32, origin: i32, size: i32) -> i3
 }
 
 fn send_key(vk: u16, scan_code: u16, extended: bool, key_up: bool) -> Result<(), String> {
+    if !key_up {
+        crate::emergency_keys::note_own_press(u32::from(vk));
+    }
     send_input(keyboard_input(vk, scan_code, extended, key_up))
 }
 
