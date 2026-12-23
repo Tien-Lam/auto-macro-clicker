@@ -176,3 +176,23 @@ test("a pending bundle import remains an unsaved repair draft on its source macr
   await expect(page.getByRole("button", { name: "Save conditions" })).toBeDisabled();
   expect(await page.evaluate(() => Object.keys(localStorage).filter((key) => key.startsWith("amc-visual:")))).toEqual([]);
 });
+
+test("adds a random chance condition without capturing the screen", async ({ page }) => {
+  await page.goto("/?mockScreenCaptureFailure=1"); await page.getByText("Visual conditions (0)", { exact: true }).click();
+  await page.getByLabel("New condition checks").selectOption("chance");
+  await expect(page.getByRole("button", { name: "Capture new condition" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Add condition", exact: true }).click();
+  await expect(page.getByText("Visual conditions (1)", { exact: true })).toBeVisible();
+  await page.getByLabel("Chance of a match (%)").fill("60");
+  await page.getByRole("button", { name: "Try once" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "This try matched. No input sent." })).toBeVisible();
+  const results = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze();
+  expect(results.violations).toEqual([]);
+  await page.getByRole("button", { name: "Save conditions" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Visual conditions saved" })).toBeVisible();
+  const saved = await page.evaluate(() => Object.entries(localStorage).find(([key]) => key.startsWith("amc-visual:"))?.[1]);
+  expect(JSON.parse(saved!)).toMatchObject({ schemaVersion: 2, rules: [{ detector: { kind: "chance", percent: 60 } }] });
+  await page.getByRole("button", { name: "Remove condition" }).click();
+  await page.getByLabel("Import condition bundle").setInputFiles({ name: "conditions.json", mimeType: "application/json", buffer: Buffer.from(saved!) });
+  await expect(page.getByLabel("Chance of a match (%)")).toHaveValue("60");
+});

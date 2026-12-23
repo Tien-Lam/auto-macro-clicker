@@ -1,4 +1,5 @@
 mod bundle;
+mod detectors;
 #[cfg(windows)]
 mod emergency_keys;
 #[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
@@ -2452,7 +2453,7 @@ async fn test_visual_condition(
     rule: visual::Rule,
     target: visual::CaptureTarget,
     expected_emergency_generation: u64,
-) -> Result<visual::MatchResult, String> {
+) -> Result<detectors::Detection, String> {
     let (operation, cancellation) = begin_visual_operation(&state, expected_emergency_generation)?;
     let mut plan = visual::Plan::empty(visual::MacroKey {
         platform: MacroPlatform::Windows,
@@ -2467,7 +2468,7 @@ async fn test_visual_condition(
     };
     tauri::async_runtime::spawn_blocking(move || {
         let _operation = operation;
-        capture.evaluate(&rule, &|| cancellation.is_cancelled())
+        capture.evaluate(&rule.detector, &|| cancellation.is_cancelled())
     })
     .await
     .map_err(|e| e.to_string())?
