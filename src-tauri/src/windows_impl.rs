@@ -1387,59 +1387,67 @@ pub(crate) fn nearest_screen_point((x, y): (i32, i32)) -> (i32, i32) {
     )
 }
 
-/// Plays a button or wheel step at a point taken from the current pointer
-/// position. The slow target checks come first. Then the pointer is read again,
-/// so that a movement during the checks is followed instead of undone. The point
-/// is part of the click event, so the click cannot land elsewhere, except that
-/// coordinate rounding can move it by one pixel.
+/// Plays a button or wheel step that belongs to the current pointer position.
+///
+/// The input itself has no position, so it cannot undo a movement by the user.
+/// Only a press with a random offset moves the pointer first. That uses
+/// `SetCursorPos`, right after the pointer was read, because a position sent
+/// with `SendInput` takes effect late enough to undo a jump made meanwhile.
 pub(crate) fn play_step_at_pointer(
     target: &TargetSpec,
     step: &InputStep,
     seen: &mut (i32, i32),
     is_cancelled: impl Fn() -> bool,
 ) -> Result<bool, String> {
-    if !matches!(
-        step,
-        InputStep::MouseDown { .. } | InputStep::MouseUp { .. } | InputStep::Wheel { .. }
-    ) {
-        return play_step(target, step, is_cancelled);
-    }
-    before_play_step(target, step)?;
-    if is_cancelled() {
-        return Ok(false);
-    }
-    let actual = cursor_position()?;
-    let (step, back_to) = follow_pointer(step, *seen, actual);
-    if actual != *seen {
-        if let TargetSpec::Window {
+    /// A pointer that never rests is followed this many times before the click.
+    const MAX_FOLLOWS: usize = 8;
+
+    let ensure_target = |step: &InputStep| match target {
+        TargetSpec::Window {
             hwnd,
             title,
             exe_name,
             ..
-        } = target
-        {
-            ensure_mouse_point_targets_window(*hwnd as HWND, title, exe_name, &step)?;
-        }
-    }
-    *seen = actual;
-    let action = match &step {
-        InputStep::MouseDown { button, x, y, .. } => {
-            let (flags, data) = mouse_button_flags(*button, true);
-            mouse_action_at_input(*x, *y, flags, data)?
-        }
-        InputStep::MouseUp { button, x, y, .. } => {
-            let (flags, data) = mouse_button_flags(*button, false);
-            mouse_action_at_input(*x, *y, flags, data)?
-        }
-        InputStep::Wheel { delta, x, y, .. } => {
-            mouse_action_at_input(*x, *y, MOUSEEVENTF_WHEEL, *delta as u32)?
-        }
-        _ => unreachable!("only button and wheel steps get here"),
+        } => ensure_mouse_point_targets_window(*hwnd as HWND, title, exe_name, step),
+        _ => Ok(()),
     };
-    match back_to {
-        Some((x, y)) => send_inputs(&[action, mouse_move_input(x, y)?])?,
-        None => send_input(action)?,
+    let input = match step {
+        InputStep::MouseDown { button, .. } => mouse_button_input(*button, true),
+        InputStep::MouseUp { button, .. } => mouse_button_input(*button, false),
+        InputStep::Wheel { delta, .. } => mouse_wheel_input(*delta),
+        _ => return play_step(target, step, is_cancelled),
+    };
+
+    before_play_step(target, step)?;
+    // The checks take time. Repeat the last one until the pointer has not moved
+    // since it was read, so that the click is checked where it lands.
+    let mut placed = step.clone();
+    let mut checked = *seen;
+    for _ in 0..MAX_FOLLOWS {
+        let actual = cursor_position()?;
+        if actual == checked {
+            break;
+        }
+        checked = actual;
+        placed = follow_pointer(step, *seen, actual);
+        ensure_target(&placed)?;
     }
+    if is_cancelled() {
+        return Ok(false);
+    }
+    *seen = checked;
+
+    if let Some((x, y)) = mouse_point_for_step(&placed).filter(|point| *point != checked) {
+        if unsafe { SetCursorPos(x, y) } == 0 {
+            return Err(last_os_error("SetCursorPos"));
+        }
+        // A screen edge or the user can put the pointer elsewhere.
+        let landed = cursor_position()?;
+        if landed != (x, y) {
+            ensure_target(&follow_pointer(&placed, (x, y), landed))?;
+        }
+    }
+    send_input(input)?;
     Ok(true)
 }
 
@@ -1675,6 +1683,22 @@ fn mouse_button_flags(button: MouseButton, down: bool) -> (u32, u32) {
         (MouseButton::X1, false) => (MOUSEEVENTF_XUP, XBUTTON1_VALUE),
         (MouseButton::X2, true) => (MOUSEEVENTF_XDOWN, XBUTTON2_VALUE),
         (MouseButton::X2, false) => (MOUSEEVENTF_XUP, XBUTTON2_VALUE),
+    }
+}
+
+fn mouse_wheel_input(delta: i32) -> INPUT {
+    INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx: 0,
+                dy: 0,
+                mouseData: delta as u32,
+                dwFlags: MOUSEEVENTF_WHEEL,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
     }
 }
 

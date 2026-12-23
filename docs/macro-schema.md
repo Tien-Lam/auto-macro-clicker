@@ -252,9 +252,13 @@ refuses them.
   It is a wait between runs, and the checks before each input add time, so short
   intervals run slower than the number suggests.
 - `useCurrentPosition`: button and wheel steps act where the pointer is, not at
-  their `x` and `y`. The release goes to the position of its press, and the
-  pointer then goes back to where the user moved it in between. Enabled
-  `mouseMove` steps cannot run together with this setting.
+  their `x` and `y`. They are sent without a position, so without a random
+  distance the app never moves the pointer. As with a real mouse, a release goes
+  where the pointer is, even if the user moved it after the press. A selected
+  target is checked at the pointer just before each input. If the pointer jumps
+  to another window in the instant after that check, one input can go there, and
+  the next check stops the run. Enabled `mouseMove` steps cannot run together with
+  this setting.
 - `randomDelayMs`: the longest random extra wait, drawn again before each new key
   or button press. There is none before a release, while any input is held, or
   before the next press of a double-click. A `typeText`, `keyPress` or `click` step
@@ -264,7 +268,10 @@ refuses them.
   same offset, and so do the presses of a double-click. Other moves and wheel
   steps stay exact. With `useCurrentPosition` the pointer is still off by the last
   distance when the user moves it, so the next click can land up to twice the
-  distance from where the user leaves it. This does not add up.
+  distance from where the user leaves it. This does not add up. After a jump by
+  touch or pen, the next click can likewise be centred up to the distance away.
+  The app moves the pointer right before each such press. A jump by touch, pen or
+  another program in exactly that instant is lost, and the run goes on.
 
 Presses of the same button count as one double-click when they are in the same
 run, at most 500 ms apart and at most 4 pixels apart. A third press starts a new

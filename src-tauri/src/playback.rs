@@ -2455,13 +2455,9 @@ mod tests {
                 *pointer = user_move(self.actions.lock().len(), *pointer);
             }
             let actual = *self.pointer.lock();
-            let (step, back_to) = follow_pointer(step, *seen, actual);
+            let step = follow_pointer(step, *seen, actual);
             *seen = actual;
-            let result = self.record(&step);
-            if let Some(point) = back_to {
-                *self.pointer.lock() = point;
-            }
-            result
+            self.record(&step)
         }
     }
 
@@ -2578,22 +2574,19 @@ mod tests {
 
     #[test]
     fn a_click_does_not_pull_the_pointer_back_from_where_the_user_moves_it() {
+        const HERE: (i32, i32) = (100, 100);
+        const AWAY: (i32, i32) = (900, 700);
         // The user jumps away during the check before action 2 (a press) in one
         // run, and before action 3 (a release) in the other.
-        for (user_move, second_click) in [
-            (
-                (|done, pointer| if done == 2 { (900, 700) } else { pointer }) as UserMove,
-                (900, 700),
-            ),
-            (
-                |done, pointer| if done == 3 { (900, 700) } else { pointer },
-                (100, 100),
-            ),
-        ] {
+        let cases: [(usize, UserMove); 2] = [
+            (2, |done, pointer| if done == 2 { AWAY } else { pointer }),
+            (3, |done, pointer| if done == 3 { AWAY } else { pointer }),
+        ];
+        for (jump_before, user_move) in cases {
             let mut profile = clicker(0, 0);
             profile.playback.repeat_count = Some(4);
             profile.playback.use_current_position = true;
-            let mut mechanics = PointerMechanics::new((100, 100), |_| {});
+            let mut mechanics = PointerMechanics::new(HERE, |_| {});
             mechanics.user_move = Some(user_move);
             run_profile_with_mechanics(
                 profile,
@@ -2603,17 +2596,12 @@ mod tests {
                 |_| Ok(()),
             )
             .unwrap();
-            let clicks: Vec<_> = mechanics
-                .actions
-                .lock()
-                .chunks(2)
-                .map(|click| {
-                    assert_eq!(click[0].1, click[1].1, "press and release differ");
-                    click[0].1
-                })
+            let points: Vec<_> = mechanics.actions.lock().iter().map(|a| a.1).collect();
+            let expected: Vec<_> = (0..8)
+                .map(|action| if action < jump_before { HERE } else { AWAY })
                 .collect();
-            assert_eq!(clicks, [(100, 100), second_click, (900, 700), (900, 700)]);
-            assert_eq!(*mechanics.pointer.lock(), (900, 700));
+            assert_eq!(points, expected);
+            assert_eq!(*mechanics.pointer.lock(), AWAY);
         }
     }
 
@@ -2644,7 +2632,7 @@ mod tests {
                 ("down", (100, 100)),
                 ("down", (900, 700)),
                 ("up", (900, 700)),
-                ("up", (100, 100)),
+                ("up", (900, 700)),
             ]
         );
         assert_eq!(*mechanics.pointer.lock(), (900, 700));
