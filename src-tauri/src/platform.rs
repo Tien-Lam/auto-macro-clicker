@@ -503,6 +503,11 @@ pub(crate) fn verify_target_in_front(target: &TargetSpec) -> Result<(), String> 
     selected::verify_target_in_front(target)
 }
 
+#[cfg(windows)]
+pub(crate) fn wait_for_restored_target(cancelled: &dyn Fn() -> bool) -> Result<(), String> {
+    selected::wait_for_restored_target(cancelled)
+}
+
 pub fn before_play_step(target: &TargetSpec, step: &InputStep) -> Result<(), String> {
     before_play_step_with(&legacy_backend(), target, step)
 }

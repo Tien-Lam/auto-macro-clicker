@@ -1015,6 +1015,37 @@ pub fn process_identity_for_native_test(process_id: u32) -> Option<(String, Stri
     process_identity(process_id).map(|identity| (identity.exe_path, identity.started_at))
 }
 
+/// Windows names a restored window as the foreground window while it is still
+/// animating and the app has not redrawn it, so leave time for both.
+const RESTORE_SETTLE_TIME: Duration = Duration::from_millis(500);
+
+/// When this app last restored a minimized target.
+static LAST_RESTORE: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Waits until a target that this app restored has had time to be drawn.
+/// Returns at once when nothing was restored recently.
+pub(crate) fn wait_for_restored_target(cancelled: &dyn Fn() -> bool) -> Result<(), String> {
+    let restored = *LAST_RESTORE.lock();
+    wait_for_restore(restored, RESTORE_SETTLE_TIME, cancelled)
+}
+
+fn wait_for_restore(
+    restored: Option<Instant>,
+    settle: Duration,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    let Some(restored) = restored else {
+        return Ok(());
+    };
+    while restored.elapsed() < settle {
+        if cancelled() {
+            return Err("screen capture cancelled".into());
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    Ok(())
+}
+
 const FOREGROUND_SWITCH_TIMEOUT: Duration = Duration::from_millis(500);
 
 fn wait_until(timeout: Duration, mut done: impl FnMut() -> bool) -> bool {
@@ -1047,6 +1078,7 @@ pub fn focus_target(target: &TargetSpec) -> Result<(), String> {
 
         if IsIconic(hwnd) != 0 {
             ShowWindow(hwnd, SW_RESTORE);
+            *LAST_RESTORE.lock() = Some(Instant::now());
         }
         if GetForegroundWindow() == hwnd {
             return Ok(());
@@ -2581,6 +2613,28 @@ mod tests {
         assert!(message.contains("Bring the intended target forward and run again"));
         assert!(message.contains("Background input is not supported"));
         assert!(!message.contains("Global target"));
+    }
+
+    #[test]
+    fn capture_waits_only_after_a_recent_restore() {
+        let settle = Duration::from_millis(40);
+        let never = || false;
+
+        let started = Instant::now();
+        wait_for_restore(Some(started), settle, &never).unwrap();
+        assert!(started.elapsed() >= settle);
+
+        // A cancelled check shows whether the function waited at all.
+        let cancelled = || true;
+        wait_for_restore(None, settle, &cancelled).unwrap();
+        wait_for_restore(Some(started), settle, &cancelled).unwrap();
+    }
+
+    #[test]
+    fn stopping_ends_the_wait_after_a_restore() {
+        let error =
+            wait_for_restore(Some(Instant::now()), Duration::from_secs(60), &|| true).unwrap_err();
+        assert!(error.contains("cancelled"));
     }
 
     #[test]

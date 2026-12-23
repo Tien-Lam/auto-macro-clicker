@@ -24,7 +24,9 @@ or closed windows cannot redirect target identity. On Windows, have a
 script repeatedly bring another window to the front while visible-window captures
 run, and confirm each capture either shows the target or fails. During playback
 a window condition must stop the run without bringing the target forward; only
-testing a condition from the app may do that. Confirm disconnected displays or
+testing a condition from the app may do that. Minimize the target, then test a
+condition from the app and run a macro whose first step has one; confirm both
+judge the restored window. Confirm disconnected displays or
 out-of-bounds regions produce errors. Verify Retina/standard-density and negative
 display coordinates without implicit scaling. On Mac, deny Screen Recording and
 confirm capture fails without a prompt; only the explicit permission action may
