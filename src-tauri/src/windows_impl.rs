@@ -1290,7 +1290,10 @@ fn mouse_point_for_step(step: &InputStep) -> Option<(i32, i32)> {
         | InputStep::KeyUp { .. }
         | InputStep::Wait { .. }
         | InputStep::TypeText { .. }
-        | InputStep::KeyPress { .. } => None,
+        | InputStep::KeyPress { .. }
+        | InputStep::LoopStart { .. }
+        | InputStep::LoopEnd { .. }
+        | InputStep::SetVariable { .. } => None,
     }
 }
 
@@ -1347,9 +1350,14 @@ pub fn play_step(
             Ok(true)
         }
         InputStep::Wait { .. } => Ok(true),
-        InputStep::TypeText { .. } | InputStep::Click { .. } | InputStep::KeyPress { .. } => Err(
-            format!("input step was not split into separate inputs: {step:?}"),
-        ),
+        InputStep::TypeText { .. }
+        | InputStep::Click { .. }
+        | InputStep::KeyPress { .. }
+        | InputStep::LoopStart { .. }
+        | InputStep::LoopEnd { .. }
+        | InputStep::SetVariable { .. } => {
+            Err(format!("not a single input that can be sent: {step:?}"))
+        }
     }
 }
 
@@ -1914,6 +1922,8 @@ fn describe_input(step: &InputStep) -> String {
         InputStep::Wheel { .. } => "turning the mouse wheel".into(),
         InputStep::Wait { .. } => "waiting".into(),
         InputStep::TypeText { .. } => "typing the next character".into(),
+        InputStep::LoopStart { .. } | InputStep::LoopEnd { .. } => "repeating a loop".into(),
+        InputStep::SetVariable { .. } => "changing a variable".into(),
     }
 }
 

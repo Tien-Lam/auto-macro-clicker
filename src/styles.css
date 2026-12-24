@@ -984,6 +984,8 @@ h2 {
 }
 
 .step-copy {
+  /* Steps inside loops are indented. */
+  padding-left: calc(var(--loop-depth, 0) * 14px);
   display: grid;
   min-width: 0;
   gap: 3px;

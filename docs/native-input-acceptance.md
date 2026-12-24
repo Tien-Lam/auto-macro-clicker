@@ -37,6 +37,12 @@ color covers a large part of it. Without an empty color, an empty bar must stop 
 pause, and emergency stop during capture. Capture errors must never take mismatch
 behavior; a condition reached while input is held must fail and release it.
 
+Run a loop of 1,000,000 passes that is empty, one that only changes a variable, and one that
+clicks without waits. Pause and resume each one, then stop it with Stop and with
+`Ctrl+Alt+Esc`; each must stop at once, and the app must stay usable while it runs. Hold a key
+down inside a loop and press `Ctrl+Alt+Esc`; the key must be released. Store a bar's level in a
+variable and leave a loop once the variable falls below a value.
+
 Run a macro that waits for a picture and clicks it with an offset. Show the picture
 after a few seconds at a new place, and confirm that the press and release both land
 there. Repeat with negative display coordinates, with the match covered by another

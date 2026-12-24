@@ -12,6 +12,7 @@ use tauri::{AppHandle, Emitter};
 
 use crate::{
     condition_action::click_end,
+    loops::{self, ActiveLoops, PASS_PAUSE_MS},
     model::{
         new_step_id, InputStep, KeyCodes, KeyModifier, MacroProfile, MouseButton, PlaybackConfig,
         PlaybackState, PlaybackStatus, TimingMode, DEFAULT_CHAR_DELAY_MS,
@@ -19,6 +20,7 @@ use crate::{
     platform::{self, DispatchError},
     run_settings::{ensure_runnable, random_up_to, AtPointer, RunVariation},
     trigger_runs::PlaybackAtPress,
+    variables::Variables,
 };
 
 #[derive(Clone)]
@@ -655,10 +657,16 @@ trait PlaybackMechanics {
     fn has_visual_condition(&self, _: &InputStep) -> bool {
         false
     }
+    /// Whether pausing ends the run while this step's condition is checked,
+    /// because what was seen on the screen may no longer be there.
+    fn condition_goes_stale(&self, step: &InputStep) -> bool {
+        self.has_visual_condition(step)
+    }
     fn visual_outcome(
         &self,
         _step: &InputStep,
         _held: bool,
+        _variables: &mut Variables,
         _cancelled: &dyn Fn() -> bool,
     ) -> Result<crate::condition_action::Decision, String> {
         Ok(crate::visual::Outcome::Continue {}.into())
@@ -696,19 +704,22 @@ struct PlatformPlaybackMechanics;
 struct VisualPlaybackMechanics(crate::visual::VisualExecution);
 impl PlaybackMechanics for VisualPlaybackMechanics {
     fn has_visual_condition(&self, step: &InputStep) -> bool {
+        self.0.plan.rule_before(step.id()).is_some()
+    }
+    fn condition_goes_stale(&self, step: &InputStep) -> bool {
         self.0
             .plan
-            .rules
-            .iter()
-            .any(|r| r.enabled && r.before_step_id == step.id())
+            .rule_before(step.id())
+            .is_some_and(|rule| rule.goes_stale())
     }
     fn visual_outcome(
         &self,
         step: &InputStep,
         held: bool,
+        variables: &mut Variables,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<crate::condition_action::Decision, String> {
-        self.0.outcome(step.id(), held, cancelled)
+        self.0.outcome(step.id(), held, variables, cancelled)
     }
     fn focus(&self, target: &crate::model::TargetSpec) -> Result<(), String> {
         PlatformPlaybackMechanics.focus(target)
@@ -822,6 +833,9 @@ fn run_profile_inner<M: PlaybackMechanics>(
         .iter()
         .filter(|step| step.is_enabled())
         .collect();
+    let loops = loops::enabled(&profile.steps)?;
+    // Variables carry over between repeats and start empty on every run.
+    let mut variables = Variables::default();
     let has_condition = |step: &InputStep| mechanics.has_visual_condition(step);
     let step_time = |step: &InputStep| match step {
         InputStep::Wait { duration_ms, .. } => *duration_ms,
@@ -849,9 +863,11 @@ fn run_profile_inner<M: PlaybackMechanics>(
         // Only a press that is still held continues into the next run.
         click = click.filter(|click| click.end.is_none());
         variation.begin_run();
+        let mut active_loops = ActiveLoops::default();
         let mut cursor = 0;
         while cursor < enabled_steps.len() {
             let step = enabled_steps[cursor];
+            active_loops.arrive(cursor);
             if cancel.is_cancelled() || duration_expired(&mut clock, &paused, duration_limit) {
                 break;
             }
@@ -882,7 +898,7 @@ fn run_profile_inner<M: PlaybackMechanics>(
                 continue;
             }
 
-            let step_cancel = if mechanics.has_visual_condition(step) {
+            let step_cancel = if mechanics.condition_goes_stale(step) {
                 cancel.with_visual_pause(paused.clone())
             } else {
                 cancel.clone()
@@ -891,12 +907,13 @@ fn run_profile_inner<M: PlaybackMechanics>(
             let deadline = clock.deadline(paused.load(Ordering::SeqCst), duration_limit);
             // Only an error that the time limit caused is an ordinary end.
             let out_of_time = std::cell::Cell::new(false);
-            let decision = mechanics.visual_outcome(step, !held_inputs.is_empty(), &|| {
-                if deadline.is_some_and(|end| Instant::now() >= end) {
-                    out_of_time.set(true);
-                }
-                step_cancel.is_cancelled() || out_of_time.get()
-            });
+            let decision =
+                mechanics.visual_outcome(step, !held_inputs.is_empty(), &mut variables, &|| {
+                    if deadline.is_some_and(|end| Instant::now() >= end) {
+                        out_of_time.set(true);
+                    }
+                    step_cancel.is_cancelled() || out_of_time.get()
+                });
             // Stopping during a capture is not a capture failure.
             if cancel.is_cancelled() {
                 return Ok(());
@@ -921,10 +938,27 @@ fn run_profile_inner<M: PlaybackMechanics>(
                     if decision.skip_whole_click {
                         let end = click_end(&enabled_steps, cursor, &has_condition, &step_time);
                         if end.is_some() {
-                            click = Some(ActiveClick { place: None, end });
+                            click = Some(ActiveClick {
+                                press: cursor,
+                                place: None,
+                                end,
+                            });
                         }
                     }
-                    cursor += 1;
+                    // Skipping a loop start skips its loop, and skipping a loop
+                    // end does not go back.
+                    cursor = loops
+                        .iter()
+                        .find(|item| item.start == cursor)
+                        .map_or(cursor, |item| item.end)
+                        + 1;
+                    continue;
+                }
+                crate::visual::Outcome::ExitLoop {} => {
+                    cursor = active_loops
+                        .innermost_end()
+                        .ok_or("a condition outside a loop cannot leave a loop")?
+                        + 1;
                     continue;
                 }
                 crate::visual::Outcome::Jump { step_id } => {
@@ -958,6 +992,42 @@ fn run_profile_inner<M: PlaybackMechanics>(
                     duration_limit,
                 ) {
                     return Ok(());
+                }
+            } else if let InputStep::SetVariable { name, change, .. } = step {
+                variables.change(name, change)?;
+            } else if let InputStep::LoopStart { .. } = step {
+                if let Some(item) = loops.iter().find(|item| item.start == cursor) {
+                    active_loops.enter(*item);
+                }
+            } else if let InputStep::LoopEnd { .. } = step {
+                if let Some(first) = active_loops.next_pass(cursor) {
+                    if !wait_with_controls(
+                        PASS_PAUSE_MS,
+                        cancel.flag(),
+                        &paused,
+                        &mut clock,
+                        duration_limit,
+                    ) {
+                        return Ok(());
+                    }
+                    // A skipped press is decided again in the next pass. A moved
+                    // one that is still held keeps its place until its release.
+                    // For a press inside the loop, that can now be an earlier step.
+                    click = click
+                        .filter(|click| {
+                            click.place.is_some()
+                                && held_inputs
+                                    .iter()
+                                    .any(|input| matches!(input, HeldInput::Mouse { .. }))
+                        })
+                        .map(|click| ActiveClick {
+                            end: click.end.filter(|_| click.press < first),
+                            ..click
+                        });
+                    // As in a new run, clicks in this pass get their own random settings.
+                    variation.begin_run();
+                    cursor = first;
+                    continue;
                 }
             } else {
                 if decision.position.is_some() && !step.can_move_to_match() {
@@ -1016,6 +1086,7 @@ fn run_profile_inner<M: PlaybackMechanics>(
                 }
                 if decision.position.is_some() && matches!(step, InputStep::MouseDown { .. }) {
                     click = Some(ActiveClick {
+                        press: cursor,
                         place: decision.position,
                         end: click_end(&enabled_steps, cursor, &has_condition, &step_time),
                     });
@@ -1055,6 +1126,8 @@ fn run_profile_inner<M: PlaybackMechanics>(
 /// The click that a condition moved or skipped.
 #[derive(Clone, Copy)]
 struct ActiveClick {
+    /// Index of the press that begins it.
+    press: usize,
     /// None when the click is skipped.
     place: Option<(i32, i32)>,
     /// Index of its last step. None while no later step of this run releases it.
@@ -1446,7 +1519,10 @@ fn remember_or_forget_held_input(held_inputs: &mut Vec<HeldInput>, step: &InputS
         | InputStep::Wait { .. }
         | InputStep::TypeText { .. }
         | InputStep::Click { .. }
-        | InputStep::KeyPress { .. } => {}
+        | InputStep::KeyPress { .. }
+        | InputStep::LoopStart { .. }
+        | InputStep::LoopEnd { .. }
+        | InputStep::SetVariable { .. } => {}
     }
 }
 
@@ -1484,7 +1560,10 @@ fn step_releases_held_input(held_inputs: &[HeldInput], step: &InputStep) -> bool
         | InputStep::Wait { .. }
         | InputStep::TypeText { .. }
         | InputStep::Click { .. }
-        | InputStep::KeyPress { .. } => false,
+        | InputStep::KeyPress { .. }
+        | InputStep::LoopStart { .. }
+        | InputStep::LoopEnd { .. }
+        | InputStep::SetVariable { .. } => false,
     }
 }
 
@@ -1717,6 +1796,7 @@ pub(crate) fn planned_step_delay(config: &PlaybackConfig, step: &InputStep) -> u
 
     match config.timing_mode {
         TimingMode::Recorded => step.delay_ms(),
+        TimingMode::Fixed if step.is_flow_step() => 0,
         TimingMode::Fixed => config.fixed_step_delay_ms,
     }
 }
@@ -1725,6 +1805,9 @@ pub(crate) fn planned_step_delay(config: &PlaybackConfig, step: &InputStep) -> u
 pub(crate) fn repeat_limit(config: &PlaybackConfig) -> Option<u32> {
     (!config.run_until_stopped).then(|| config.repeat_count.unwrap_or(1).max(1))
 }
+
+#[cfg(test)]
+mod loop_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2162,6 +2245,7 @@ mod tests {
             &self,
             step: &InputStep,
             held: bool,
+            _: &mut Variables,
             _: &dyn Fn() -> bool,
         ) -> Result<crate::condition_action::Decision, String> {
             if step.id() != self.attach {
@@ -2184,6 +2268,7 @@ mod tests {
                 outcome: self.outcome.clone(),
                 position: self.position,
                 skip_whole_click: self.skip_whole_click,
+                reading: None,
             })
         }
         fn focus(&self, target: &crate::model::TargetSpec) -> Result<(), String> {
@@ -2660,6 +2745,7 @@ mod tests {
             &self,
             _: &InputStep,
             _: bool,
+            _: &mut Variables,
             cancelled: &dyn Fn() -> bool,
         ) -> Result<crate::condition_action::Decision, String> {
             let rule: crate::visual::Rule = serde_json::from_value(serde_json::json!({

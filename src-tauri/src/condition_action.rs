@@ -1,8 +1,9 @@
 //! What a condition does with its answer besides branching: wait for it, and
 //! use the matched place for the attached mouse action.
 use crate::{
-    detectors::Detection,
+    detectors::{Detection, Detector},
     model::InputStep,
+    variables::validate_name,
     visual::{Outcome, Rect, Rule},
 };
 use serde::{Deserialize, Serialize};
@@ -63,6 +64,8 @@ pub(crate) struct Decision {
     pub position: Option<(i32, i32)>,
     /// Skipping a press also skips the rest of its click.
     pub skip_whole_click: bool,
+    /// What the deciding check read, for a variable to keep.
+    pub reading: Option<String>,
 }
 impl From<Outcome> for Decision {
     fn from(outcome: Outcome) -> Self {
@@ -70,6 +73,7 @@ impl From<Outcome> for Decision {
             outcome,
             position: None,
             skip_whole_click: false,
+            reading: None,
         }
     }
 }
@@ -151,7 +155,16 @@ impl Rule {
     }
 
     pub(crate) fn validate_action(&self) -> Result<(), String> {
+        if let Some(name) = &self.store_as {
+            validate_name(name)?;
+            if self.detector.reading_kind().is_none() {
+                return Err("this kind of condition reads nothing that a variable can keep".into());
+            }
+        }
         if let Some(wait) = &self.wait {
+            if matches!(self.detector, Detector::Variable(_)) {
+                return Err("a variable cannot change while the macro waits for it".into());
+            }
             if !(1..=MAX_WAIT_MS).contains(&wait.timeout_ms)
                 || !(MIN_INTERVAL_MS..=MAX_WAIT_MS).contains(&wait.interval_ms)
             {
@@ -225,7 +238,10 @@ impl Rule {
             if remaining.is_zero() {
                 return match detection {
                     Detection::Unreadable { reason } => Err(reason),
-                    _ => Ok(decided(&wait.on_timeout)),
+                    detection => Ok(Decision {
+                        reading: detection.into_reading(),
+                        ..decided(&wait.on_timeout)
+                    }),
                 };
             }
             // The last check happens when the time limit is reached.
@@ -250,7 +266,7 @@ impl Rule {
         decided: &dyn Fn(&Outcome) -> Decision,
     ) -> Result<Decision, String> {
         match detection {
-            Detection::Matched { place, .. } => Ok(Decision {
+            Detection::Matched { place, reading, .. } => Ok(Decision {
                 position: match &self.match_position {
                     Some(position) => {
                         let place = place.ok_or("the match has no place to use")?;
@@ -258,9 +274,13 @@ impl Rule {
                     }
                     None => None,
                 },
+                reading,
                 ..decided(&self.on_match)
             }),
-            Detection::NotMatched { .. } => Ok(decided(&self.on_mismatch)),
+            Detection::NotMatched { reading } => Ok(Decision {
+                reading,
+                ..decided(&self.on_mismatch)
+            }),
             Detection::Unreadable { reason } => Err(reason),
         }
     }

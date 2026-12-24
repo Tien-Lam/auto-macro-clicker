@@ -185,7 +185,8 @@ impl<R: FnMut(u64) -> u64> RunVariation<R> {
         }
     }
 
-    /// Every run gets a new position, however short the wait between runs is.
+    /// Every run, and every pass of a loop, gets a new position, however short
+    /// the wait before it is.
     pub(crate) fn begin_run(&mut self) {
         self.last_press = None;
     }
@@ -310,7 +311,10 @@ impl<R: FnMut(u64) -> u64> RunVariation<R> {
             | InputStep::KeyUp { .. }
             | InputStep::KeyPress { .. }
             | InputStep::TypeText { .. }
-            | InputStep::Wait { .. } => return Ok(None),
+            | InputStep::Wait { .. }
+            | InputStep::LoopStart { .. }
+            | InputStep::LoopEnd { .. }
+            | InputStep::SetVariable { .. } => return Ok(None),
         };
         Ok(Some(at_point(step.clone(), point)))
     }

@@ -8,6 +8,8 @@ import {
   modifierLabel,
   type CombinedStep,
 } from "./combined-steps";
+import { FlowStepFields } from "./flow-step-fields";
+import { isFlowStep } from "./flow-steps";
 import type { InputStep, MouseButton } from "./types";
 
 const integer = (value: string) => {
@@ -15,12 +17,13 @@ const integer = (value: string) => {
   return Number.isFinite(parsed) ? Math.round(parsed) : 0;
 };
 
-/** The step editor's fields for typing text, a full click and a key press. */
+/** The step editor's fields for the steps added after 1.1.0. */
 export function CombinedStepFields({ step, disabled, onChange }: {
   step: CombinedStep;
   disabled: boolean;
   onChange: (step: InputStep) => void;
 }) {
+  if (isFlowStep(step)) return <FlowStepFields step={step} disabled={disabled} onChange={onChange} />;
   if (step.type === "typeText") return <TypeTextFields step={step} disabled={disabled} onChange={onChange} />;
   if (step.type === "keyPress") return <KeyPressFields step={step} disabled={disabled} onChange={onChange} />;
   return (

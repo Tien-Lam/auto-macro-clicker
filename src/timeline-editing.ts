@@ -1,5 +1,6 @@
 import type { InputStep, MouseButton } from "./types";
 import { combinedStepFields, isCombinedStep } from "./combined-steps";
+import { loopProblem } from "./flow-steps";
 import { validateInputStep } from "./macro-utils";
 
 const TYPES = new Set(["keyDown", "keyUp", "mouseMove", "mouseDown", "mouseUp", "wheel", "wait"]);
@@ -18,6 +19,7 @@ export function copySelectedInputSteps(
   const selected = steps.filter((step) => selectedIds.has(step.id));
   if (selected.length === 0) throw new Error("Select one or more steps to copy.");
   validateEditableInputSteps(selected);
+  if (loopProblem(selected)) throw new Error("The selection contains only one end of a loop. Select the whole loop, or only steps inside it.");
   return selected.map((step) => ({ ...step }));
 }
 

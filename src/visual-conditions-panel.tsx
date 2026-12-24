@@ -2,6 +2,7 @@ import { Fragment, useState } from "react";
 import { ConditionActionFields, outcomeLabels } from "./condition-action-fields";
 import { describeDetection, detectorKindList, detectorKinds, type Detection, type Detector, type DetectorKind } from "./detectors";
 import { DetectorEditor } from "./detectors/editor";
+import { enabledLoops, isInsideLoop, loopProblem } from "./flow-steps";
 import { invoke } from "./ipc";
 import { ScreenPickButton } from "./screen-picker";
 import { useSessionRecovery } from "./session-recovery-provider";
@@ -27,6 +28,9 @@ export function VisualConditionsPanel({ macroKey, steps, target, disabled, emerg
   const picker = platform === "windows" ? { disabled: locked, emergencyGeneration } : null;
   const stepNumbers = new Map(steps.map((step, index) => [step.id, index + 1]));
   const enabled = steps.filter((step) => step.enabled);
+  const attachedIndex = enabled.findIndex((step) => step.id === rule?.beforeStepId);
+  const insideLoop = attachedIndex >= 0 && !loopProblem(steps) && enabledLoops(steps).some((loop) => isInsideLoop(loop, attachedIndex));
+  const stepName = (step: { id: string; type: string }) => `Step ${stepNumbers.get(step.id)}${step.type === "loopStart" ? " (start of loop)" : step.type === "loopEnd" ? " (end of loop)" : ""}`;
   const forward = enabled.slice(enabled.findIndex((step) => step.id === rule?.beforeStepId) + 1);
   function patch(change: Partial<VisualRule>) { updateRule((item) => ({ ...item, ...change })); }
   function updateRule(change: (rule: VisualRule) => VisualRule) {
@@ -64,10 +68,11 @@ export function VisualConditionsPanel({ macroKey, steps, target, disabled, emerg
         change(kind === "jump" ? { kind, stepId: forward[0]?.id ?? "" } : { kind });
       }}>
         <option value="continue" disabled={Boolean(rule.matchPosition)}>Continue action</option><option value="stop">Stop macro</option><option value="skip">Skip action</option><option value="jump" disabled={!forward.length}>Branch forward</option>
+        {(insideLoop || outcome.kind === "exitLoop") && <option value="exitLoop" disabled={!insideLoop}>Leave the loop</option>}
       </select></label>
       {outcome.kind === "jump" && <label className="field"><span>{label} branch destination</span><select disabled={locked} value={outcome.stepId} onChange={(event) => change({ kind: "jump", stepId: event.target.value })}>
         {!forward.some((step) => step.id === outcome.stepId) && <option value={outcome.stepId}>Missing destination</option>}
-        {forward.map((step) => <option key={step.id} value={step.id}>Step {stepNumbers.get(step.id)}</option>)}
+        {forward.map((step) => <option key={step.id} value={step.id}>{stepName(step)}</option>)}
       </select></label>}
     </div>;
   }
@@ -79,7 +84,7 @@ export function VisualConditionsPanel({ macroKey, steps, target, disabled, emerg
     {error && <p className="field-error" role="alert">{error}</p>}
     {attachmentError && <p className="field-error" role="alert">{attachmentError}. Retarget or remove the condition.</p>}
     {!rule && <label className="field"><span>New condition checks</span><select disabled={locked} value={newKind} onChange={(event) => setNewKind(event.target.value as DetectorKind)}>
-      {detectorKindList.map((item) => <option key={item} value={item}>{detectorKinds[item].label}</option>)}
+      {detectorKindList.filter((item) => platform === "windows" || item !== "variable").map((item) => <option key={item} value={item}>{detectorKinds[item].label}</option>)}
     </select></label>}
     {!rule && detectorKinds[newKind].create && <button type="button" className="secondary-button" disabled={locked} onClick={() => void perform(async () => {
       const create = detectorKinds[newKind].create; if (!create) return;
@@ -103,17 +108,17 @@ export function VisualConditionsPanel({ macroKey, steps, target, disabled, emerg
       <label className="toggle"><input type="checkbox" checked={rule.enabled} onChange={(event) => patch({ enabled: event.target.checked })} />Enable condition</label>
       <label className="field"><span>Before action</span><select value={rule.beforeStepId} onChange={(event) => patch({ beforeStepId: event.target.value })}>
         {!enabled.some((step) => step.id === rule.beforeStepId) && <option value={rule.beforeStepId}>Missing or disabled step</option>}
-        {enabled.map((step) => <option key={step.id} value={step.id}>Step {stepNumbers.get(step.id)}</option>)}
+        {enabled.map((step) => <option key={step.id} value={step.id}>{stepName(step)}</option>)}
       </select></label>
       <DetectorEditor detector={rule.detector} area={area} picker={picker} onChange={(detector) => patch({ detector })} />
       <p className="playback-help">{detectorKinds[rule.detector.kind].usesScreen ? "Search failures stop playback, regardless of mismatch behavior. " : ""}Conditions cannot run while a synthetic input is held.</p>
       <ConditionActionFields rule={rule} platform={platform} stepType={enabled.find((step) => step.id === rule.beforeStepId)?.type} onChange={(next) => updateRule(() => next)} />
       {(["onMatch", "onMismatch", "onTimeout"] as const).map((field) => <Fragment key={field}>{outcomeControl(outcomeLabels(rule)[field], field)}</Fragment>)}
-      <div className="button-row"><button type="button" className="secondary-button" onClick={() => void perform(async () => {
+      <div className="button-row">{rule.detector.kind !== "variable" && <button type="button" className="secondary-button" onClick={() => void perform(async () => {
         parseVisualPlan(plan); const expectedEmergencyGeneration = emergencyGeneration;
         const result = await invoke<Detection>("test_visual_condition", { rule, target, expectedEmergencyGeneration });
         updateDraft({ status: describeDetection(rule.detector.kind, result) });
-      })}>{detectorKinds[rule.detector.kind].usesScreen ? "Test current screen" : "Try once"}</button><button type="button" className="secondary-button" onClick={() => updateDraft({ plan: { ...plan, rules: plan.rules.filter((item) => item.id !== rule.id) }, ruleId: "", dirty: true })}>Remove condition</button></div>
+      })}>{detectorKinds[rule.detector.kind].usesScreen ? "Test current screen" : "Try once"}</button>}<button type="button" className="secondary-button" onClick={() => updateDraft({ plan: { ...plan, rules: plan.rules.filter((item) => item.id !== rule.id) }, ruleId: "", dirty: true })}>Remove condition</button></div>
     </fieldset>}
     <div className="button-row">
       <button className="primary-button" disabled={locked || !dirty || Boolean(attachmentError)} onClick={() => void perform(async () => {

@@ -1,5 +1,6 @@
 import { parseTriggerMode, parseTriggerSchedule } from "./trigger-options";
 import type { EventCallback, UnlistenFn } from "@tauri-apps/api/event";
+import {loopProblem} from "./flow-steps";
 import {parseVisualPlan,storedVisualPlan,validateVisualAttachments} from "./visual-conditions";
 import type {Detection,Detector} from "./detectors";
 import type {VisualKey,VisualRect,VisualReference,VisualRule} from "./visual-conditions";
@@ -560,6 +561,7 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
     case "test_visual_condition": {
       assertCurrentEmergencyGeneration(args);
       const {detector}=parseVisualPlan({schemaVersion:2,key:{platform:"windows",macroId:"preview"},rules:[args?.rule as VisualRule]}).rules[0];
+      if(detector.kind==="variable") throw new Error("Variables have values only while a macro runs");
       if(detector.kind==="chance") return (detector.percent>=50?{result:"matched",place:null,similarityPercent:null,reading:null}:{result:"notMatched",reading:null}) satisfies Detection as T;
       if(mockQuery.has("mockScreenCaptureDenied")) throw new Error("Screen Recording permission is required; no condition outcome was taken");
       if(mockQuery.has("mockScreenCaptureFailure")) throw new Error("Screen capture failed; no condition outcome was taken");
@@ -1852,6 +1854,8 @@ function assertMacroProfileAllowed(macroProfile: MacroProfile): void {
       `macro '${macroProfile.name}' uses unsupported schema version ${macroProfile.schemaVersion}`,
     );
   }
+  const problem = loopProblem(macroProfile.steps);
+  if (problem) throw new Error(problem);
   const runError = runSettingsError(macroProfile.playback);
   if (runError) throw new Error(runError);
   assertTriggerIsAllowed(macroProfile.trigger);
