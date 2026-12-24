@@ -402,6 +402,20 @@ function mockColorDetection(detector: Extract<Detector, { kind: "pixel" | "bar" 
   const meets = detector.comparison === "atLeast" ? percent >= detector.percent : percent <= detector.percent;
   return meets ? matched(detector.scope.rect, `${percent}%`) : { result: "notMatched", reading: `${percent}%` };
 }
+/** The mocked screen shows one line of text. */
+function mockTextDetection(detector: Extract<Detector, { kind: "text" | "number" }>): Detection {
+  const shown = "Bag full 73 / 100"; const place = { x: 4, y: 8, width: 60, height: 12 };
+  if (detector.kind === "text") {
+    const plain = (text: string) => text.toLowerCase().replace(/\s/g, "");
+    return plain(shown).includes(plain(detector.text)) ? { result: "matched", place, similarityPercent: null, reading: shown } : { result: "notMatched", reading: shown };
+  }
+  const numbers = [73, 100]; const { position, comparison, value: limit } = detector;
+  if (position === undefined) return { result: "unreadable", reason: "the area shows 2 numbers; choose which one to use or select a smaller area" };
+  const number = numbers[position - 1];
+  if (number === undefined) return { result: "unreadable", reason: "the area does not show enough numbers (2 found)" };
+  const holds = { above: number > limit, atLeast: number >= limit, equal: number === limit, atMost: number <= limit, below: number < limit }[comparison];
+  return holds ? { result: "matched", place, similarityPercent: null, reading: String(number) } : { result: "notMatched", reading: String(number) };
+}
 async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
   // Opt-in browser-test evidence only; this module is never used in production.
   if (mockQuery.has("mockCommandAudit")) {
@@ -566,6 +580,7 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       if(mockQuery.has("mockScreenCaptureDenied")) throw new Error("Screen Recording permission is required; no condition outcome was taken");
       if(mockQuery.has("mockScreenCaptureFailure")) throw new Error("Screen capture failed; no condition outcome was taken");
       if(detector.kind==="pixel"||detector.kind==="bar") return mockColorDetection(detector) as T;
+      if(detector.kind==="text"||detector.kind==="number") return mockTextDetection(detector) as T;
       const similarityPercent=mockQuery.has("mockVisualMismatch")?80:100;
       const {width,height}=detector.reference;
       return (similarityPercent>=detector.thresholdPercent?{result:"matched",place:{x:0,y:0,width,height},similarityPercent,reading:null}:{result:"notMatched",reading:null}) satisfies Detection as T;

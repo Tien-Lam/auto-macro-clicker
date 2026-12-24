@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { describeDetection, detectorKinds } from "../../src/detectors";
+import { numberProblem } from "../../src/detectors/number";
+import { textProblem } from "../../src/detectors/text";
 import { parseVisualPlan, storedVisualPlan, validateVisualAttachments } from "../../src/visual-conditions";
 const plan = () => ({ schemaVersion: 1, key: { platform: "macos", macroId: "macro" }, rules: [{ id: "condition", beforeStepId: "a", enabled: true, scope: { kind: "screen" }, reference: { width: 1, height: 1, rgbaBase64: btoa(String.fromCharCode(100, 100, 100, 255)) }, thresholdPercent: 95, onMatch: { kind: "continue" }, onMismatch: { kind: "jump", stepId: "b" } }] });
 const chance = { id: "chance", beforeStepId: "b", enabled: true, detector: { kind: "chance", percent: 30 }, onMatch: { kind: "continue" }, onMismatch: { kind: "skip" } };
@@ -21,6 +23,27 @@ describe("condition kinds and stored versions", () => {
     for (const value of [{ ...plan(), schemaVersion: 2 }, { ...chancePlan(), schemaVersion: 1 }, { ...chancePlan(), schemaVersion: 3 },
       withDetector({ kind: "future" }), withDetector({ kind: "chance", percent: 30, future: 1 }), withDetector(null),
       withDetector({ kind: "chance", percent: 0 }), withDetector({ kind: "chance", percent: 101 })]) expect(() => parseVisualPlan(value)).toThrow();
+  });
+  it("keeps text and number conditions in their exact form and refuses anything else", () => {
+    const withDetector = (detector: unknown, platform = "windows") => ({ ...chancePlan(), key: { platform, macroId: "macro" }, rules: [{ ...chance, detector }] });
+    const text = { kind: "text", scope: { kind: "window" }, text: "Bag full", wholeWords: true };
+    const number = { kind: "number", scope: { kind: "region", rect: { x: -5, y: 10, width: 90, height: 20 } }, decimalMark: "point", comparison: "atLeast", value: -12.5 };
+    const second = { kind: "number", scope: number.scope, position: 2, decimalMark: "comma", comparison: "below", value: 0 };
+    for (const detector of [text, number, second]) {
+      expect(JSON.stringify(storedVisualPlan(parseVisualPlan(withDetector(detector))))).toBe(JSON.stringify(withDetector(detector)));
+      const reversed = Object.fromEntries(Object.entries(detector).reverse());
+      expect(JSON.stringify(parseVisualPlan(withDetector(reversed)))).toBe(JSON.stringify(withDetector(detector)));
+      expect(() => parseVisualPlan(withDetector(detector, "macos"))).toThrow(/need Windows/);
+      expect(() => parseVisualPlan(withDetector({ ...detector, future: 1 }))).toThrow();
+      expect(() => parseVisualPlan(withDetector({ ...detector, scope: { ...number.scope, kind: "location" } }))).toThrow();
+    }
+    for (const change of [{ text: " " }, { text: "a\nb" }, { text: "Привет" }, { text: "a".repeat(201) }, { wholeWords: null }]) expect(() => parseVisualPlan(withDetector({ ...text, ...change }))).toThrow();
+    for (const change of [{ position: 0 }, { position: 100 }, { position: null }, { position: undefined }, { comparison: "near" }, { comparison: "toString" }, { decimalMark: "either" }, { value: "1" }, { value: 2e15 }, { value: NaN }, { scope: { kind: "screen" } }, { scope: { kind: "region", rect: { x: 0, y: 0, width: 2560, height: 1440 } } }]) expect(() => parseVisualPlan(withDetector({ ...second, ...change }))).toThrow();
+  });
+  it("accepts only complete entries for words and numbers", () => {
+    for (const entry of ["50", "-2.5", " 0 ", "0.000001", ".5", "+7"]) expect(numberProblem(entry)).toBe("");
+    for (const entry of ["", "-", "1,000", "1e3", "0x10", "Infinity", "9999999999999999", "0.0000001"]) expect(numberProblem(entry)).not.toBe("");
+    expect(textProblem("Bag full")).toBe(""); expect(textProblem(" ")).not.toBe("");
   });
   it("never describes an unreadable check as a mismatch", () => {
     expect(describeDetection("image", { result: "unreadable", reason: "no number" })).toBe("Could not tell: no number. A macro would stop here. No input sent.");

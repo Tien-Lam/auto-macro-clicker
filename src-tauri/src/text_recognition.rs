@@ -12,7 +12,7 @@
 //!
 //! An area should hold text of about one size. Small text beside much larger
 //! text is often missed, and then "the only number" may not be the only one.
-#![allow(dead_code)] // Text conditions (#273) are the first caller.
+#![cfg_attr(not(windows), allow(dead_code))] // Only Windows builds read text.
 #[cfg(windows)]
 mod engine;
 #[cfg(not(windows))]
@@ -32,6 +32,7 @@ mod slashed_zero;
 use crate::visual::{Raster, Rect};
 #[cfg(windows)]
 pub(crate) use engine::serve;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     time::Instant,
@@ -58,6 +59,20 @@ pub(crate) struct Word {
     pub rect: Rect,
     /// How sure the engine is, from 0 to 100.
     pub confidence: f32,
+}
+impl Word {
+    /// About where some of its letters are, as if all were equally wide. The
+    /// engine keeps "Accept/Decline" together and only knows the place of the whole.
+    fn part(&self, letters: std::ops::Range<usize>) -> Rect {
+        let count = self.text.chars().count().max(1) as u64;
+        let edge = |at: usize| (u64::from(self.rect.width) * at as u64 / count) as u32;
+        let left = edge(letters.start).min(self.rect.width.saturating_sub(1));
+        Rect {
+            x: self.rect.x + left as i32,
+            width: edge(letters.end).saturating_sub(left).max(1),
+            ..self.rect
+        }
+    }
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Line {
@@ -87,6 +102,20 @@ pub(crate) fn recognize(
 
 fn shrink_for(word_height: u32) -> u32 {
     word_height.div_ceil(MAX_WORD_HEIGHT).max(1)
+}
+
+/// Whether `recognize_number` can enlarge an area enough. The renderer has the
+/// same limit in `src/detectors/number.ts`.
+pub(crate) fn number_area_fits(area: &Rect) -> bool {
+    padded_pixels(area.width, area.height, NUMBER_SCALES[0]) <= MAX_ENLARGED_PIXELS
+}
+
+fn padded(size: u32, scale: u32) -> u64 {
+    size as u64 * scale as u64 + 2 * PADDING as u64
+}
+
+fn padded_pixels(width: u32, height: u32, scale: u32) -> u64 {
+    padded(width, scale) * padded(height, scale)
 }
 
 /// Reads a number twice, at two sizes, and refuses it unless both agree. The
@@ -148,7 +177,7 @@ impl RecognizedText {
     }
 
     /// Finds the first place where `wanted` appears on one line, ignoring
-    /// letter case. Spaces are ignored too, because recognition often drops or
+    /// letter case and the kind of quote or dash. Spaces are ignored too, because recognition often drops or
     /// adds them. With `whole_words`, "full" is not found inside "fullness".
     pub fn find(&self, wanted: &str, whole_words: bool) -> Option<Rect> {
         let wanted: Vec<char> = folded(wanted).collect();
@@ -156,11 +185,15 @@ impl RecognizedText {
             return None;
         }
         self.lines.iter().find_map(|line| {
-            let letters: Vec<(char, usize)> = line
+            // Each folded letter with its word, and its place in that word.
+            let letters: Vec<(char, usize, usize)> = line
                 .words
                 .iter()
                 .enumerate()
-                .flat_map(|(index, word)| folded(&word.text).map(move |letter| (letter, index)))
+                .flat_map(|(index, word)| {
+                    let letters = word.text.chars().enumerate();
+                    letters.flat_map(move |(at, letter)| fold(letter).map(move |c| (c, index, at)))
+                })
                 .collect();
             // Two neighbouring letters belong to one word unless a space or
             // punctuation separates them.
@@ -175,12 +208,18 @@ impl RecognizedText {
                 .windows(wanted.len())
                 .enumerate()
                 .find(|(start, found)| {
-                    found.iter().map(|(letter, _)| letter).eq(&wanted)
+                    found.iter().map(|(letter, _, _)| letter).eq(&wanted)
                         && !(whole_words && (joined(*start) || joined(start + wanted.len())))
                 })
                 .map(|(_, found)| {
-                    let (first, last) = (found[0].1, found[found.len() - 1].1);
-                    bounds(&line.words[first..=last])
+                    let ((_, first, start), (_, last, end)) = (found[0], found[found.len() - 1]);
+                    let parts = (first..=last).map(|index| {
+                        let word = &line.words[index];
+                        let from = if index == first { start } else { 0 };
+                        let all = word.text.chars().count();
+                        word.part(from..if index == last { end + 1 } else { all })
+                    });
+                    bounds(&parts.collect::<Vec<_>>())
                 })
         })
     }
@@ -211,7 +250,8 @@ pub(crate) enum Position {
     Nth(std::num::NonZeroUsize),
 }
 /// "1.234" is a different number in different countries, so it is never guessed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub(crate) enum DecimalMark {
     Point,
     Comma,
@@ -219,7 +259,7 @@ pub(crate) enum DecimalMark {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Number {
     pub value: f64,
-    /// Desktop pixels of the words that hold the number.
+    /// Desktop pixels, estimated when the number is only part of a word.
     pub rect: Rect,
 }
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -231,7 +271,8 @@ pub(crate) enum NumberError {
     #[error("\"{0}\" could not be read as a number with certainty")]
     Unclear(String),
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub(crate) enum Comparison {
     Above,
     AtLeast,
@@ -252,8 +293,18 @@ impl Comparison {
 }
 
 fn folded(text: &str) -> impl Iterator<Item = char> + '_ {
-    text.chars()
+    text.chars().flat_map(fold)
+}
+fn fold(letter: char) -> impl Iterator<Item = char> {
+    Some(letter)
         .filter(|letter| !letter.is_whitespace())
+        .map(|letter| match letter {
+            '\u{2018}' | '\u{2019}' => '\'',
+            '\u{201c}' | '\u{201d}' => '"',
+            dash if is_minus(dash) => '-',
+            other => other,
+        })
+        .into_iter()
         .flat_map(char::to_lowercase)
 }
 
@@ -275,12 +326,12 @@ fn split_columns(words: Vec<Word>) -> Vec<Line> {
     lines
 }
 
-/// `words` must not be empty.
-fn bounds(words: &[Word]) -> Rect {
-    let left = words.iter().map(|w| w.rect.x).min().unwrap();
-    let top = words.iter().map(|w| w.rect.y).min().unwrap();
-    let right = words.iter().map(|w| w.rect.x + w.rect.width as i32).max();
-    let bottom = words.iter().map(|w| w.rect.y + w.rect.height as i32).max();
+/// `parts` must not be empty.
+fn bounds(parts: &[Rect]) -> Rect {
+    let left = parts.iter().map(|part| part.x).min().unwrap();
+    let top = parts.iter().map(|part| part.y).min().unwrap();
+    let right = parts.iter().map(|part| part.x + part.width as i32).max();
+    let bottom = parts.iter().map(|part| part.y + part.height as i32).max();
     Rect {
         x: left,
         y: top,
@@ -474,7 +525,7 @@ fn line_numbers(
             let value = parse_digits(&letters[start..end], mark).ok_or_else(unclear)?;
             numbers.push(Number {
                 value: if negative { -value } else { value },
-                rect: word.rect.clone(),
+                rect: word.part(sign_end - usize::from(negative)..end),
             });
         }
     }
@@ -533,11 +584,10 @@ impl Enlarged {
     ) -> Result<Self, String> {
         let width = frame.rect.width.div_ceil(shrink);
         let height = frame.rect.height.div_ceil(shrink);
-        let padded = |size: u32, scale: u32| size as u64 * scale as u64 + 2 * PADDING as u64;
         let scale = scales
             .iter()
             .copied()
-            .find(|scale| padded(width, *scale) * padded(height, *scale) <= MAX_ENLARGED_PIXELS)
+            .find(|scale| padded_pixels(width, height, *scale) <= MAX_ENLARGED_PIXELS)
             .ok_or("the area is too large to read text from; select a smaller area")?;
         let grey: Vec<u8> = frame
             .rgba
@@ -888,7 +938,7 @@ mod tests {
         let found = text.find("is full", true).unwrap();
         assert_eq!(
             (found.x, found.y, found.width, found.height),
-            (50, 20, 80, 15)
+            (50, 20, 70, 15)
         );
         assert!(text.find("isfull", true).is_some());
         assert_eq!(text.find("inventory", true).unwrap().y, 0);
@@ -898,12 +948,32 @@ mod tests {
     }
 
     #[test]
+    fn a_part_of_a_word_has_its_own_place() {
+        let text = read(&["x Accept/Decline", "-73/100"]);
+        let place = |rect: Rect| (rect.x, rect.width);
+        assert_eq!(place(text.find("accept", true).unwrap()), (-30, 60));
+        assert_eq!(place(text.find("decline", true).unwrap()), (40, 70));
+        assert_eq!(place(text.find("x accept", true).unwrap()), (-50, 80));
+        let number = |at| {
+            let position = Position::Nth(std::num::NonZeroUsize::new(at).unwrap());
+            text.number(position, DecimalMark::Point).unwrap()
+        };
+        assert_eq!((number(1).value, place(number(1).rect)), (-73.0, (-50, 30)));
+        assert_eq!((number(2).value, place(number(2).rect)), (100.0, (-10, 30)));
+        // Letters narrower than a pixel still have a place inside the word.
+        let mut narrow = text.lines[0].words[1].clone();
+        narrow.rect.width = 1;
+        assert_eq!(narrow.part(13..14), narrow.rect);
+    }
+    #[test]
     fn whole_words_are_not_found_inside_longer_words() {
         let text = read(&["Look, fullness", "OK"]);
         assert_eq!(text.find("ok", false).unwrap().y, 0);
         assert_eq!(text.find("ok", true).unwrap().y, 20);
         assert!(text.find("full", true).is_none());
         assert!(text.find("look", true).is_some());
+        let text = read(&["Don\u{2019}t stop \u{2014} yet"]);
+        assert!(text.find("don't stop - yet", true).is_some());
     }
 
     #[test]

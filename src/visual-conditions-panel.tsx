@@ -1,4 +1,4 @@
-import { Fragment, useState } from "react";
+import { Fragment, useRef, useState } from "react";
 import { ConditionActionFields, outcomeLabels } from "./condition-action-fields";
 import { describeDetection, detectorKindList, detectorKinds, type Detection, type Detector, type DetectorKind } from "./detectors";
 import { DetectorEditor } from "./detectors/editor";
@@ -22,6 +22,7 @@ export function VisualConditionsPanel({ macroKey, steps, target, disabled, emerg
   const [{ plan, ruleId, area, busy, error, status, dirty }, updateDraft] = useVisualConditionsDraft(macroKey);
   const [newKind, setNewKind] = useState<DetectorKind>("image");
   const { platform, macroId } = macroKey;
+  const panel = useRef<HTMLDetailsElement>(null);
   const rule = plan?.rules.find((item) => item.id === ruleId);
   const kind = rule?.detector.kind ?? newKind;
   const locked = disabled || busy || !plan;
@@ -40,6 +41,11 @@ export function VisualConditionsPanel({ macroKey, steps, target, disabled, emerg
     updateDraft({ busy: true, error: "", status: "" });
     try { await action(); } catch (error) { updateDraft({ error: error instanceof Error ? error.message : String(error) }); }
     finally { updateDraft({ busy: false }); }
+  }
+  /** An entry marked as invalid is not in the plan, so the plan alone would look complete. */
+  function checkedPlan() {
+    if (panel.current?.querySelector('[aria-invalid="true"]')) throw new Error("Correct the marked entry first");
+    return parseVisualPlan(plan);
   }
   async function captureReference() {
     const expectedEmergencyGeneration = emergencyGeneration;
@@ -78,13 +84,13 @@ export function VisualConditionsPanel({ macroKey, steps, target, disabled, emerg
   }
   let attachmentError = "";
   if (plan) { try { validateVisualAttachments(plan, [...steps]); } catch (error) { attachmentError = String(error); } }
-  return <details className="visual-conditions">
+  return <details ref={panel} className="visual-conditions">
     <summary>Visual conditions{plan ? ` (${plan.rules.length})` : ""}</summary>
-    <p className="playback-help">Check something before an action, then continue, skip it, branch or stop. References stay on this device. Mac capture uses one pixel per screen point; Windows uses desktop pixels. Matching does not scale images or recognize text.</p>
+    <p className="playback-help">Check something before an action, then continue, skip it, branch or stop. References stay on this device. Mac capture uses one pixel per screen point; Windows uses desktop pixels. Picture matching does not scale images.</p>
     {error && <p className="field-error" role="alert">{error}</p>}
     {attachmentError && <p className="field-error" role="alert">{attachmentError}. Retarget or remove the condition.</p>}
     {!rule && <label className="field"><span>New condition checks</span><select disabled={locked} value={newKind} onChange={(event) => setNewKind(event.target.value as DetectorKind)}>
-      {detectorKindList.filter((item) => platform === "windows" || item !== "variable").map((item) => <option key={item} value={item}>{detectorKinds[item].label}</option>)}
+      {detectorKindList.filter((item) => platform === "windows" || (!detectorKinds[item].windowsOnly && item !== "variable")).map((item) => <option key={item} value={item}>{detectorKinds[item].label}</option>)}
     </select></label>}
     {!rule && detectorKinds[newKind].create && <button type="button" className="secondary-button" disabled={locked} onClick={() => void perform(async () => {
       const create = detectorKinds[newKind].create; if (!create) return;
@@ -110,24 +116,24 @@ export function VisualConditionsPanel({ macroKey, steps, target, disabled, emerg
         {!enabled.some((step) => step.id === rule.beforeStepId) && <option value={rule.beforeStepId}>Missing or disabled step</option>}
         {enabled.map((step) => <option key={step.id} value={step.id}>{stepName(step)}</option>)}
       </select></label>
-      <DetectorEditor detector={rule.detector} area={area} picker={picker} onChange={(detector) => patch({ detector })} />
+      <DetectorEditor key={`${platform}:${macroId}:${rule.id}`} detector={rule.detector} area={area} picker={picker} onChange={(detector) => patch({ detector })} />
       <p className="playback-help">{detectorKinds[rule.detector.kind].usesScreen ? "Search failures stop playback, regardless of mismatch behavior. " : ""}Conditions cannot run while a synthetic input is held.</p>
       <ConditionActionFields rule={rule} platform={platform} stepType={enabled.find((step) => step.id === rule.beforeStepId)?.type} onChange={(next) => updateRule(() => next)} />
       {(["onMatch", "onMismatch", "onTimeout"] as const).map((field) => <Fragment key={field}>{outcomeControl(outcomeLabels(rule)[field], field)}</Fragment>)}
       <div className="button-row">{rule.detector.kind !== "variable" && <button type="button" className="secondary-button" onClick={() => void perform(async () => {
-        parseVisualPlan(plan); const expectedEmergencyGeneration = emergencyGeneration;
+        checkedPlan(); const expectedEmergencyGeneration = emergencyGeneration;
         const result = await invoke<Detection>("test_visual_condition", { rule, target, expectedEmergencyGeneration });
         updateDraft({ status: describeDetection(rule.detector.kind, result) });
       })}>{detectorKinds[rule.detector.kind].usesScreen ? "Test current screen" : "Try once"}</button>}<button type="button" className="secondary-button" onClick={() => updateDraft({ plan: { ...plan, rules: plan.rules.filter((item) => item.id !== rule.id) }, ruleId: "", dirty: true })}>Remove condition</button></div>
     </fieldset>}
     <div className="button-row">
       <button className="primary-button" disabled={locked || !dirty || Boolean(attachmentError)} onClick={() => void perform(async () => {
-        const next = parseVisualPlan(plan); validateVisualAttachments(next, [...steps]);
+        const next = checkedPlan(); validateVisualAttachments(next, [...steps]);
         await invoke("save_visual_conditions", { plan: storedVisualPlan(next) });
         recovery.remove(`visual:${platform}:${macroId}`);
         updateDraft({ dirty: false, sourcePlan: structuredClone(next), status: "Visual conditions saved." });
       })}>Save conditions</button>
-      <button className="secondary-button" disabled={locked} onClick={() => { try { download(parseVisualPlan(plan)); } catch (error) { updateDraft({ error: String(error) }); } }}>Export conditions</button>
+      <button className="secondary-button" disabled={locked} onClick={() => { try { download(checkedPlan()); } catch (error) { updateDraft({ error: String(error) }); } }}>Export conditions</button>
     </div>
     <label className="field"><span>Import condition bundle</span><input type="file" accept="application/json,.json" disabled={locked} onChange={(event) => {
       const file = event.target.files?.[0]; event.target.value = ""; if (!file) return;
