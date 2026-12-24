@@ -299,6 +299,28 @@ fn valid_window_bounds(bounds: MacWindowBounds) -> bool {
         && bounds.height > 0.0
 }
 
+/// Stage Manager reports the frame of a smaller picture for a window that it has set
+/// aside, while Accessibility keeps reporting the window's real frame.
+fn looks_set_aside(real: MacWindowBounds, observed: MacWindowBounds) -> bool {
+    observed.width < real.width - AX_FRAME_TOLERANCE_POINTS
+        && observed.height < real.height - AX_FRAME_TOLERANCE_POINTS
+}
+
+/// Picks the window to raise by its title only when that leaves no doubt. The title
+/// never identifies the target: the exact window is checked after it is raised.
+fn window_to_raise(titles: &[Option<String>], observed_title: Option<&str>) -> Option<usize> {
+    if titles.len() == 1 {
+        return Some(0);
+    }
+    let observed = observed_title.filter(|title| !title.is_empty())?;
+    let mut matching = titles
+        .iter()
+        .enumerate()
+        .filter(|(_, title)| title.as_deref() == Some(observed));
+    let (index, _) = matching.next()?;
+    matching.next().is_none().then_some(index)
+}
+
 fn window_bounds_match(left: MacWindowBounds, right: MacWindowBounds) -> bool {
     (left.x - right.x).abs() <= AX_FRAME_TOLERANCE_POINTS
         && (left.y - right.y).abs() <= AX_FRAME_TOLERANCE_POINTS
@@ -306,8 +328,8 @@ fn window_bounds_match(left: MacWindowBounds, right: MacWindowBounds) -> bool {
         && (left.height - right.height).abs() <= AX_FRAME_TOLERANCE_POINTS
 }
 
-fn unique_cg_window_for_correlation(
-    observations: Vec<MacWindowObservation>,
+fn unique_cg_window(
+    observations: &[MacWindowObservation],
     selected_window_id: u32,
     owner_pid: u32,
 ) -> Result<MacWindowObservation, String> {
@@ -324,6 +346,15 @@ fn unique_cg_window_for_correlation(
     if selected.next().is_some() {
         return Err("selected Core Graphics window identity is ambiguous".into());
     }
+    Ok(selected_observation)
+}
+
+fn unique_cg_window_for_correlation(
+    observations: Vec<MacWindowObservation>,
+    selected_window_id: u32,
+    owner_pid: u32,
+) -> Result<MacWindowObservation, String> {
+    let selected_observation = unique_cg_window(&observations, selected_window_id, owner_pid)?;
     let same_frame_count = observations
         .iter()
         .filter(|observation| {
@@ -873,8 +904,8 @@ mod discovery_tests {
 
     use super::{
         build_macos_candidates, build_macos_targets, durable_process_identity_matches,
-        unique_cg_window_for_correlation, MacProcessIdentity, MacWindowBounds,
-        MacWindowObservation, SessionBoundTargetRegistry,
+        looks_set_aside, unique_cg_window_for_correlation, window_to_raise, MacProcessIdentity,
+        MacWindowBounds, MacWindowObservation, SessionBoundTargetRegistry,
     };
 
     fn observation(window_id: u32, owner_pid: u32) -> MacWindowObservation {
@@ -915,6 +946,39 @@ mod discovery_tests {
             .map(|identity| (identity.process_id, identity))
             .collect::<HashMap<_, _>>();
         build_macos_targets(observations, 99, salt, |pid| identities.get(&pid).cloned())
+    }
+
+    #[test]
+    fn a_window_set_aside_is_smaller_than_its_real_frame_in_both_directions() {
+        let frame = |width, height| MacWindowBounds {
+            x: 0.0,
+            y: 0.0,
+            width,
+            height,
+        };
+        let real = frame(800.0, 600.0);
+        assert!(looks_set_aside(real, frame(160.0, 120.0)));
+        assert!(!looks_set_aside(real, frame(800.0, 600.0)));
+        assert!(!looks_set_aside(real, frame(799.0, 599.0)));
+        assert!(!looks_set_aside(real, frame(160.0, 600.0)));
+        assert!(!looks_set_aside(real, frame(1600.0, 1200.0)));
+    }
+
+    #[test]
+    fn only_an_unambiguous_window_is_raised() {
+        let titles = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| Some(name.to_string()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(window_to_raise(&[None], None), Some(0));
+        assert_eq!(window_to_raise(&titles(&["a", "b"]), Some("b")), Some(1));
+        assert_eq!(window_to_raise(&titles(&["a", "a"]), Some("a")), None);
+        assert_eq!(window_to_raise(&titles(&["a", "b"]), Some("c")), None);
+        assert_eq!(window_to_raise(&titles(&["a", "b"]), None), None);
+        assert_eq!(window_to_raise(&titles(&["", ""]), Some("")), None);
+        assert_eq!(window_to_raise(&[], Some("a")), None);
     }
 
     #[test]
@@ -1200,7 +1264,7 @@ mod native_scaffolding {
     };
     use objc2_foundation::{NSNotification, NSNotificationCenter, NSString, NSURL};
     use parking_lot::{Mutex, RwLock};
-    use tauri::AppHandle;
+    use tauri::{AppHandle, Manager};
     use uuid::Uuid;
 
     use crate::lifecycle::{
@@ -1221,12 +1285,12 @@ mod native_scaffolding {
     };
 
     use super::{
-        dictionary_i64, process_identity_from_application, query_macos_candidates,
+        dictionary_i64, looks_set_aside, process_identity_from_application, query_macos_candidates,
         query_native_permission, query_retained_process_identity, query_window_observations,
-        unique_cg_window_for_correlation, valid_window_bounds, window_bounds_match,
-        MacProcessIdentity, MacTargetCandidate, MacWindowBounds, MacWindowObservation,
-        NativePermission, NativePermissionStatus, SchemaV2WindowTarget, SessionBoundTargetRegistry,
-        TargetSessionProvenance,
+        unique_cg_window, unique_cg_window_for_correlation, valid_window_bounds,
+        window_bounds_match, MacProcessIdentity, MacTargetCandidate, MacWindowBounds,
+        MacWindowObservation, NativePermission, NativePermissionStatus, SchemaV2WindowTarget,
+        SessionBoundTargetRegistry, TargetSessionProvenance,
     };
 
     const START_TIMEOUT: Duration = Duration::from_secs(2);
@@ -1235,8 +1299,9 @@ mod native_scaffolding {
     const PERMISSION_POLL_INTERVAL: Duration = Duration::from_millis(500);
     const CONTROL_POLL_INTERVAL: Duration = Duration::from_millis(10);
     const RUN_LOOP_SLICE_SECONDS: f64 = 0.01;
-    const FOCUS_VERIFICATION_ATTEMPTS: usize = 50;
+    const FOCUS_VERIFICATION_ATTEMPTS: usize = 100;
     const FOCUS_RUN_LOOP_SLICE_SECONDS: f64 = 0.01;
+    const SET_ASIDE_SELECTION_TIMEOUT: Duration = Duration::from_millis(1_200);
     const FOCUS_OPERATION_TIMEOUT: Duration = Duration::from_millis(1_500);
     const POINTER_OPERATION_TIMEOUT: Duration = Duration::from_millis(1_500);
     const AX_MESSAGING_TIMEOUT_SECONDS: f32 = 0.1;
@@ -1364,12 +1429,13 @@ mod native_scaffolding {
             Ok(prepared.selection)
         }
 
-        fn resolve_and_revalidate(
+        /// The exact frame is proved after the window is brought forward.
+        fn resolve_and_require_present(
             &self,
             target: &SchemaV2WindowTarget,
         ) -> Result<Arc<RetainedMacSelection>, String> {
             let retained = self.resolve(target)?;
-            revalidate_retained_selection(&retained)?;
+            require_retained_window_present(&retained, &|| Ok(()))?;
             self.retained
                 .require_current_provenance(&retained.snapshot.provenance)?;
             Ok(retained)
@@ -1411,8 +1477,14 @@ mod native_scaffolding {
         }
     }
 
+    /// Brings the window forward and proves that exactly it has the focus. Until it
+    /// is forward, only its presence can be checked: Stage Manager reports a small
+    /// picture's frame for a window that is set aside. No input is sent here, and a
+    /// result without the exact proof is an error.
+    #[allow(clippy::too_many_arguments)] // One closure for each native step, so that tests can replace it.
     fn run_focus_sequence(
         attempts: usize,
+        mut still_present: impl FnMut() -> Result<(), String>,
         mut exact_revalidate: impl FnMut() -> Result<(), String>,
         mut guard: impl FnMut() -> Result<(), String>,
         mut activate: impl FnMut() -> Result<bool, String>,
@@ -1424,17 +1496,17 @@ mod native_scaffolding {
             return Err("macOS focus verification requires at least one attempt".into());
         }
         guard()?;
-        exact_revalidate()?;
+        still_present()?;
         guard()?;
         if !activate()? {
             return Err("macOS refused the target application activation request".into());
         }
         guard()?;
-        exact_revalidate()?;
+        still_present()?;
         guard()?;
         raise()?;
         guard()?;
-        exact_revalidate()?;
+        still_present()?;
         guard()?;
         if !activate()? {
             return Err("macOS refused target activation after AXRaise".into());
@@ -1447,9 +1519,11 @@ mod native_scaffolding {
             match focused() {
                 Ok(true) => {
                     guard()?;
-                    exact_revalidate()?;
-                    guard()?;
-                    match focused() {
+                    // The window can still be on its way to its full size.
+                    match exact_revalidate().and_then(|()| {
+                        guard()?;
+                        focused()
+                    }) {
                         Ok(true) => {
                             guard()?;
                             return Ok(());
@@ -1571,6 +1645,10 @@ mod native_scaffolding {
         };
         run_focus_sequence(
             FOCUS_VERIFICATION_ATTEMPTS,
+            || {
+                continue_focus()?;
+                require_retained_window_present(retained, &continue_focus).map(|_| ())
+            },
             || require_retained_focus_preconditions(retained, lifecycle_epoch, &continue_focus),
             || {
                 continue_focus()?;
@@ -1581,15 +1659,7 @@ mod native_scaffolding {
                     .application
                     .activateWithOptions(NSApplicationActivationOptions::empty()))
             },
-            || {
-                let raise = CFString::from_static_str("AXRaise");
-                let error = unsafe { retained.ax_window.perform_action(&raise) };
-                if error == AXError::Success {
-                    Ok(())
-                } else {
-                    Err(format!("AXRaise was refused with AX error {}", error.0))
-                }
-            },
+            || ax_raise(&retained.ax_window),
             || {
                 if !retained.application.isActive() {
                     return Ok(false);
@@ -1600,14 +1670,26 @@ mod native_scaffolding {
                 Ok(ax_elements_equal(&focused, &retained.ax_window)
                     && retained.application.isActive())
             },
-            || {
-                CFRunLoop::run_in_mode(
-                    unsafe { kCFRunLoopDefaultMode },
-                    FOCUS_RUN_LOOP_SLICE_SECONDS,
-                    false,
-                );
-            },
+            run_focus_run_loop_slice,
         )
+    }
+
+    fn run_focus_run_loop_slice() {
+        CFRunLoop::run_in_mode(
+            unsafe { kCFRunLoopDefaultMode },
+            FOCUS_RUN_LOOP_SLICE_SECONDS,
+            false,
+        );
+    }
+
+    fn ax_raise(window: &AXUIElement) -> Result<(), String> {
+        let raise = CFString::from_static_str("AXRaise");
+        let error = unsafe { window.perform_action(&raise) };
+        if error == AXError::Success {
+            Ok(())
+        } else {
+            Err(format!("AXRaise was refused with AX error {}", error.0))
+        }
     }
 
     #[allow(dead_code)] // Composed with the real pointer move by TIE-171.
@@ -1997,6 +2079,67 @@ mod native_scaffolding {
         Ok(candidate)
     }
 
+    /// Brings a window forward that Stage Manager has set aside, because only then can
+    /// it be identified exactly. Returns whether it changed which app is in front. The
+    /// caller still selects, or refuses, with the usual exact checks. The run loop runs
+    /// here, so the caller must not hold the target registry.
+    fn bring_set_aside_target_forward(
+        discovery_target_id: &str,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<bool, String> {
+        super::require_native_permission(NativePermission::Accessibility)?;
+        let candidate = unique_discovery_candidate(discovery_target_id)?;
+        let pid = i32::try_from(candidate.identity.process_id)
+            .map_err(|_| "macOS target process ID did not fit the Accessibility API".to_string())?;
+        let mut windows = Vec::new();
+        for element in ax_target_elements(pid)? {
+            if !ax_is_standard_window(&element, pid)? {
+                continue;
+            }
+            let frame = ax_frame(&element)?;
+            if window_bounds_match(frame, candidate.observation.bounds) {
+                return Ok(false);
+            }
+            if looks_set_aside(frame, candidate.observation.bounds) {
+                windows.push(element);
+            }
+        }
+        if windows.is_empty() {
+            return Ok(false);
+        }
+        let titles = windows
+            .iter()
+            .map(|window| ax_string_attribute(window, "AXTitle").ok().flatten())
+            .collect::<Vec<_>>();
+        let (application, identity) =
+            query_retained_process_identity(candidate.identity.process_id).ok_or_else(|| {
+                "macOS target process identity became incomplete during selection".to_string()
+            })?;
+        if !super::durable_process_identity_matches(&identity, &candidate.identity) {
+            return Err("macOS target process identity changed during selection".into());
+        }
+        if cancelled() {
+            return Err("macOS target selection was cancelled".into());
+        }
+
+        let deadline = Instant::now() + SET_ASIDE_SELECTION_TIMEOUT;
+        application.activateWithOptions(NSApplicationActivationOptions::empty());
+        if let Some(index) = super::window_to_raise(&titles, candidate.observation.title.as_deref())
+        {
+            // A refusal shows as a missing exact match below.
+            let _ = ax_raise(&windows[index]);
+        }
+        while !cancelled() && Instant::now() < deadline {
+            run_focus_run_loop_slice();
+            let exact = unique_discovery_candidate(discovery_target_id)
+                .is_ok_and(|current| unique_ax_window(&current).is_ok());
+            if exact {
+                break;
+            }
+        }
+        Ok(true)
+    }
+
     fn unique_ax_window(candidate: &MacTargetCandidate) -> Result<CFRetained<AXUIElement>, String> {
         let pid = i32::try_from(candidate.identity.process_id)
             .map_err(|_| "macOS target process ID did not fit the Accessibility API".to_string())?;
@@ -2010,7 +2153,7 @@ mod native_scaffolding {
             return Err("macOS target Accessibility window correlation is ambiguous".into());
         }
         matches.pop().ok_or_else(|| {
-            "macOS target has no complete public-API Accessibility window correlation".to_string()
+            "macOS target has no complete public-API Accessibility window correlation. If Stage Manager has set the window aside, Shift-click its small picture to show it next to this app, then select it again.".to_string()
         })
     }
 
@@ -2018,10 +2161,12 @@ mod native_scaffolding {
         revalidate_retained_selection_with_probe(retained, &|| Ok(()))
     }
 
-    fn revalidate_retained_selection_with_probe(
+    /// Checks everything about the retained window except its frame, and returns the
+    /// current windows of the application.
+    fn require_retained_window_present(
         retained: &RetainedMacSelection,
         continue_operation: &dyn Fn() -> Result<(), String>,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<CFRetained<AXUIElement>>, String> {
         continue_operation()?;
         let snapshot = &retained.snapshot;
         let current_identity =
@@ -2034,8 +2179,8 @@ mod native_scaffolding {
         }
 
         continue_operation()?;
-        let observation = unique_cg_window_for_correlation(
-            query_window_observations()?,
+        unique_cg_window(
+            &query_window_observations()?,
             snapshot.observation.window_id,
             snapshot.observation.owner_pid,
         )?;
@@ -2061,6 +2206,23 @@ mod native_scaffolding {
                 "retained Accessibility window is absent from the current AXWindows list".into(),
             );
         }
+        Ok(elements)
+    }
+
+    fn revalidate_retained_selection_with_probe(
+        retained: &RetainedMacSelection,
+        continue_operation: &dyn Fn() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let elements = require_retained_window_present(retained, continue_operation)?;
+        let snapshot = &retained.snapshot;
+        let pid = i32::try_from(snapshot.identity.process_id)
+            .map_err(|_| "macOS target process ID did not fit the Accessibility API".to_string())?;
+        continue_operation()?;
+        let observation = unique_cg_window_for_correlation(
+            query_window_observations()?,
+            snapshot.observation.window_id,
+            snapshot.observation.owner_pid,
+        )?;
         let mut matching = 0;
         for element in &elements {
             continue_operation()?;
@@ -2112,6 +2274,11 @@ mod native_scaffolding {
         target_pid: i32,
         bounds: MacWindowBounds,
     ) -> Result<bool, String> {
+        Ok(ax_is_standard_window(element, target_pid)?
+            && window_bounds_match(ax_frame(element)?, bounds))
+    }
+
+    fn ax_is_standard_window(element: &AXUIElement, target_pid: i32) -> Result<bool, String> {
         if ax_element_pid(element)? != target_pid {
             return Err("AXWindows contained an element owned by a different process".into());
         }
@@ -2119,10 +2286,7 @@ mod native_scaffolding {
             .ok_or_else(|| "AX window role was missing or not a string".to_string())?;
         let subrole = ax_string_attribute(element, "AXSubrole")?
             .ok_or_else(|| "AX window subrole was missing or not a string".to_string())?;
-        if role != "AXWindow" || subrole != "AXStandardWindow" {
-            return Ok(false);
-        }
-        Ok(window_bounds_match(ax_frame(element)?, bounds))
+        Ok(role == "AXWindow" && subrole == "AXStandardWindow")
     }
 
     fn ax_copy_attribute(
@@ -2849,10 +3013,17 @@ mod native_scaffolding {
             let registry = self.target_registry.clone();
             let epoch = self.state.target_session_epoch.clone();
             if let Some(marker) = MainThreadMarker::new() {
-                return with_target_registry(marker, registry, epoch, |registry| {
+                let brought_forward =
+                    bring_set_aside_target_forward(&discovery_target_id, &|| false)?;
+                let selected = with_target_registry(marker, registry, epoch, |registry| {
                     registry.select(&discovery_target_id)
                 });
+                if brought_forward {
+                    return_to_main_window(&self.app);
+                }
+                return selected;
             }
+            let app = self.app.clone();
             match run_on_main_thread_bounded(
                 &self.app,
                 START_TIMEOUT,
@@ -2861,10 +3032,18 @@ mod native_scaffolding {
                     let marker = MainThreadMarker::new().ok_or_else(|| {
                         "macOS target selection did not run on the main thread".to_string()
                     })?;
-                    with_target_registry(marker, registry, epoch, |registry| {
+                    let brought_forward =
+                        bring_set_aside_target_forward(&discovery_target_id, &|| {
+                            gate.is_cancelled()
+                        })?;
+                    let selected = with_target_registry(marker, registry, epoch, |registry| {
                         let prepared = registry.prepare_selection(&discovery_target_id)?;
                         gate.commit(|| registry.commit_selection(prepared))
-                    })
+                    });
+                    if brought_forward {
+                        return_to_main_window(&app);
+                    }
+                    selected
                 },
             )? {
                 MainThreadBridgeOutcome::Completed(selection) => Ok(selection),
@@ -2879,7 +3058,7 @@ mod native_scaffolding {
             let epoch = self.state.target_session_epoch.clone();
             if let Some(marker) = MainThreadMarker::new() {
                 return with_target_registry(marker, registry, epoch, |registry| {
-                    registry.resolve_and_revalidate(&target).map(|_| ())
+                    registry.resolve_and_require_present(&target).map(|_| ())
                 });
             }
             match run_on_main_thread_bounded(
@@ -2891,7 +3070,7 @@ mod native_scaffolding {
                         "macOS target revalidation did not run on the main thread".to_string()
                     })?;
                     with_target_registry(marker, registry, epoch, |registry| {
-                        registry.resolve_and_revalidate(&target)?;
+                        registry.resolve_and_require_present(&target)?;
                         gate.commit(|| Ok(()))
                     })
                 },
@@ -3229,6 +3408,12 @@ mod native_scaffolding {
                 )),
                 None => Ok(()),
             }
+        }
+    }
+
+    fn return_to_main_window(app: &AppHandle) {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.set_focus();
         }
     }
 
@@ -3873,6 +4058,10 @@ mod native_scaffolding {
             run_focus_sequence(
                 3,
                 || {
+                    events.borrow_mut().push("present");
+                    Ok(())
+                },
+                || {
                     events.borrow_mut().push("revalidate");
                     Ok(())
                 },
@@ -3898,11 +4087,11 @@ mod native_scaffolding {
             assert_eq!(
                 events.into_inner(),
                 [
-                    "revalidate",
+                    "present",
                     "activate",
-                    "revalidate",
+                    "present",
                     "raise",
-                    "revalidate",
+                    "present",
                     "activate",
                     "focused",
                     "wait",
@@ -3919,6 +4108,7 @@ mod native_scaffolding {
             let raises = std::cell::Cell::new(0);
             let error = run_focus_sequence(
                 1,
+                || Ok(()),
                 || Ok(()),
                 || Err("macOS target operation was cancelled or emergency-stopped".into()),
                 || {
@@ -3945,6 +4135,7 @@ mod native_scaffolding {
             let raises = std::cell::Cell::new(0);
             let error = run_focus_sequence(
                 1,
+                || Ok(()),
                 || Ok(()),
                 || {
                     if cancelled.get() {
@@ -3978,6 +4169,7 @@ mod native_scaffolding {
                 3,
                 || Ok(()),
                 || Ok(()),
+                || Ok(()),
                 || Ok(true),
                 || Ok(()),
                 || {
@@ -3999,6 +4191,7 @@ mod native_scaffolding {
             let exact_checks = std::cell::Cell::new(0);
             run_focus_sequence(
                 3,
+                || Ok(()),
                 || {
                     exact_checks.set(exact_checks.get() + 1);
                     Ok(())
@@ -4016,7 +4209,7 @@ mod native_scaffolding {
             .unwrap();
 
             assert_eq!(focus_checks.get(), 4);
-            assert_eq!(exact_checks.get(), 5);
+            assert_eq!(exact_checks.get(), 2);
         }
 
         #[test]
@@ -4025,6 +4218,7 @@ mod native_scaffolding {
             let focus_checks = std::cell::Cell::new(0);
             let error = run_focus_sequence(
                 50,
+                || Ok(()),
                 || Ok(()),
                 || {
                     if expired.get() {
@@ -4049,6 +4243,32 @@ mod native_scaffolding {
 
             assert!(error.contains("bounded deadline"));
             assert_eq!(focus_checks.get(), 1);
+        }
+
+        #[test]
+        fn focus_sequence_waits_for_the_full_size_and_never_passes_without_it() {
+            let run = |full_size_after: usize| {
+                let exact_checks = std::cell::Cell::new(0);
+                run_focus_sequence(
+                    5,
+                    || Ok(()),
+                    || {
+                        exact_checks.set(exact_checks.get() + 1);
+                        if exact_checks.get() > full_size_after {
+                            Ok(())
+                        } else {
+                            Err("correlation is no longer exact".into())
+                        }
+                    },
+                    || Ok(()),
+                    || Ok(true),
+                    || Ok(()),
+                    || Ok(true),
+                    || {},
+                )
+            };
+            run(3).unwrap();
+            assert!(run(5).unwrap_err().contains("no longer exact"));
         }
 
         fn pointer_window(
