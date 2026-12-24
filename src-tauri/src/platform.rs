@@ -520,6 +520,52 @@ pub fn play_step(
     play_step_with(&legacy_backend(), target, step, &is_cancelled)
 }
 
+/// Where the pointer is now, in the coordinates that pointer steps use.
+#[cfg(windows)]
+pub(crate) fn pointer_position() -> Result<(i32, i32), String> {
+    selected::cursor_position()
+}
+
+#[cfg(not(windows))]
+pub(crate) fn pointer_position() -> Result<(i32, i32), String> {
+    Err("clicking at the current pointer position is not available on this platform".into())
+}
+
+/// Where the pointer stops when it is sent to `point`: on the nearest screen.
+#[cfg(windows)]
+pub(crate) fn nearest_screen_point(point: (i32, i32)) -> (i32, i32) {
+    selected::nearest_screen_point(point)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn nearest_screen_point(point: (i32, i32)) -> (i32, i32) {
+    point
+}
+
+/// Like `play_step`, for a pointer action whose position came from the pointer
+/// itself. The user may be moving it, so that is not a reason to refuse.
+/// `pointer` gets the position that it had at dispatch.
+#[cfg(windows)]
+pub(crate) fn play_step_at_pointer(
+    target: &TargetSpec,
+    step: &InputStep,
+    pointer: &mut crate::run_settings::AtPointer,
+    is_cancelled: &dyn Fn() -> bool,
+) -> Result<bool, DispatchError> {
+    selected::play_step_at_pointer(target, step, pointer, is_cancelled)
+        .map_err(DispatchError::definitely_not_dispatched)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn play_step_at_pointer(
+    target: &TargetSpec,
+    step: &InputStep,
+    _pointer: &mut crate::run_settings::AtPointer,
+    is_cancelled: &dyn Fn() -> bool,
+) -> Result<bool, DispatchError> {
+    play_step(target, step, is_cancelled)
+}
+
 pub fn release_step(step: &InputStep) -> Result<(), String> {
     release_step_with(&legacy_backend(), step)
 }
@@ -534,10 +580,10 @@ pub(crate) fn validate_platform_payload(payload: &SchemaV2PlatformPayload) -> Re
     any(feature = "native-test-harness", feature = "macos-final-candidate")
 ))]
 pub(crate) use selected::current_display_topology_for_native_test;
-#[cfg(all(test, windows))]
-pub(crate) use selected::with_background_target;
 #[cfg(all(windows, feature = "native-test-harness"))]
 pub(crate) use selected::process_identity_for_native_test;
+#[cfg(all(test, windows))]
+pub(crate) use selected::with_background_target;
 #[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
 pub(crate) use selected::{
     current_app_active_for_final_candidate, current_own_window_ids_for_final_candidate,

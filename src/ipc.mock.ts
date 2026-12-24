@@ -1,3 +1,4 @@
+import { parseTriggerMode, parseTriggerSchedule } from "./trigger-options";
 import type { EventCallback, UnlistenFn } from "@tauri-apps/api/event";
 import {loopProblem} from "./flow-steps";
 import {parseVisualPlan,storedVisualPlan,validateVisualAttachments} from "./visual-conditions";
@@ -13,6 +14,7 @@ import {
   validateSchemaV2ImportForMock,
 } from "./schema-v2-import-validation";
 import { playbackAvailability, recordingAvailability } from "./capability-policy";
+import { runConflict, runSettingsError } from "./run-settings";
 import { parseShortcut, shortcutIdentity } from "./shortcut";
 import { schemaV2U32 } from "./types";
 import { macroBundleDigest, parseMacroBundleForMock, remapBundleEntry, validateBundleMetadata, type MacroBundle, type MacroBundleEntry, type MacroBundleImportResult, type MacroBundlePreview, type MacroBundleSelection } from "./macro-bundle";
@@ -39,9 +41,13 @@ import type {
   RecordingStatus,
   SchemaV2RestoreResult,
   SchemaV2UpgradeStatus,
+  ScreenPickMode,
+  ScreenSelection,
   TargetWindow,
+  ScheduleStatus,
   TargetSelectionFailureKind,
   TargetSelectionOutcome,
+  TriggerFired,
   TriggerHealthStatus,
   TriggerSpec,
 } from "./types";
@@ -285,6 +291,14 @@ let mockTriggerHealth: TriggerHealthStatus = {
   dispatchEnabled: !mockRecording,
   error: null,
 };
+let mockScheduleStatus: ScheduleStatus = {
+  revision: 0,
+  paused: new URLSearchParams(window.location.search).has("mockSchedulesPaused"),
+  skips: [],
+};
+let mockLastTriggerRun = 0;
+/** The one trigger run that may still start or is running. */
+let mockTriggerRun: { id: number; macroId: string } | null = null;
 let mockDelayedTriggerScheduled = false;
 let mockPlayback: PlaybackStatus = { state: "idle", macroId: null };
 let mockStoreUsesV2 =
@@ -555,6 +569,22 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       const similarityPercent=mockQuery.has("mockVisualMismatch")?80:100;
       const {width,height}=detector.reference;
       return (similarityPercent>=detector.thresholdPercent?{result:"matched",place:{x:0,y:0,width,height},similarityPercent,reading:null}:{result:"notMatched",reading:null}) satisfies Detection as T;
+    }
+    case "pick_from_screen": {
+      assertCurrentEmergencyGeneration(args);
+      if (mockQuery.get("mockPlatform") === "macos") throw new Error("picking from the screen is available only on Windows");
+      if (mockPlayback.state !== "idle" || mockRecordingMacroId || mockFinalCandidateRecording.active) throw new Error("Stop recording and playback first");
+      if (mockQuery.has("mockScreenPickFailure")) throw new Error("cannot copy the desktop");
+      if (mockQuery.has("mockScreenPickCancelled")) return null as T;
+      if (mockQuery.has("mockScreenPickDelay")) await new Promise((resolve) => setTimeout(resolve, 500));
+      const selections: Record<ScreenPickMode, ScreenSelection> = {
+        point: { kind: "point", x: -1200, y: 340 },
+        area: { kind: "area", rect: { x: -1200, y: 340, width: 80, height: 40 } },
+        color: { kind: "color", x: -1200, y: 340, red: 12, green: 200, blue: 90 },
+      };
+      const selection = selections[args?.mode as ScreenPickMode];
+      if (!selection) throw new Error("unknown screen picker mode");
+      return selection as T;
     }
     case "final_candidate_gate_state":
       return {
@@ -923,10 +953,15 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       return status as T;
     }
     case "play_macro": {
+      if (args?.triggerRun !== undefined && args.triggerRun !== mockTriggerRun?.id) {
+        return mockPlayback as T;
+      }
       const profile=mockMacros.find((item)=>item.id===args?.id);
       if(profile){const raw=localStorage.getItem(`amc-visual:windows:${profile.id}`);if(raw)validateVisualAttachments(parseVisualPlan(JSON.parse(raw)),profile.steps);}
       const capability = playbackAvailability(mockPlatformCapabilities());
       if (!capability.available) throw new Error(capability.reason ?? "Playback is unavailable.");
+      const conflict = profile && (runSettingsError(profile.playback) ?? runConflict(profile));
+      if (conflict) throw new Error(conflict);
       assertCurrentEmergencyGeneration(args);
       assertCurrentTriggerRevision(args);
       if (mockRecording) {
@@ -979,6 +1014,9 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
         }, 80);
         return mockPlayback as T;
       }
+
+      // Only a stop ends this run.
+      if (profile?.playback.runUntilStopped && !profile.playback.durationMs) return mockPlayback as T;
 
       mockPlaybackIdleTimer = window.setTimeout(() => {
         if (runId !== mockPlaybackRunId) return;
@@ -1095,6 +1133,12 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
     }
     case "trigger_health_status":
       return structuredClone(mockTriggerHealth) as T;
+    case "schedule_status":
+      return structuredClone(mockScheduleStatus) as T;
+    case "allow_schedules":
+      assertCurrentEmergencyGeneration(args);
+      publishMockSchedules({ paused: false, skips: [] });
+      return structuredClone(mockScheduleStatus) as T;
     case "list_targets":
       mockTargetListCalls += 1;
       if (new URLSearchParams(window.location.search).has("mockTargetListFailure")) {
@@ -1509,6 +1553,64 @@ function mockGamepadDevices(unavailable: boolean): GamepadInfo[] {
   return [{ id: mockGamepadDeviceId, name: "Xbox Wireless Controller", power: "Wired" }];
 }
 
+function publishMockSchedules(change: Partial<ScheduleStatus>): void {
+  mockScheduleStatus = { ...mockScheduleStatus, ...change, revision: mockScheduleStatus.revision + 1 };
+  emitMock("schedule:status", structuredClone(mockScheduleStatus));
+}
+
+function requestMockTriggerRun(macroId: string, source: string): void {
+  mockLastTriggerRun += 1;
+  mockTriggerRun = { id: mockLastTriggerRun, macroId };
+  emitMock("trigger:fired", {
+    macroId,
+    source,
+    generation: mockEmergencyGeneration,
+    triggerRevision: mockTriggerHealth.revision,
+    triggerRun: mockLastTriggerRun,
+  } satisfies TriggerFired);
+}
+
+function endMockTriggerRun(): void {
+  mockTriggerRun = null;
+  if (mockPlayback.state === "idle") return;
+  clearMockPlaybackIdleTimer();
+  mockPlaybackRunId += 1;
+  mockPlayback = { state: "idle", macroId: null };
+  emitMock("playback:state", mockPlayback);
+}
+
+/** Browser tests call these three in place of native keys and timers. */
+export function pressMockTrigger(macroId: string): void {
+  const trigger = mockMacros.find((macro) => macro.id === macroId)?.trigger;
+  if (trigger?.kind !== "hotkey" && trigger?.kind !== "gamepadButton") return;
+  if (trigger.mode === "toggle" && mockPlayback.macroId === macroId) endMockTriggerRun();
+  else requestMockTriggerRun(macroId, trigger.kind === "hotkey" ? `hotkey:${trigger.combo}` : `gamepad:${trigger.button}`);
+}
+
+export function releaseMockTrigger(macroId: string): void {
+  const trigger = mockMacros.find((macro) => macro.id === macroId)?.trigger;
+  if (trigger && "mode" in trigger && trigger.mode === "hold" && mockTriggerRun?.macroId === macroId) {
+    endMockTriggerRun();
+  }
+}
+
+export function runMockSchedule(macroId: string): void {
+  if (mockScheduleStatus.paused) return;
+  const otherSkips = mockScheduleStatus.skips.filter((skip) => skip.macroId !== macroId);
+  if (mockRecording || mockPlayback.state !== "idle") {
+    publishMockSchedules({
+      skips: [...otherSkips, {
+        macroId,
+        reason: "another macro was running or starting",
+        skippedAt: new Date().toISOString(),
+      }],
+    });
+    return;
+  }
+  if (otherSkips.length < mockScheduleStatus.skips.length) publishMockSchedules({ skips: otherSkips });
+  requestMockTriggerRun(macroId, "schedule");
+}
+
 function emitMockTriggerStatuses(dispatchEnabled = true): void {
   mockGamepadRevision += 1;
   publishMockTriggerHealth(dispatchEnabled, null);
@@ -1593,6 +1695,7 @@ function emitMockEmergencyStop(
     triggerRestorationError,
     playback,
   } satisfies EmergencyStopStatus);
+  publishMockSchedules({ paused: true });
   mockEmergencyStopPending = false;
 }
 
@@ -1622,6 +1725,7 @@ function emitMockPlatformSafetyStop(): void {
     triggerRestorationError: null,
     playback: mockPlayback,
   } satisfies PlatformSafetyStopStatus);
+  publishMockSchedules({ paused: true });
   emitMock("platform-capabilities:changed", mockPlatformCapabilities());
   mockEmergencyStopPending = false;
   window.setTimeout(() => {
@@ -1646,6 +1750,7 @@ function emitMockPermissionLoss(): void {
     triggerRestorationError: null,
     playback: mockPlayback,
   } satisfies PlatformSafetyStopStatus);
+  publishMockSchedules({ paused: true });
   mockEmergencyStopPending = false;
 }
 
@@ -1672,6 +1777,7 @@ function schedulePostSignalTriggerDuringEmergencyStop(): void {
         triggerRestorationError: null,
         playback: mockPlayback,
       } satisfies EmergencyStopStatus);
+      publishMockSchedules({ paused: true });
       mockEmergencyStopPending = false;
     }, 1_000);
   }, 40);
@@ -1750,11 +1856,18 @@ function assertMacroProfileAllowed(macroProfile: MacroProfile): void {
   }
   const problem = loopProblem(macroProfile.steps);
   if (problem) throw new Error(problem);
+  const runError = runSettingsError(macroProfile.playback);
+  if (runError) throw new Error(runError);
   assertTriggerIsAllowed(macroProfile.trigger);
 }
 
 function assertTriggerIsAllowed(trigger: TriggerSpec): void {
   if (trigger.kind === "manual") return;
+  if (trigger.kind === "schedule") {
+    parseTriggerSchedule(trigger.schedule);
+    return;
+  }
+  parseTriggerMode(trigger);
   if (trigger.kind === "hotkey") {
     if (!trigger.combo.trim()) {
       throw new Error("hotkey trigger must include a key combination");

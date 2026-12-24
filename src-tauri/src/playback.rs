@@ -18,6 +18,8 @@ use crate::{
         PlaybackState, PlaybackStatus, TimingMode, DEFAULT_CHAR_DELAY_MS,
     },
     platform::{self, DispatchError},
+    run_settings::{ensure_runnable, random_up_to, AtPointer, RunVariation},
+    trigger_runs::PlaybackAtPress,
     variables::Variables,
 };
 
@@ -27,7 +29,27 @@ pub struct PlaybackRuntime {
     cleanup_gate: Arc<Mutex<()>>,
 }
 
+const NOT_LAST_INPUT: &str = "a macro sent the hotkey of another macro, which did not start because the first macro had not finished";
+
+/// A macro whose plain start hotkey was sent by the macro that is running.
+struct FollowUp {
+    vk: u32,
+    start: Box<dyn FnOnce() + Send>,
+}
+
+/// What to do after a run in which another macro's hotkey was sent.
+enum AfterRun {
+    Start(Box<dyn FnOnce() + Send>),
+    /// The macro sent other input after the hotkey.
+    Refuse,
+}
+
 struct PlaybackInner {
+    last_macro_id: Option<String>,
+    /// The last run ended by itself, without a stop or an error, and has not
+    /// started another macro yet.
+    last_run_finished: bool,
+    follow_up: Option<FollowUp>,
     status: PlaybackStatus,
     cancel: Option<PlaybackCancel>,
     paused: Option<Arc<AtomicBool>>,
@@ -101,10 +123,13 @@ impl PlaybackCancel {
                     self.pause_epoch.load(Ordering::SeqCst) != *expected
                         || paused.load(Ordering::SeqCst)
                 })
-            || self
-                .emergency_epoch
-                .as_ref()
-                .is_some_and(|(epoch, expected)| epoch.load(Ordering::SeqCst) != *expected)
+            || self.is_emergency()
+    }
+
+    fn is_emergency(&self) -> bool {
+        self.emergency_epoch
+            .as_ref()
+            .is_some_and(|(epoch, expected)| epoch.load(Ordering::SeqCst) != *expected)
     }
 
     fn flag(&self) -> &AtomicBool {
@@ -135,6 +160,9 @@ impl Default for PlaybackRuntime {
     fn default() -> Self {
         Self {
             inner: Arc::new(Mutex::new(PlaybackInner {
+                last_macro_id: None,
+                last_run_finished: false,
+                follow_up: None,
                 status: PlaybackStatus {
                     state: PlaybackState::Idle,
                     macro_id: None,
@@ -163,16 +191,24 @@ impl PlaybackRuntime {
         inner.status.state != PlaybackState::Stopping && inner.pending_releases.is_empty()
     }
 
+    /// `ended` belongs to the trigger that asked for this run. Setting it at any
+    /// time cancels the run.
+    #[allow(clippy::too_many_arguments)]
     pub fn play(
         &self,
         app: AppHandle,
         profile: MacroProfile,
+        ended: Option<Arc<AtomicBool>>,
         emergency_epoch: Arc<AtomicU64>,
         expected_epoch: u64,
         visual: crate::visual::VisualExecution,
         #[cfg(windows)] safety_stop: crate::triggers::SafetyStopSignal,
     ) -> Result<PlaybackStatus, String> {
-        let cancel = PlaybackCancel::with_emergency_epoch(emergency_epoch, expected_epoch);
+        ensure_runnable(&profile)?;
+        let mut cancel = PlaybackCancel::with_emergency_epoch(emergency_epoch, expected_epoch);
+        if let Some(ended) = ended {
+            cancel.flag = ended;
+        }
         let paused = Arc::new(AtomicBool::new(false));
         let completion = Arc::new(PlaybackCompletion::default());
         let status = PlaybackStatus {
@@ -191,6 +227,8 @@ impl PlaybackRuntime {
                 }
 
                 inner.status = status.clone();
+                inner.last_macro_id = status.macro_id.clone();
+                inner.follow_up = None;
                 inner.cancel = Some(cancel.clone());
                 inner.paused = Some(paused.clone());
                 inner.completion = Some(completion.clone());
@@ -213,11 +251,13 @@ impl PlaybackRuntime {
                 Ok(watch) => watch,
                 Err(error) => {
                     let _ = app.emit("error", format!("playback did not start: {error}"));
-                    runtime.finish_execution(&app, Default::default());
+                    runtime.finish_execution(&app, false, None, Default::default());
                     completion.mark_complete();
                     return;
                 }
             };
+            #[cfg(windows)]
+            let stop = cancel.clone();
             let target = profile.target.clone();
             let execution = run_profile_with_mechanics_detailed(
                 profile,
@@ -231,9 +271,26 @@ impl PlaybackRuntime {
             }
             // Another macro can start as soon as this one is finished.
             #[cfg(windows)]
-            drop(emergency_watch);
-            runtime.finish_execution(&app, execution.pending_releases);
+            let last_sent_press = {
+                emergency_watch.finish(|| stop.is_emergency());
+                crate::emergency_keys::last_sent_press()
+            };
+            #[cfg(not(windows))]
+            let last_sent_press = None;
+            let follow_up = runtime.finish_execution(
+                &app,
+                execution.result.is_ok(),
+                last_sent_press,
+                execution.pending_releases,
+            );
             completion.mark_complete();
+            match follow_up {
+                Some(AfterRun::Start(start)) => start(),
+                Some(AfterRun::Refuse) => {
+                    let _ = app.emit("error", NOT_LAST_INPUT);
+                }
+                None => {}
+            }
         });
 
         Ok(status)
@@ -287,6 +344,93 @@ impl PlaybackRuntime {
         self.status()
     }
 
+    /// Starts a macro whose plain start hotkey the running macro sent, once that
+    /// macro has finished by itself. Like `on_trigger_press`, this must not hold
+    /// up the hotkey thread.
+    ///
+    /// Returns an error if that macro has finished and sent other input after
+    /// the hotkey.
+    #[cfg(any(windows, test))]
+    pub(crate) fn start_after_current(
+        &self,
+        macro_id: &str,
+        vk: u32,
+        last_sent_press: Option<u32>,
+        start: Box<dyn FnOnce() + Send>,
+    ) -> Result<(), &'static str> {
+        let Some(mut inner) = self.inner.try_lock_for(Duration::from_millis(50)) else {
+            return Ok(());
+        };
+        // A macro that sends its own hotkey must not start itself again.
+        if inner.last_macro_id.as_deref() == Some(macro_id) {
+            return Ok(());
+        }
+        match inner.status.state {
+            PlaybackState::Running | PlaybackState::Paused => {
+                inner.follow_up = Some(FollowUp { vk, start });
+            }
+            PlaybackState::Idle if inner.last_run_finished => {
+                if last_sent_press != Some(vk) {
+                    return Err(NOT_LAST_INPUT);
+                }
+                inner.last_run_finished = false;
+                drop(inner);
+                start();
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Reports what a hotkey or button press finds, and stops the macro if it
+    /// is the one that runs and `stop` is set.
+    pub(crate) fn on_trigger_press(
+        &self,
+        app: &AppHandle,
+        macro_id: &str,
+        stop: bool,
+    ) -> PlaybackAtPress {
+        self.on_trigger_press_with_emitter(macro_id, stop, |status| {
+            let _ = app.emit("playback:state", status);
+        })
+    }
+
+    fn on_trigger_press_with_emitter(
+        &self,
+        macro_id: &str,
+        stop: bool,
+        mut emit: impl FnMut(PlaybackStatus),
+    ) -> PlaybackAtPress {
+        // The hotkey thread also receives the emergency shortcut, so it must not
+        // wait. Only a stop that is in progress holds this lock for long.
+        let Some(mut inner) = self.inner.try_lock_for(Duration::from_millis(50)) else {
+            return PlaybackAtPress::Stopping;
+        };
+        // A released hold or an emergency stop cancels the run before its state
+        // changes.
+        if inner
+            .cancel
+            .as_ref()
+            .is_some_and(PlaybackCancel::is_cancelled)
+        {
+            return PlaybackAtPress::Stopping;
+        }
+        match inner.status.state {
+            PlaybackState::Stopping => PlaybackAtPress::Stopping,
+            PlaybackState::Running | PlaybackState::Paused
+                if stop && inner.status.macro_id.as_deref() == Some(macro_id) =>
+            {
+                if let Some(cancel) = &inner.cancel {
+                    cancel.flag.store(true, Ordering::SeqCst);
+                }
+                inner.status.state = PlaybackState::Stopping;
+                emit(inner.status.clone());
+                PlaybackAtPress::StoppedThis
+            }
+            _ => PlaybackAtPress::CanAsk,
+        }
+    }
+
     pub fn cancel_and_wait(&self) -> Result<(), String> {
         let (cancel, completion) = {
             let inner = self.inner.lock();
@@ -319,13 +463,46 @@ impl PlaybackRuntime {
         )
     }
 
+    /// Returns the macro to start next.
     fn finish_execution(
         &self,
         app: &AppHandle,
+        completed: bool,
+        last_sent_press: Option<u32>,
         pending_releases: Vec<InputStep>,
-    ) -> PlaybackStatus {
+    ) -> Option<AfterRun> {
+        self.finish_execution_with_emitter(completed, last_sent_press, pending_releases, |status| {
+            let _ = app.emit("playback:state", status);
+        })
+    }
+
+    fn finish_execution_with_emitter(
+        &self,
+        completed: bool,
+        last_sent_press: Option<u32>,
+        pending_releases: Vec<InputStep>,
+        emit: impl FnMut(PlaybackStatus),
+    ) -> Option<AfterRun> {
+        let mut follow_up = None;
         self.transition_with_emitter(
-            move |inner| {
+            |inner| {
+                let stopped = inner
+                    .cancel
+                    .as_ref()
+                    .is_some_and(PlaybackCancel::is_cancelled);
+                inner.last_run_finished = completed && !stopped && pending_releases.is_empty();
+                follow_up = inner
+                    .follow_up
+                    .take()
+                    .filter(|_| inner.last_run_finished)
+                    .map(|next| {
+                        if last_sent_press == Some(next.vk) {
+                            inner.last_run_finished = false;
+                            AfterRun::Start(next.start)
+                        } else {
+                            AfterRun::Refuse
+                        }
+                    });
                 inner.cancel = None;
                 inner.paused = None;
                 inner.completion = None;
@@ -340,10 +517,9 @@ impl PlaybackRuntime {
                 }
                 inner.status.clone()
             },
-            |status| {
-                let _ = app.emit("playback:state", status);
-            },
-        )
+            emit,
+        );
+        follow_up
     }
 
     #[cfg(test)]
@@ -503,6 +679,24 @@ trait PlaybackMechanics {
         is_cancelled: &dyn Fn() -> bool,
     ) -> Result<bool, DispatchError>;
     fn release(&self, step: &InputStep) -> Result<(), String>;
+    fn pointer_position(&self) -> Result<(i32, i32), String> {
+        platform::pointer_position()
+    }
+    /// The nearest point that is on a screen.
+    fn on_screen(&self, point: (i32, i32)) -> (i32, i32) {
+        platform::nearest_screen_point(point)
+    }
+    /// Dispatches a step whose position came from `pointer_position`. `pointer`
+    /// gets the position that the pointer had at dispatch.
+    fn dispatch_at_pointer(
+        &self,
+        target: &crate::model::TargetSpec,
+        step: &InputStep,
+        pointer: &mut AtPointer,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> Result<bool, DispatchError> {
+        platform::play_step_at_pointer(target, step, pointer, is_cancelled)
+    }
 }
 
 struct PlatformPlaybackMechanics;
@@ -633,6 +827,7 @@ fn run_profile_inner<M: PlaybackMechanics>(
         .map(Duration::from_millis);
     let mut clock = ActiveClock::new(paused.load(Ordering::SeqCst));
     let max_repeats = repeat_limit(&profile.playback);
+    let mut variation = RunVariation::new(&profile.playback, random_up_to);
     let enabled_steps: Vec<_> = profile
         .steps
         .iter()
@@ -651,11 +846,13 @@ fn run_profile_inner<M: PlaybackMechanics>(
     // click with it. Otherwise the release would go to the recorded position.
     let mut click: Option<ActiveClick> = None;
 
-    for iteration in 0..max_repeats {
+    let mut finished_runs = 0;
+    loop {
         if cancel.is_cancelled() || duration_expired(&mut clock, &paused, duration_limit) {
             break;
         }
 
+        variation.begin_run();
         // Only a press that is still held continues into the next run.
         click = click.filter(|click| click.end.is_none());
         let mut active_loops = ActiveLoops::default();
@@ -667,7 +864,14 @@ fn run_profile_inner<M: PlaybackMechanics>(
                 break;
             }
 
-            let delay_ms = planned_step_delay(&profile.playback, step);
+            variation.begin_step(step);
+            let planned_delay_ms = planned_step_delay(&profile.playback, step);
+            let delay_ms = planned_delay_ms.saturating_add(variation.extra_delay(
+                step,
+                planned_delay_ms,
+                clock.tick(paused.load(Ordering::SeqCst)),
+                !held_inputs.is_empty(),
+            ));
             if !wait_with_controls(delay_ms, cancel.flag(), &paused, &mut clock, duration_limit) {
                 return Ok(());
             }
@@ -804,6 +1008,8 @@ fn run_profile_inner<M: PlaybackMechanics>(
                             end: click.end.filter(|_| click.press < first),
                             ..click
                         });
+                    // As in a new run, clicks in this pass get their own random settings.
+                    variation.begin_run();
                     cursor = first;
                     continue;
                 }
@@ -819,10 +1025,15 @@ fn run_profile_inner<M: PlaybackMechanics>(
                 let mut input_cancel = &step_cancel;
                 for inputs in presses(step, held_inputs) {
                     for input in &inputs {
+                        let now = clock.tick(paused.load(Ordering::SeqCst));
+                        let placed =
+                            variation.place(input, now, || mechanics.pointer_position())?;
+                        let mut pointer = variation.at_pointer();
                         let dispatched = dispatch_input_step_if_not_cancelled(
                             input_cancel,
                             &profile.target,
-                            input,
+                            placed.as_ref().unwrap_or(input),
+                            pointer.as_mut(),
                             mechanics,
                             held_inputs,
                             before_input,
@@ -835,6 +1046,11 @@ fn run_profile_inner<M: PlaybackMechanics>(
                         })?;
                         if !dispatched {
                             return Ok(());
+                        }
+                        if let Some(pointer) = pointer {
+                            variation.dispatched(pointer, mechanics.pointer_position()?, |point| {
+                                mechanics.on_screen(point)
+                            });
                         }
                         input_cancel = &cancel;
                     }
@@ -869,8 +1085,13 @@ fn run_profile_inner<M: PlaybackMechanics>(
             cursor += 1;
         }
 
-        if iteration + 1 < max_repeats
-            && profile.playback.repeat_delay_ms > 0
+        if let Some(max_repeats) = max_repeats {
+            finished_runs += 1;
+            if finished_runs >= max_repeats {
+                break;
+            }
+        }
+        if profile.playback.repeat_delay_ms > 0
             && !wait_with_controls(
                 profile.playback.repeat_delay_ms,
                 cancel.flag(),
@@ -1117,11 +1338,17 @@ impl HeldInput {
 fn play_step_with_tracking<M: PlaybackMechanics>(
     target: &crate::model::TargetSpec,
     step: &InputStep,
+    pointer: Option<&mut AtPointer>,
     mechanics: &M,
     held_inputs: &mut Vec<HeldInput>,
     cancel: &PlaybackCancel,
 ) -> Result<bool, String> {
-    match mechanics.dispatch(target, step, &|| cancel.is_cancelled()) {
+    let is_cancelled = || cancel.is_cancelled();
+    let dispatched = match pointer {
+        Some(pointer) => mechanics.dispatch_at_pointer(target, step, pointer, &is_cancelled),
+        None => mechanics.dispatch(target, step, &is_cancelled),
+    };
+    match dispatched {
         Ok(true) => {
             remember_or_forget_held_input(held_inputs, step);
             Ok(true)
@@ -1140,6 +1367,7 @@ fn dispatch_input_step_if_not_cancelled<M: PlaybackMechanics>(
     cancel: &PlaybackCancel,
     target: &crate::model::TargetSpec,
     step: &InputStep,
+    pointer: Option<&mut AtPointer>,
     mechanics: &M,
     held_inputs: &mut Vec<HeldInput>,
     before_input: &mut impl FnMut(&InputStep) -> Result<(), String>,
@@ -1162,7 +1390,7 @@ fn dispatch_input_step_if_not_cancelled<M: PlaybackMechanics>(
         return Ok(false);
     }
 
-    play_step_with_tracking(target, step, mechanics, held_inputs, cancel)
+    play_step_with_tracking(target, step, pointer, mechanics, held_inputs, cancel)
 }
 
 fn release_held_step_after_guard_failure<M: PlaybackMechanics>(
@@ -1557,8 +1785,9 @@ pub(crate) fn planned_step_delay(config: &PlaybackConfig, step: &InputStep) -> u
     }
 }
 
-pub(crate) fn repeat_limit(config: &PlaybackConfig) -> u32 {
-    config.repeat_count.unwrap_or(1).max(1)
+/// How many times to run, or `None` to run until stopped.
+pub(crate) fn repeat_limit(config: &PlaybackConfig) -> Option<u32> {
+    (!config.run_until_stopped).then(|| config.repeat_count.unwrap_or(1).max(1))
 }
 
 #[cfg(test)]
@@ -1571,6 +1800,7 @@ mod tests {
     use crate::model::{new_step_id, InputStep, MouseButton};
 
     use super::*;
+    use crate::run_settings::{at_point, follow_pointer};
 
     struct InjectedPlaybackMechanics {
         calls: Arc<Mutex<Vec<String>>>,
@@ -2729,6 +2959,7 @@ mod tests {
             &cancel,
             &crate::model::TargetSpec::Global,
             &key_down("A", 65),
+            None,
             &mechanics,
             &mut held_inputs,
             &mut before_input,
@@ -2779,14 +3010,450 @@ mod tests {
             ..PlaybackConfig::default()
         };
 
-        assert_eq!(repeat_limit(&config), 1);
+        assert_eq!(repeat_limit(&config), Some(1));
         assert_eq!(
             repeat_limit(&PlaybackConfig {
                 repeat_count: Some(0),
                 ..PlaybackConfig::default()
             }),
-            1
+            Some(1)
         );
+    }
+
+    /// Gets the number of finished actions and the pointer, and returns the pointer.
+    type UserMove = fn(usize, (i32, i32)) -> (i32, i32);
+
+    /// Whether something happens at a reading or action with this number.
+    type OnCount = fn(usize) -> bool;
+
+    /// Records pointer actions and moves a pretend pointer.
+    struct PointerMechanics {
+        pointer: Mutex<(i32, i32)>,
+        actions: Mutex<Vec<(&'static str, (i32, i32))>>,
+        releases: AtomicUsize,
+        on_action: Box<dyn Fn(usize) + Send + Sync>,
+        /// Where the user moves the pointer while the target is being checked.
+        user_move: Option<UserMove>,
+        is_target: fn((i32, i32)) -> bool,
+        /// Where the pointer was before its last move.
+        previous: Mutex<(i32, i32)>,
+        reads: AtomicUsize,
+        /// Which readings are late and give the previous position.
+        late_read: OnCount,
+        /// After which actions the pointer really goes back.
+        goes_back: OnCount,
+        /// After which actions it goes to where it was at the start.
+        returns_to_start: OnCount,
+        start: (i32, i32),
+    }
+
+    impl PointerMechanics {
+        fn new(pointer: (i32, i32), on_action: impl Fn(usize) + Send + Sync + 'static) -> Self {
+            Self {
+                pointer: Mutex::new(pointer),
+                actions: Mutex::new(Vec::new()),
+                releases: AtomicUsize::new(0),
+                on_action: Box::new(on_action),
+                user_move: None,
+                is_target: |_| true,
+                previous: Mutex::new(pointer),
+                reads: AtomicUsize::new(0),
+                late_read: |_| false,
+                goes_back: |_| false,
+                returns_to_start: |_| false,
+                start: pointer,
+            }
+        }
+
+        fn record(&self, step: &InputStep) -> Result<bool, DispatchError> {
+            let action = match step {
+                InputStep::MouseDown { x, y, .. } => ("down", (*x, *y)),
+                InputStep::MouseUp { x, y, .. } => ("up", (*x, *y)),
+                _ => panic!("unexpected step {step:?}"),
+            };
+            let before = std::mem::replace(&mut *self.pointer.lock(), action.1);
+            if before != action.1 {
+                *self.previous.lock() = before;
+            }
+            let count = {
+                let mut actions = self.actions.lock();
+                actions.push(action);
+                actions.len()
+            };
+            if (self.goes_back)(count) {
+                *self.pointer.lock() = *self.previous.lock();
+            }
+            if (self.returns_to_start)(count) {
+                *self.pointer.lock() = self.start;
+            }
+            (self.on_action)(count);
+            Ok(true)
+        }
+    }
+
+    impl PlaybackMechanics for PointerMechanics {
+        fn focus(&self, _: &crate::model::TargetSpec) -> Result<(), String> {
+            Ok(())
+        }
+        fn dispatch(
+            &self,
+            _: &crate::model::TargetSpec,
+            step: &InputStep,
+            _: &dyn Fn() -> bool,
+        ) -> Result<bool, DispatchError> {
+            self.record(step)
+        }
+        fn release(&self, _: &InputStep) -> Result<(), String> {
+            self.releases.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        fn pointer_position(&self) -> Result<(i32, i32), String> {
+            let read = self.reads.fetch_add(1, Ordering::SeqCst);
+            Ok(if (self.late_read)(read) {
+                *self.previous.lock()
+            } else {
+                *self.pointer.lock()
+            })
+        }
+        fn on_screen(&self, point: (i32, i32)) -> (i32, i32) {
+            point
+        }
+        fn dispatch_at_pointer(
+            &self,
+            _: &crate::model::TargetSpec,
+            step: &InputStep,
+            pointer: &mut AtPointer,
+            _: &dyn Fn() -> bool,
+        ) -> Result<bool, DispatchError> {
+            if let Some(user_move) = self.user_move {
+                let mut position = self.pointer.lock();
+                *position = user_move(self.actions.lock().len(), *position);
+            }
+            let point = follow_pointer(
+                pointer,
+                || self.pointer_position(),
+                |point| {
+                    if (self.is_target)(point) {
+                        Ok(())
+                    } else {
+                        Err("off target".into())
+                    }
+                },
+            )
+            .map_err(DispatchError::definitely_not_dispatched)?;
+            self.record(&at_point(step.clone(), point))
+        }
+    }
+
+    fn clicker(x: i32, y: i32) -> MacroProfile {
+        let mut profile = MacroProfile::empty("Clicker");
+        profile.steps = vec![
+            InputStep::MouseDown {
+                id: new_step_id(),
+                enabled: true,
+                delay_ms: 0,
+                button: MouseButton::Left,
+                x,
+                y,
+            },
+            InputStep::MouseUp {
+                id: new_step_id(),
+                enabled: true,
+                delay_ms: 0,
+                button: MouseButton::Left,
+                x,
+                y,
+            },
+        ];
+        profile
+    }
+
+    #[test]
+    fn emergency_stop_ends_an_endless_run_at_the_shortest_interval_and_releases_the_button() {
+        let epoch = Arc::new(AtomicU64::new(1));
+        let cancel = PlaybackCancel::with_emergency_epoch(epoch.clone(), 1);
+        let mut profile = clicker(10, 20);
+        profile.playback.run_until_stopped = true;
+        profile.playback.repeat_delay_ms = crate::run_settings::MIN_UNTIL_STOPPED_DELAY_MS;
+        ensure_runnable(&profile).unwrap();
+        // The seventh action is a press, so the button is down at the stop.
+        let mechanics = PointerMechanics::new((0, 0), move |count| {
+            if count == 7 {
+                epoch.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let started = Instant::now();
+        let execution = run_profile_with_mechanics_detailed(
+            profile,
+            cancel,
+            Arc::new(AtomicBool::new(false)),
+            &mechanics,
+            |_| Ok(()),
+        );
+        execution.result.unwrap();
+        assert!(execution.pending_releases.is_empty());
+        let actions = mechanics.actions.lock();
+        assert_eq!(actions.len(), 7, "nothing may follow the emergency stop");
+        assert_eq!(actions[6].0, "down");
+        assert_eq!(mechanics.releases.load(Ordering::SeqCst), 1);
+        assert!(
+            started.elapsed() >= Duration::from_millis(30),
+            "three waits between runs of at least 10 ms each"
+        );
+    }
+
+    #[test]
+    fn an_endless_run_still_obeys_the_stop_after_limit() {
+        let mut profile = clicker(10, 20);
+        profile.playback.run_until_stopped = true;
+        profile.playback.repeat_count = Some(1);
+        profile.playback.repeat_delay_ms = 10;
+        profile.playback.duration_ms = Some(60);
+        let mechanics = PointerMechanics::new((0, 0), |_| {});
+        run_profile_with_mechanics(
+            profile,
+            PlaybackCancel::new(),
+            Arc::new(AtomicBool::new(false)),
+            &mechanics,
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert!(mechanics.actions.lock().len() > 2, "it ran more than once");
+    }
+
+    #[test]
+    fn clicks_at_the_current_position_are_checked_where_they_land() {
+        let mut profile = clicker(0, 0);
+        profile.playback.repeat_count = Some(30);
+        profile.playback.use_current_position = true;
+        profile.playback.random_radius_px = Some(8);
+        let mechanics = PointerMechanics::new((500, 300), |_| {});
+        let mut checked = Vec::new();
+        run_profile_with_mechanics(
+            profile,
+            PlaybackCancel::new(),
+            Arc::new(AtomicBool::new(false)),
+            &mechanics,
+            |step| {
+                if let InputStep::MouseDown { x, y, .. } | InputStep::MouseUp { x, y, .. } = step {
+                    checked.push((*x, *y));
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        let actions = mechanics.actions.lock();
+        assert_eq!(actions.len(), 60);
+        assert_eq!(
+            checked,
+            actions.iter().map(|action| action.1).collect::<Vec<_>>()
+        );
+        for click in actions.chunks(2) {
+            assert_eq!((click[0].0, click[1].0), ("down", "up"));
+            assert_eq!(click[0].1, click[1].1);
+            let (x, y) = (click[0].1 .0 - 500, click[0].1 .1 - 300);
+            assert!(x * x + y * y <= 64, "drifted to {x},{y}");
+        }
+    }
+
+    #[test]
+    fn a_click_does_not_pull_the_pointer_back_from_where_the_user_moves_it() {
+        const HERE: (i32, i32) = (100, 100);
+        const AWAY: (i32, i32) = (900, 700);
+        // The user jumps away during the check before action 2 (a press) in one
+        // run, and before action 3 (a release) in the other.
+        let cases: [(usize, UserMove); 2] = [
+            (2, |done, pointer| if done == 2 { AWAY } else { pointer }),
+            (3, |done, pointer| if done == 3 { AWAY } else { pointer }),
+        ];
+        for (jump_before, user_move) in cases {
+            let mut profile = clicker(0, 0);
+            profile.playback.repeat_count = Some(4);
+            profile.playback.use_current_position = true;
+            let mut mechanics = PointerMechanics::new(HERE, |_| {});
+            mechanics.user_move = Some(user_move);
+            run_profile_with_mechanics(
+                profile,
+                PlaybackCancel::new(),
+                Arc::new(AtomicBool::new(false)),
+                &mechanics,
+                |_| Ok(()),
+            )
+            .unwrap();
+            let points: Vec<_> = mechanics.actions.lock().iter().map(|a| a.1).collect();
+            let expected: Vec<_> = (0..8)
+                .map(|action| if action < jump_before { HERE } else { AWAY })
+                .collect();
+            assert_eq!(points, expected);
+            assert_eq!(*mechanics.pointer.lock(), AWAY);
+        }
+    }
+
+    #[test]
+    fn late_pointer_readings_do_not_move_the_centre_of_random_clicks() {
+        const CENTRE: (i32, i32) = (750, 900);
+        const NEVER: OnCount = |_| false;
+        // Every kind of reading is late at some time: 7 and 101 share no factor
+        // with the number of readings per click.
+        let cases: [(OnCount, OnCount, OnCount); 6] = [
+            (|read| read % 101 == 0, NEVER, NEVER),
+            (|read| read % 7 == 0, NEVER, NEVER),
+            (NEVER, |action| action % 101 == 0, NEVER),
+            (NEVER, NEVER, |action| action % 101 == 0),
+            (NEVER, NEVER, |action| action % 7 == 0),
+            (|read| read % 101 == 0, |action| action % 7 == 0, NEVER),
+        ];
+        for radius in [1, 20, 300] {
+            for (late_read, goes_back, returns_to_start) in cases {
+                let mut profile = clicker(0, 0);
+                profile.playback.repeat_count = Some(5_000);
+                profile.playback.repeat_delay_ms = 0;
+                profile.playback.use_current_position = true;
+                profile.playback.random_radius_px = Some(radius);
+                let mut mechanics = PointerMechanics::new(CENTRE, |_| {});
+                mechanics.late_read = late_read;
+                mechanics.goes_back = goes_back;
+                mechanics.returns_to_start = returns_to_start;
+                run_profile_with_mechanics(
+                    profile,
+                    PlaybackCancel::new(),
+                    Arc::new(AtomicBool::new(false)),
+                    &mechanics,
+                    |_| Ok(()),
+                )
+                .unwrap();
+                let actions = mechanics.actions.lock();
+                assert_eq!(actions.len(), 10_000);
+                for (index, (_, (x, y))) in actions.iter().enumerate() {
+                    let (dx, dy) = (i64::from(x - CENTRE.0), i64::from(y - CENTRE.1));
+                    assert!(
+                        dx * dx + dy * dy <= i64::from(radius * radius),
+                        "action {index} at {x},{y} with radius {radius}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_jump_off_the_target_stops_the_run_and_releases_the_button() {
+        for radius in [None, Some(100)] {
+            for (jump_before, releases) in [(2, 0), (3, 1)] {
+                let mut profile = clicker(0, 0);
+                profile.playback.repeat_count = Some(4);
+                profile.playback.use_current_position = true;
+                profile.playback.random_radius_px = radius;
+                let mut mechanics = PointerMechanics::new((300, 100), |_| {});
+                // The jump is shorter than the random distance.
+                mechanics.is_target = |point| point.0 < 401;
+                mechanics.user_move = Some(if jump_before == 2 {
+                    |done, pointer| if done == 2 { (410, 100) } else { pointer }
+                } else {
+                    |done, pointer| if done == 3 { (410, 100) } else { pointer }
+                });
+                run_profile_with_mechanics(
+                    profile,
+                    PlaybackCancel::new(),
+                    Arc::new(AtomicBool::new(false)),
+                    &mechanics,
+                    |_| Ok(()),
+                )
+                .unwrap_err();
+                assert_eq!(mechanics.actions.lock().len(), jump_before);
+                assert_eq!(mechanics.releases.load(Ordering::SeqCst), releases);
+                assert_eq!(*mechanics.pointer.lock(), (410, 100));
+            }
+        }
+    }
+
+    #[test]
+    fn overlapping_buttons_do_not_pull_the_pointer_back() {
+        let mut profile = clicker(0, 0);
+        let mut right = clicker(0, 0).steps;
+        for step in &mut right {
+            if let InputStep::MouseDown { button, .. } | InputStep::MouseUp { button, .. } = step {
+                *button = MouseButton::Right;
+            }
+        }
+        profile.steps.splice(1..1, right);
+        profile.playback.use_current_position = true;
+        let mut mechanics = PointerMechanics::new((100, 100), |_| {});
+        mechanics.user_move = Some(|done, pointer| if done == 1 { (900, 700) } else { pointer });
+        run_profile_with_mechanics(
+            profile,
+            PlaybackCancel::new(),
+            Arc::new(AtomicBool::new(false)),
+            &mechanics,
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(
+            *mechanics.actions.lock(),
+            [
+                ("down", (100, 100)),
+                ("down", (900, 700)),
+                ("up", (900, 700)),
+                ("up", (900, 700)),
+            ]
+        );
+        assert_eq!(*mechanics.pointer.lock(), (900, 700));
+    }
+
+    #[test]
+    fn a_double_click_step_keeps_one_random_position() {
+        let mut profile = clicker(100, 100);
+        let click = |clicks| InputStep::Click {
+            id: new_step_id(),
+            enabled: true,
+            delay_ms: 0,
+            button: MouseButton::Left,
+            clicks,
+            x: 100,
+            y: 100,
+        };
+        profile.steps = vec![click(1), click(2)];
+        profile.playback.repeat_count = Some(20);
+        profile.playback.random_radius_px = Some(50);
+        let mechanics = PointerMechanics::new((0, 0), |_| {});
+        run_profile_with_mechanics(
+            profile,
+            PlaybackCancel::new(),
+            Arc::new(AtomicBool::new(false)),
+            &mechanics,
+            |_| Ok(()),
+        )
+        .unwrap();
+        let actions = mechanics.actions.lock();
+        assert_eq!(actions.len(), 120);
+        for run in actions.chunks(6) {
+            assert!(run[2..].iter().all(|action| action.1 == run[2].1));
+        }
+    }
+
+    #[test]
+    fn a_random_wait_ends_at_once_when_playback_is_stopped() {
+        let cancel = PlaybackCancel::new();
+        let stop = cancel.clone();
+        let mut profile = clicker(0, 0);
+        profile.steps[0] = profile.steps[0].clone().with_delay(60_000);
+        profile.playback.random_delay_ms = Some(60_000);
+        let mechanics = PointerMechanics::new((0, 0), |_| {});
+        let stopper = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(40));
+            stop.request();
+        });
+        let started = Instant::now();
+        run_profile_with_mechanics(
+            profile,
+            cancel,
+            Arc::new(AtomicBool::new(false)),
+            &mechanics,
+            |_| Ok(()),
+        )
+        .unwrap();
+        stopper.join().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(mechanics.actions.lock().is_empty());
     }
 
     #[test]
@@ -2847,6 +3514,167 @@ mod tests {
                 runtime.stop_with_emitter(emit);
             },
         );
+    }
+
+    #[test]
+    fn trigger_press_stops_only_its_own_running_macro_and_never_waits() {
+        let runtime = PlaybackRuntime::new();
+        let press = |macro_id: &str, stop| {
+            let mut events = Vec::new();
+            let found = runtime.on_trigger_press_with_emitter(macro_id, stop, |status| {
+                events.push(status.state);
+            });
+            (found, events)
+        };
+        assert_eq!(press("a", true), (PlaybackAtPress::CanAsk, vec![]));
+
+        for state in [PlaybackState::Running, PlaybackState::Paused] {
+            let cancel = PlaybackCancel::new();
+            {
+                let mut inner = runtime.inner.lock();
+                inner.status = PlaybackStatus {
+                    state,
+                    macro_id: Some("a".into()),
+                };
+                inner.cancel = Some(cancel.clone());
+            }
+            assert_eq!(press("b", true), (PlaybackAtPress::CanAsk, vec![]));
+            assert_eq!(press("a", false), (PlaybackAtPress::CanAsk, vec![]));
+            assert!(!cancel.is_cancelled());
+
+            // A dispatch in progress must not hold up the hotkey thread.
+            let _dispatch = cancel.dispatch_gate.lock();
+            assert_eq!(
+                press("a", true),
+                (PlaybackAtPress::StoppedThis, vec![PlaybackState::Stopping])
+            );
+            assert!(cancel.is_cancelled());
+            assert_eq!(press("a", true), (PlaybackAtPress::Stopping, vec![]));
+            assert_eq!(press("b", true), (PlaybackAtPress::Stopping, vec![]));
+        }
+
+        let released = PlaybackCancel::new();
+        released.request();
+        {
+            let mut inner = runtime.inner.lock();
+            inner.status.state = PlaybackState::Running;
+            inner.cancel = Some(released);
+        }
+        for macro_id in ["a", "b"] {
+            assert_eq!(press(macro_id, false), (PlaybackAtPress::Stopping, vec![]));
+        }
+
+        let _stop_in_progress = runtime.inner.lock();
+        assert_eq!(press("a", true), (PlaybackAtPress::Stopping, vec![]));
+    }
+
+    #[test]
+    fn a_macro_sent_hotkey_starts_the_next_macro_only_after_a_finished_run() {
+        const F6: u32 = 0x75;
+        let runtime = PlaybackRuntime::new();
+        let started = Arc::new(AtomicU64::new(0));
+        let send_hotkey = |macro_id: &str, last_sent_press| {
+            let started = started.clone();
+            runtime.start_after_current(
+                macro_id,
+                F6,
+                last_sent_press,
+                Box::new(move || {
+                    started.fetch_add(1, Ordering::SeqCst);
+                }),
+            )
+        };
+        let run = |state| {
+            let cancel = PlaybackCancel::new();
+            let mut inner = runtime.inner.lock();
+            inner.status.state = state;
+            inner.last_macro_id = Some("a".into());
+            inner.cancel = Some(cancel.clone());
+            cancel
+        };
+        let finish = |completed, last_sent_press| {
+            runtime.finish_execution_with_emitter(completed, last_sent_press, vec![], |_| {})
+        };
+        let count = || started.load(Ordering::SeqCst);
+
+        // Nothing has run yet.
+        send_hotkey("b", Some(F6)).unwrap();
+        run(PlaybackState::Running);
+        send_hotkey("a", Some(F6)).unwrap();
+        assert!(finish(true, Some(F6)).is_none());
+        assert_eq!(count(), 0);
+
+        // The press can be read before or after the run ends, or both when the
+        // macro sends it twice. The next macro starts once.
+        run(PlaybackState::Running);
+        send_hotkey("b", Some(F6)).unwrap();
+        assert_eq!(count(), 0);
+        let Some(AfterRun::Start(start)) = finish(true, Some(F6)) else {
+            panic!("the next macro must start");
+        };
+        start();
+        send_hotkey("b", Some(F6)).unwrap();
+        assert_eq!(count(), 1);
+        run(PlaybackState::Running);
+        assert!(finish(true, Some(F6)).is_none());
+        send_hotkey("a", Some(F6)).unwrap();
+        send_hotkey("b", Some(F6)).unwrap();
+        send_hotkey("b", Some(F6)).unwrap();
+        assert_eq!(count(), 2);
+
+        // Other input came after the hotkey.
+        run(PlaybackState::Running);
+        send_hotkey("b", Some(F6)).unwrap();
+        assert!(matches!(finish(true, None), Some(AfterRun::Refuse)));
+        assert!(send_hotkey("b", None).is_err());
+
+        let stopped = run(PlaybackState::Running);
+        send_hotkey("b", Some(F6)).unwrap();
+        stopped.request();
+        assert!(finish(true, Some(F6)).is_none());
+        send_hotkey("b", Some(F6)).unwrap();
+        run(PlaybackState::Running);
+        send_hotkey("b", Some(F6)).unwrap();
+        assert!(finish(false, Some(F6)).is_none());
+        send_hotkey("b", Some(F6)).unwrap();
+        run(PlaybackState::Stopping);
+        send_hotkey("b", Some(F6)).unwrap();
+        assert!(finish(true, Some(F6)).is_none());
+        assert_eq!(count(), 2);
+    }
+
+    #[test]
+    fn ending_a_held_run_releases_what_the_macro_holds() {
+        let ended = Arc::new(AtomicBool::new(false));
+        let mechanics = InjectedPlaybackMechanics::failing_on(usize::MAX);
+        let mut profile = MacroProfile::empty("held run");
+        profile.steps = vec![
+            key_down("Shift", 16),
+            InputStep::Wait {
+                id: "wait".into(),
+                enabled: true,
+                delay_ms: 0,
+                duration_ms: 60_000,
+            },
+            key_down("Never", 65),
+        ];
+        let release = ended.clone();
+        let user = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(60));
+            release.store(true, Ordering::SeqCst);
+        });
+        run_profile_with_mechanics(
+            profile,
+            PlaybackCancel::from_flag(ended),
+            Arc::new(AtomicBool::new(false)),
+            &mechanics,
+            |_| Ok(()),
+        )
+        .unwrap();
+        user.join().unwrap();
+        let calls = mechanics.calls.lock();
+        assert!(calls.iter().any(|call| call.starts_with("release")));
+        assert!(!calls.iter().any(|call| call.contains("Never")));
     }
 
     #[test]

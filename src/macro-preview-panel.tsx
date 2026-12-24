@@ -92,8 +92,9 @@ export function MacroPreviewPanel({ macro, onSelectStep, resetToken = 0 }: {
     {error && <p className="field-error" role="alert">Preview unavailable: {error} No native action was taken.</p>}
     {result && <>
       <p className="playback-help" role="status">Preview result: {statusLabels[result.status]}. {result.reason}</p>
+      {result.notes.map(note => <p className="inline-help" key={note}>{note}</p>)}
       <dl className="inspection-list"><div><dt>Scheduled total</dt><dd>{time(result.elapsedMs)}</dd></div><div><dt>Scheduled active time</dt><dd>{time(result.activeMs)}</dd></div>
-        <div><dt>Completed hypothetical runs</dt><dd>{result.completedRuns} of {result.configuredRuns}</dd></div><div><dt>Terminal hypothetical held inputs</dt><dd>{result.heldCount} (no cleanup sent or verified)</dd></div></dl>
+        <div><dt>Completed hypothetical runs</dt><dd>{result.completedRuns}{result.configuredRuns === null ? " (runs until stopped)" : ` of ${result.configuredRuns}`}</dd></div><div><dt>Terminal hypothetical held inputs</dt><dd>{result.heldCount} (no cleanup sent or verified)</dd></div></dl>
       {event && <section className="preview-event" aria-label="Current preview event">
         <h3>Event {cursor + 1} of {result.events.length}</h3>
         <p className="playback-help">Run {event.run}{event.stepIndex !== undefined ? ` · Step ${event.stepIndex + 1}` : ""} · {event.kind}</p>

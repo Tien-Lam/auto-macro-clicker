@@ -489,42 +489,44 @@ fn a_click_that_was_skipped_in_one_pass_is_decided_again_in_the_next() {
     assert_eq!(run.played(), "move move");
 }
 
+/// Records where each input goes. Only the step `down` moves to a matched place.
+struct Moves(RefCell<Vec<(String, (i32, i32))>>);
+impl PlaybackMechanics for Moves {
+    fn has_visual_condition(&self, step: &InputStep) -> bool {
+        step.id() == "down"
+    }
+    fn visual_outcome(
+        &self,
+        step: &InputStep,
+        _: bool,
+        _: &mut Variables,
+        _: &dyn Fn() -> bool,
+    ) -> Result<crate::condition_action::Decision, String> {
+        let mut decision: crate::condition_action::Decision =
+            crate::visual::Outcome::Continue {}.into();
+        decision.position = (step.id() == "down").then_some((70, 80));
+        Ok(decision)
+    }
+    fn focus(&self, _: &crate::model::TargetSpec) -> Result<(), String> {
+        Ok(())
+    }
+    fn dispatch(
+        &self,
+        _: &crate::model::TargetSpec,
+        step: &InputStep,
+        _: &dyn Fn() -> bool,
+    ) -> Result<bool, DispatchError> {
+        let input = (step.id().to_string(), step.position().unwrap());
+        self.0.borrow_mut().push(input);
+        Ok(true)
+    }
+    fn release(&self, _: &InputStep) -> Result<(), String> {
+        Ok(())
+    }
+}
+
 #[test]
 fn a_moved_press_loses_its_place_when_an_earlier_step_of_the_next_pass_releases_it() {
-    struct Moves(RefCell<Vec<(String, (i32, i32))>>);
-    impl PlaybackMechanics for Moves {
-        fn has_visual_condition(&self, step: &InputStep) -> bool {
-            step.id() == "down"
-        }
-        fn visual_outcome(
-            &self,
-            step: &InputStep,
-            _: bool,
-            _: &mut Variables,
-            _: &dyn Fn() -> bool,
-        ) -> Result<crate::condition_action::Decision, String> {
-            let mut decision: crate::condition_action::Decision =
-                crate::visual::Outcome::Continue {}.into();
-            decision.position = (step.id() == "down").then_some((70, 80));
-            Ok(decision)
-        }
-        fn focus(&self, _: &crate::model::TargetSpec) -> Result<(), String> {
-            Ok(())
-        }
-        fn dispatch(
-            &self,
-            _: &crate::model::TargetSpec,
-            step: &InputStep,
-            _: &dyn Fn() -> bool,
-        ) -> Result<bool, DispatchError> {
-            let input = (step.id().to_string(), step.position().unwrap());
-            self.0.borrow_mut().push(input);
-            Ok(true)
-        }
-        fn release(&self, _: &InputStep) -> Result<(), String> {
-            Ok(())
-        }
-    }
     let mouse = |id, kind, x| step(id, json!({"type": kind, "button": "left", "x": x, "y": x}));
     let place = (70, 80);
     let play = |steps: Vec<InputStep>| {
@@ -579,4 +581,33 @@ fn fixed_timing_does_not_slow_loops_and_variables() {
     let started = Instant::now();
     run.play().unwrap();
     assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn every_pass_draws_its_own_random_click_position() {
+    let mut profile = MacroProfile::empty("random");
+    profile.playback.random_radius_px = Some(1_000);
+    profile.steps = vec![
+        step("start", json!({"type": "loopStart", "count": 6})),
+        step(
+            "click",
+            json!({"type": "click", "button": "left", "clicks": 1, "x": 0, "y": 0}),
+        ),
+        step("end", json!({"type": "loopEnd"})),
+    ];
+    let mechanics = Moves(RefCell::default());
+    run_profile_with_mechanics(
+        profile,
+        PlaybackCancel::new(),
+        Arc::default(),
+        &mechanics,
+        |_| Ok(()),
+    )
+    .unwrap();
+    let places: Vec<_> = mechanics.0.into_inner().iter().map(|(_, at)| *at).collect();
+    assert_eq!(places.len(), 12);
+    assert!(places.chunks(2).all(|click| click[0] == click[1]));
+    // Two passes that run right after each other are not one double-click.
+    assert!(places.chunks(2).any(|click| click[0] != places[0]));
+    assert!(places[2] != places[0] || places[4] != places[2]);
 }

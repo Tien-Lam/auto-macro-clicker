@@ -453,8 +453,17 @@ export interface InactiveSchemaV1MacroSummary {
 
 export type TriggerSpec =
   | { kind: "manual" }
-  | { kind: "hotkey"; combo: string }
-  | { kind: "gamepadButton"; device?: string | null; button: string };
+  | { kind: "hotkey"; combo: string; mode?: TriggerMode }
+  | { kind: "gamepadButton"; device?: string | null; button: string; mode?: TriggerMode }
+  | { kind: "schedule"; schedule: TriggerSchedule };
+
+/** Left out when the trigger only starts the macro, as in version 1.1.0. */
+export type TriggerMode = "toggle" | "hold";
+
+export type TriggerSchedule =
+  | { kind: "every"; intervalMs: number }
+  /** A local 24-hour time such as "09:30". */
+  | { kind: "daily"; time: string };
 
 export type TimingMode = "recorded" | "fixed";
 
@@ -465,6 +474,14 @@ export interface PlaybackConfig {
   repeatDelayMs: number;
   timingMode: TimingMode;
   fixedStepDelayMs: number;
+  /** The settings below are left out when unset; see `run-settings.ts`. */
+  runUntilStopped?: boolean;
+  /** Click where the pointer is instead of at the recorded position. */
+  useCurrentPosition?: boolean;
+  /** The longest random extra wait before each new key or button press. */
+  randomDelayMs?: number;
+  /** The furthest a click can land from its position. */
+  randomRadiusPx?: number;
 }
 
 export type MouseButton = "left" | "right" | "middle" | "x1" | "x2";
@@ -744,6 +761,16 @@ export interface TriggerFired {
   source: string;
   generation: number;
   triggerRevision: number;
+  /** Pass back to `play_macro`, so that a release or second press can end the run. */
+  triggerRun?: number;
+}
+
+export interface ScheduleStatus {
+  revision: number;
+  /** A safety stop happened and the user has not allowed schedules since. */
+  paused: boolean;
+  /** The latest skipped start of each macro that has not started since. */
+  skips: Array<{ macroId: string; reason: string; skippedAt: string }>;
 }
 
 export interface EmergencyStopStatus {
@@ -769,6 +796,14 @@ export interface EmergencyStopHotkeyStatus {
   registered: boolean;
   error: string | null;
 }
+
+export type ScreenPickMode = "point" | "area" | "color";
+
+/** Desktop pixels, the same ones that steps and visual conditions use. */
+export type ScreenSelection =
+  | { kind: "point"; x: number; y: number }
+  | { kind: "area"; rect: { x: number; y: number; width: number; height: number } }
+  | { kind: "color"; x: number; y: number; red: number; green: number; blue: number };
 
 export interface SchemaV2UpgradeStatus {
   backupAvailable: boolean;

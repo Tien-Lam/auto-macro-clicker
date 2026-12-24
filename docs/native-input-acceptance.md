@@ -52,6 +52,20 @@ the run promptly, and that the time-out outcome runs when nothing appears. Repea
 once found and once skipped on time-out, and with a Global target and an offset past the
 edge of the display, which must be refused.
 
+Open the screen picker from a mouse step on a desktop with several displays, one
+at a negative position and with different scaling. Confirm that the app hides,
+both when it is maximized and when it is not, a double-click on the button does
+not act on the window behind the app,
+the instructions, magnifier and crosshair are readable on every display, and a
+picked point matches where playback then clicks. Pick a capture area for a
+visual condition and confirm the reference shows exactly that area. Pick a color for a color condition
+and for both colors of a bar condition, and confirm that Test finds them there. Repeat with the arrow keys,
+Tab and Enter only. Confirm that Esc, `Ctrl+Alt+Esc`, Alt+Tab and disconnecting a
+display each close the picker without changing the step, that the app window
+comes back in its earlier size (behind the other window after Alt+Tab), and that a held Enter or Esc does
+nothing to the step editor. The picker must refuse to open while a macro records
+or plays, and macro triggers must not start a run while it is open.
+
 These live checks are separate from deterministic matching, storage, scheduler,
 and mocked browser tests. An automated pass does not establish native-capture
 acceptance or change the existing Mac native-input build gate.
@@ -99,11 +113,22 @@ The generated `test-results/macos-platform-qa/matrix.json` records automated/sim
 - [ ] Run the same macro once.
 - [ ] Run the same macro with repeat count greater than one.
 - [ ] Run the same macro with a duration limit.
+- [ ] Create a simple clicker with a 10 ms interval that runs until stopped, over a disposable window. Press `Ctrl+Alt+Esc` while it clicks and confirm that it stops at once and leaves no button held. Repeat with Stop.
+- [ ] Run a clicker at the current pointer position while moving the mouse. Confirm that clicks follow the pointer, also when it moves slowly at a 10 ms interval, and that the run does not fail because of the movement. Run a click, scroll, click macro with this setting, move the mouse before the scroll, and confirm that the second click does not jump back. Select a target window, move the pointer off it, and confirm that the run stops without clicking another window.
+- [ ] Run a double-click clicker with a random wait and a random distance. Confirm that the application receives double-clicks, that the clicks stay within the distance, and that the pointer does not drift away while the mouse is still. Keep the mouse still for at least 5 minutes at a 10 ms interval, with a distance of 20 and of 300 pixels, because drift can begin late. Repeat with the pointer in a screen corner. With a window as the target, jump from it to another window at least 20 times during a run, with no random distance and with one larger than the jump, and confirm that the pointer is not pulled back, that the run stops, and how many presses and releases, if any, reach the other window. Repeat the case with a random distance at least 100 times.
 - [ ] Pause during an active wait and for longer than the configured duration limit; confirm no input occurs while paused and both the wait and duration resume from active time rather than expiring during the pause.
 - [ ] Trigger playback from a global hotkey.
 - [ ] Occupy one saved macro hotkey while leaving another available; restart the app and confirm the available hotkey still fires while the unavailable combo is reported in startup/status health.
 - [ ] Press a macro trigger immediately before `Ctrl+Alt+Esc` and confirm a delayed trigger event cannot restart playback after emergency stop.
 - [ ] Trigger playback from a gamepad button when relevant hardware is available.
+- [ ] Use a start and stop hotkey to start and stop a macro, then press it three times quickly. Confirm that a press while playback is stopping never starts a run. Repeat the stop while the macro holds Shift, Ctrl, Alt and Win in turn, with hotkeys with and without modifiers, and start it again with a tap half a second later.
+- [ ] Hold a hold-to-run hotkey, with and without modifiers, and release it while the macro holds another key. Repeat with a macro that sends the same key. Confirm that the run ends and nothing stays held.
+- [ ] For each hotkey mode, keep the key down past the end of a macro that types a key, and past an emergency stop. Confirm that nothing starts again until the key is released and pressed.
+- [ ] Hold a hold-to-run hotkey and save another macro. Confirm that the run ends and does not start again until the key is released and pressed.
+- [ ] Hold a hold-to-run gamepad button, release it, then repeat and disconnect the gamepad instead. Confirm that each run ends.
+- [ ] Run a macro whose last input is its own hotkey, once for each mode. Confirm that it does not start again. Send a start and stop hotkey in the middle of its own macro and confirm that the macro does not stop. Then end one macro with the plain start hotkey of another, with 0 ms and 80 ms before the key release, and confirm that the other macro starts after the first has finished. Confirm that it does not start if the first is stopped, or if the first sends other input after the hotkey. Let two such macros keep starting each other and confirm that one `Ctrl+Alt+Esc` stops both for good.
+- [ ] Let a schedule start a macro, then let it come due during another run and during a recording. Let two schedules come due at the same time, and let the computer sleep through a daily time. Confirm that those starts are skipped and shown.
+- [ ] Press `Ctrl+Alt+Esc` during a scheduled run, a toggled run and a held run. Confirm that each stops, that schedules stay paused after a restart, and that they run again only after they are allowed.
 - [ ] Use the current recording stop/discard controls during recording and confirm recording stops immediately.
 - [ ] Use the current playback stop control during playback and confirm playback stops immediately.
 - [ ] Confirm target/focus/permission failures advise refreshing and reselecting, manually foregrounding the intended window, matching privileges with a normal target, or uncovering/reviewing pointer coordinates as appropriate. They must not recommend Global as a bypass of selected-target protection.

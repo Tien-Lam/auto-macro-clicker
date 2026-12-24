@@ -2,7 +2,9 @@ import { parseJsonWithoutDuplicateFields, validateSchemaV2DraftCandidate } from 
 import { isEmergencyStopShortcut, parseShortcut, validateShortcutRegistration } from "./shortcut";
 import { combinedStepFields, isCombinedStep } from "./combined-steps";
 import { parseVisualPlan, storedVisualPlan } from "./visual-conditions";
+import { parseTriggerMode, parseTriggerSchedule } from "./trigger-options";
 import { SUPPORTED_GAMEPAD_BUTTONS, validateInputStep } from "./macro-utils";
+import { RUN_SETTING_FIELDS, parseRunSettings } from "./run-settings";
 import type { VisualPlan, VisualRect } from "./visual-conditions";
 import type { InputStep, InspectedSchemaV2MacroProfile, MacroProfile } from "./types";
 
@@ -23,13 +25,13 @@ export function editorConfiguration(profile: MacroProfile): EditorConfiguration 
   const { name, notes, target, trigger, playback } = profile;
   return structuredClone({ name, notes, target, trigger, playback });
 }
-/** A hotkey is briefly invalid while it is being typed. Keep the saved trigger
+/** A hotkey or schedule is briefly invalid while it is being typed. Keep the saved trigger
  *  in that case so every other edit to the macro stays recoverable. */
 export function recoverableConfiguration(draft: MacroProfile, source: MacroProfile): EditorConfiguration {
   const configuration = editorConfiguration(draft);
-  if (configuration.trigger.kind !== "hotkey") return configuration;
   try {
-    validateShortcutRegistration(configuration.trigger.combo, "windows");
+    if (configuration.trigger.kind === "hotkey") validateShortcutRegistration(configuration.trigger.combo, "windows");
+    if (configuration.trigger.kind === "schedule") parseTriggerSchedule(configuration.trigger.schedule);
     return configuration;
   } catch {
     return { ...configuration, trigger: structuredClone(source.trigger) };
@@ -40,8 +42,8 @@ export function recoverySourceRevision(value: unknown): string {
   return JSON.stringify(value, (_key, nested) => nested && typeof nested === "object" && !Array.isArray(nested)
     ? Object.fromEntries(Object.entries(nested).sort(([left], [right]) => left.localeCompare(right))) : nested);
 }
-function exact(value: unknown, keys: string[]): asserts value is Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).some((key) => !keys.includes(key)) || keys.some((key) => !Object.prototype.hasOwnProperty.call(value, key))) throw new Error("Unsupported recovery fields");
+function exact(value: unknown, keys: string[], optional: readonly string[] = []): asserts value is Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).some((key) => !keys.includes(key) && !optional.includes(key)) || keys.some((key) => !Object.prototype.hasOwnProperty.call(value, key))) throw new Error("Unsupported recovery fields");
 }
 function text(value: unknown, limit = 512): asserts value is string {
   if (typeof value !== "string" || value.length > limit) throw new Error("Invalid recovery text");
@@ -59,14 +61,19 @@ export function validateConfiguration(value: unknown): asserts value is EditorCo
     for (const field of ["exeName", "exePath", "processStartedAt", "title"]) text(target[field], 4096);
   } else if (target.kind !== "global") throw new Error("Unsupported recovered target");
   const trigger = value.trigger as Record<string, unknown>;
-  exact(trigger, trigger?.kind === "manual" ? ["kind"] : trigger?.kind === "hotkey" ? ["kind", "combo"] : ["kind", "device", "button"]);
+  const mode = trigger && "mode" in trigger ? ["mode"] : [];
+  exact(trigger, trigger?.kind === "manual" ? ["kind"] : trigger?.kind === "schedule" ? ["kind", "schedule"] : trigger?.kind === "hotkey" ? ["kind", "combo", ...mode] : ["kind", "device", "button", ...mode]);
+  parseTriggerMode(trigger);
   if (trigger.kind === "hotkey") { text(trigger.combo); if (isEmergencyStopShortcut(parseShortcut(trigger.combo, "windows"))) throw new Error("Ctrl+Alt+Esc is reserved for emergency stop"); }
   else if (trigger.kind === "gamepadButton") {
     if (trigger.device !== null) text(trigger.device);
     text(trigger.button);
     if (!SUPPORTED_GAMEPAD_BUTTONS.some((button) => button === trigger.button)) throw new Error("Unsupported recovered gamepad button");
-  } else if (trigger.kind !== "manual") throw new Error("Unsupported recovered trigger");
-  exact(value.playback, ["repeatCount", "durationMs", "initialDelayMs", "repeatDelayMs", "timingMode", "fixedStepDelayMs"]);
+  } else if (trigger.kind === "schedule") parseTriggerSchedule(trigger.schedule);
+  else if (trigger.kind !== "manual") throw new Error("Unsupported recovered trigger");
+  exact(value.playback, ["repeatCount", "durationMs", "initialDelayMs", "repeatDelayMs", "timingMode", "fixedStepDelayMs"], RUN_SETTING_FIELDS);
+  // A draft can hold an interval that is still being typed; saving checks it.
+  parseRunSettings(value.playback);
   integer(value.playback.repeatCount, 1, 4294967295);
   if (value.playback.durationMs !== null) integer(value.playback.durationMs, 1);
   for (const field of ["initialDelayMs", "repeatDelayMs", "fixedStepDelayMs"]) integer(value.playback[field]);

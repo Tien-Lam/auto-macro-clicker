@@ -7,11 +7,16 @@ export function MacroDiagnosticsPanel({ macro, onSelectStep }: {
   onSelectStep?: (stepId: string) => void;
 }) {
   const { findings, duration } = useMemo(() => analyzeMacroDiagnostics(macro), [macro]);
+  const total = duration.endless
+    ? "No end, runs until stopped"
+    : duration.longestTotalMs === duration.estimatedTotalMs
+      ? formatDiagnosticDuration(duration.estimatedTotalMs)
+      : `${formatDiagnosticDuration(duration.estimatedTotalMs)} to ${formatDiagnosticDuration(duration.longestTotalMs)}`;
   return <details className="visual-conditions macro-diagnostics">
     <summary>Pre-run diagnostics ({findings.length})</summary>
     <p className="playback-help">Advisory timeline checks only. These do not verify permissions, target availability, native delivery, or whether playback is safe on the current desktop.</p>
     <p className="inline-help">
-      Scheduled duration: {formatDiagnosticDuration(duration.estimatedTotalMs)}. Per run: {formatDiagnosticDuration(duration.perRunMs)}. Runs: {duration.repeatCount}.
+      Scheduled duration: {total}. Per run: {formatDiagnosticDuration(duration.perRunMs)}. Runs: {duration.repeatCount ?? "until stopped"}.
       {duration.stopAfterMs !== null && <> Stop-after cap: {formatDiagnosticDuration(duration.stopAfterMs)} of active playback.</>}
     </p>
     {findings.length === 0 && <p className="playback-help">No timeline issues detected. Runtime safety checks still apply.</p>}
