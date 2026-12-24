@@ -839,6 +839,14 @@ fn run_profile_inner<M: PlaybackMechanics>(
     let has_condition = |step: &InputStep| mechanics.has_visual_condition(step);
     let step_time = |step: &InputStep| match step {
         InputStep::Wait { duration_ms, .. } => *duration_ms,
+        InputStep::TypeText {
+            text,
+            char_delay_ms,
+            ..
+        } => char_delay_ms
+            .unwrap_or(DEFAULT_CHAR_DELAY_MS)
+            .saturating_mul(text.chars().count() as u64)
+            .saturating_add(planned_step_delay(&profile.playback, step)),
         _ => planned_step_delay(&profile.playback, step),
     };
 
@@ -852,9 +860,9 @@ fn run_profile_inner<M: PlaybackMechanics>(
             break;
         }
 
-        variation.begin_run();
         // Only a press that is still held continues into the next run.
         click = click.filter(|click| click.end.is_none());
+        variation.begin_run();
         let mut active_loops = ActiveLoops::default();
         let mut cursor = 0;
         while cursor < enabled_steps.len() {
@@ -864,20 +872,28 @@ fn run_profile_inner<M: PlaybackMechanics>(
                 break;
             }
 
+            click = click.filter(|click| click.end.is_none_or(|end| cursor <= end));
+            let skipped =
+                matches!(click, Some(ActiveClick { place: None, .. })) && step.position().is_some();
+            // The second press of a moved double-click is compared with the first
+            // one where that went, so that no random wait comes between them.
+            let at_click = click
+                .and_then(|click| click.place)
+                .and_then(|place| step.at_position(place));
+
             variation.begin_step(step);
             let planned_delay_ms = planned_step_delay(&profile.playback, step);
             let delay_ms = planned_delay_ms.saturating_add(variation.extra_delay(
-                step,
+                at_click.as_ref().unwrap_or(step),
                 planned_delay_ms,
                 clock.tick(paused.load(Ordering::SeqCst)),
-                !held_inputs.is_empty(),
+                skipped || !held_inputs.is_empty(),
             ));
             if !wait_with_controls(delay_ms, cancel.flag(), &paused, &mut clock, duration_limit) {
                 return Ok(());
             }
 
-            click = click.filter(|click| click.end.is_none_or(|end| cursor <= end));
-            if matches!(click, Some(ActiveClick { place: None, .. })) && step.position().is_some() {
+            if skipped {
                 cursor += 1;
                 continue;
             }
@@ -2557,6 +2573,41 @@ mod tests {
     }
 
     #[test]
+    fn random_waits_and_positions_keep_a_moved_double_click_together() {
+        let steps = double_click();
+        let mechanics = at_match(&steps[0]);
+        let mut profile = MacroProfile::empty("random at match");
+        profile.steps = steps;
+        profile.playback.repeat_count = Some(15);
+        profile.playback.random_delay_ms = Some(60);
+        profile.playback.random_radius_px = Some(20);
+        let mut presses = Vec::new();
+        run_profile_with_mechanics(
+            profile,
+            PlaybackCancel::new(),
+            Arc::new(AtomicBool::new(false)),
+            &mechanics,
+            |step| {
+                if let InputStep::MouseDown { x, y, .. } = step {
+                    presses.push((Instant::now(), (*x, *y)));
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        // Each run has the double-click at the match and one more click.
+        let mut gaps = Vec::new();
+        for run in presses.chunks(3) {
+            assert_eq!(run[0].1, run[1].1);
+            let (x, y) = (run[0].1 .0 - 500, run[0].1 .1 - 600);
+            assert!(x * x + y * y <= 400, "{x},{y} from the matched place");
+            gaps.push(run[1].0 - run[0].0);
+        }
+        gaps.sort();
+        assert!(gaps[7] < Duration::from_millis(15), "{gaps:?}");
+    }
+
+    #[test]
     fn a_slow_repeat_or_a_drag_from_the_same_spot_is_a_separate_action() {
         let place = (500, 600);
         for (between, release, together) in [(400, 21, true), (501, 21, false), (0, 301, false)] {
@@ -2581,6 +2632,24 @@ mod tests {
                 [(21, 1), (release, 1)]
             };
             assert_eq!(positions, [place, place, second[0], second[1]]);
+        }
+    }
+
+    #[test]
+    fn typing_during_a_click_counts_towards_the_double_click_time() {
+        for (characters, moved) in [("abcde", true), ("abcdefghijkl", false)] {
+            let steps = vec![
+                mouse("mouseDown", "left", 20),
+                type_text(characters, None),
+                mouse("mouseUp", "left", 20),
+                mouse("mouseDown", "left", 21),
+                mouse("mouseUp", "left", 21),
+            ];
+            let mechanics = at_match(&steps[0]);
+            let (result, positions) = checked_positions(steps, &mechanics, false);
+            result.unwrap();
+            let last = if moved { (500, 600) } else { (21, 1) };
+            assert_eq!(positions.last(), Some(&last), "{characters}");
         }
     }
 

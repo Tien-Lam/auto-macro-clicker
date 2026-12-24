@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { clickEnd, withMatchPosition, withWait, type VisualWait } from "../../src/condition-action";
+import { detectorKinds } from "../../src/detectors";
 import { createEmptyMacro, createInputStep } from "../../src/macro-utils";
 import { parseMacroBundleForMock, remapBundleEntry } from "../../src/macro-bundle";
 import { simulateMacroPreview } from "../../src/macro-preview";
@@ -42,6 +43,8 @@ describe("waiting and the matched place", () => {
       { matchPosition: centre, detector: { kind: "chance", percent: 50 } }, { matchPosition: centre, onMatch: stop }, { matchPosition: centre, onMismatch: go },
       { matchPosition: centre, wait: { ...wait, onTimeout: go } }, { matchPosition: centre, wait: { ...wait, until: "noMatch" }, onMatch: stop, onMismatch: go },
     ]) expect(() => plan({ ...rule, ...change }), JSON.stringify(change)).toThrow();
+    const area = { x: 0, y: 0, width: 9, height: 2 };
+    for (const kind of ["pixel", "bar"] as const) expect(() => plan({ ...rule, matchPosition: centre, detector: detectorKinds[kind].create!(area) }), kind).not.toThrow();
     expect(() => plan(withMatchPosition(rule, centre), "macos")).toThrow(/Windows only/);
     expect(() => plan(withWait(rule, wait), "macos")).not.toThrow();
   });
@@ -115,6 +118,22 @@ describe("preview of waiting and the matched place", () => {
     expect(simulateMacroPreview(double, plan({ ...rule, onMismatch: { kind: "skip" } }), { r: "mismatch" }).scenarioUnvisitedStepIds).toEqual(["a"]);
     const moved = simulateMacroPreview(double, plan(waiting), { r: "match" }).events.filter((event) => event.kind === "action");
     expect(moved.map((event) => event.description.includes("matched place"))).toEqual([true, true, true, true, true, false, false]);
+  });
+
+  it("ends a moved press at the step that releases it, and counts typing as time", () => {
+    const at = (type: InputStep["type"], id: string, x: number) => step(type, id, { x, y: 1 });
+    const places = (...steps: InputStep[]) => simulateMacroPreview(macro(...steps), plan(waiting), { r: "match" }).events
+      .filter((event) => event.kind === "action").map((event) => event.description.includes("matched place"));
+    expect(places(at("mouseDown", "a", 20), at("click", "b", 30), at("mouseMove", "c", 40))).toEqual([true, true, false]);
+    const typing = (text: string) => places(at("mouseDown", "a", 20), step("typeText", "t", { text }), at("mouseUp", "b", 20), at("mouseDown", "c", 21), at("mouseUp", "d", 21));
+    expect(typing("abcde")).toEqual([true, false, true, true, true]);
+    expect(typing("abcdefghijkl")).toEqual([true, false, true, false, false]);
+  });
+
+  it("cannot be combined with clicking at the current pointer position", () => {
+    const current = { ...profile, playback: { ...profile.playback, useCurrentPosition: true }, steps: profile.steps.filter((item) => item.type !== "mouseMove") };
+    expect(() => simulateMacroPreview(current, plan(waiting), { r: "match" })).toThrow(/matched place/);
+    expect(() => simulateMacroPreview(current, plan({ ...waiting, enabled: false }), {})).not.toThrow();
   });
 
   it("shows a click step at the matched place", () => {

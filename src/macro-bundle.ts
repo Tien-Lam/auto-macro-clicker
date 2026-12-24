@@ -4,9 +4,9 @@ import { combinedStepFields, isCombinedStep } from "./combined-steps";
 import { loopProblem } from "./flow-steps";
 import { validateInputStep } from "./macro-utils";
 import { parseJsonWithMetadata, validateIntegerLexemes, validateSchemaV2ImportForMock } from "./schema-v2-import-validation";
-import { conditionOutcomes, mapConditionOutcomes } from "./condition-action";
 import { RUN_SETTING_FIELDS, runSettingsError } from "./run-settings";
 import { parseTriggerMode, parseTriggerSchedule } from "./trigger-options";
+import { conditionOutcomes, mapConditionOutcomes } from "./condition-action";
 import type { InputStep, InspectedSchemaV2MacroProfile, MacroProfile, PlaybackConfig } from "./types";
 import { parseVisualPlan, validateVisualAttachments, type VisualPlan } from "./visual-conditions";
 

@@ -130,6 +130,7 @@ function validatePreviewInput(macro: DiagnosticMacro, rawPlan: VisualPlan, choic
   const plan = parseVisualPlan(rawPlan);
   if (plan.key.macroId !== macro.id || plan.key.platform !== (v2 ? macro.platform : "windows")) throw new Error("Preview visual plan belongs to another macro or platform.");
   validateVisualAttachments(plan, [...macro.steps]);
+  if (!v2 && macro.playback.useCurrentPosition && plan.rules.some(rule => rule.enabled && rule.matchPosition)) throw new Error("Clicking at the current pointer position cannot be combined with a condition that uses the matched place. Turn one of them off.");
   const rules = new Map(plan.rules.filter(rule => rule.enabled).map(rule => [rule.id, rule]));
   for (const [id, choice] of Object.entries(choices)) {
     const rule = rules.get(id);
@@ -196,7 +197,7 @@ export function simulateMacroPreview(macro: DiagnosticMacro, rawPlan: VisualPlan
   // Like native playback, a press that is moved or skipped takes the rest of its click with it.
   let click: { press: number; position: MatchPosition | null; end: number | undefined } | null = null;
   const enabledSteps = steps.map(({ step }) => step);
-  const stepTime = (step: Step) => step.type === "wait" ? step.durationMs : plannedDelayMs(step, macro.playback);
+  const stepTime = (step: Step) => step.type === "wait" ? step.durationMs : Number(waitsInsideStepMs(step)) + plannedDelayMs(step, macro.playback);
   const visited = new Set<string>();
   const config = macro.playback;
   const limit = config.durationMs ? BigInt(config.durationMs) : null;
@@ -355,7 +356,7 @@ export function simulateMacroPreview(macro: DiagnosticMacro, rawPlan: VisualPlan
         }
         emit("action", position && "x" in step ? `${stepTitle(step)} at ${describeMatchPosition(position)}, not at its stored position` : describe(step), elapsed, at);
         if (step.type === "mouseDown" && rule?.matchPosition) click = { press: cursor, position: rule.matchPosition, end: clickEnd(enabledSteps, cursor, (id) => rules.has(id), stepTime) };
-        else if (step.type === "mouseUp" && click?.end === undefined && !held.size) click = null;
+        else if (click?.end === undefined && ![...held.values()].some(({ identity }) => identity.startsWith("button:"))) click = null;
         const waits = waitsInsideStepMs(step);
         if (waits > 0n) {
           if (budget()) return finish("truncated", "Preview event budget reached while text is typed; later behavior is unknown.");

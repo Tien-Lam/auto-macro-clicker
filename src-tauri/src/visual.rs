@@ -3,7 +3,7 @@
 use crate::{
     condition_action::{Decision, MatchPosition, Wait},
     detectors::{image::ImageDetector, Detection, Detector},
-    model::{InputStep, TargetSpec},
+    model::{InputStep, PlaybackConfig, TargetSpec},
     schema_v2::{MacroPlatform, SchemaV2TargetSpec},
     variables::Variables,
 };
@@ -457,6 +457,21 @@ impl Plan {
                     ));
                 }
             }
+        }
+        Ok(())
+    }
+    /// Clicking at the current pointer position would silently ignore the match.
+    pub fn validate_playback(&self, playback: &PlaybackConfig) -> Result<(), String> {
+        if playback.use_current_position
+            && self
+                .rules
+                .iter()
+                .any(|r| r.enabled && r.match_position.is_some())
+        {
+            return Err(
+                "clicking at the current pointer position cannot be combined with a condition that uses the matched place; turn one of them off"
+                    .into(),
+            );
         }
         Ok(())
     }
@@ -942,6 +957,13 @@ mod tests {
             let result = plan.validate_match_positions(&step(json));
             assert_eq!(result.is_ok(), allowed, "{json}");
         }
+        let mut playback = PlaybackConfig::default();
+        plan.validate_playback(&playback).unwrap();
+        playback.use_current_position = true;
+        assert!(plan.validate_playback(&playback).is_err());
+        plan.rules[0].enabled = false;
+        plan.validate_playback(&playback).unwrap();
+        plan.rules[0].enabled = true;
         plan.key.platform = MacroPlatform::Macos;
         assert!(plan.validate().unwrap_err().contains("Windows only"));
     }

@@ -1570,6 +1570,7 @@ fn start_playback(
             .collect::<Vec<_>>(),
     )?;
     plan.validate_match_positions(&profile.steps)?;
+    plan.validate_playback(&profile.playback)?;
     plan.validate_flow(&profile.steps)?;
     let visual = visual::VisualExecution {
         plan,

@@ -1,7 +1,10 @@
 //! Finds a reference picture in a captured frame.
 //!
-//! The answer is the one an exhaustive scan gives: the first position, in rows
-//! from the top left, whose summed RGB difference is within the threshold.
+//! The answer is the one an exhaustive scan gives. The first position, in rows
+//! from the top left, whose summed RGB difference is within the threshold
+//! decides that the picture is there. A low threshold already accepts spots
+//! beside the picture, so the place is the most similar position that overlaps
+//! that first one.
 //! Most positions are ruled out without comparing their pixels. The difference
 //! between the colour sums of two areas is never more than the summed
 //! difference of their pixels, so the sums of a grid of tiles give a lower
@@ -14,6 +17,9 @@ use crate::visual::{MatchResult, Raster};
 /// screen that may have changed. Reaching it is an error, never a negative
 /// match.
 const MATCH_BUDGET: u64 = 4_000_000_000;
+/// Extra work to find the most similar place once there is a match, roughly
+/// one second. Reaching it keeps the best place so far: the picture was found.
+const PLACE_BUDGET: u64 = 400_000_000;
 /// Work between two cancellation checks during the comparisons.
 const CANCEL_INTERVAL: u64 = 65_536;
 /// The finest tiles are 4 to 7 pixels wide and high, or the whole reference
@@ -33,7 +39,14 @@ pub(crate) fn match_reference(
     threshold: u8,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<MatchResult, String> {
-    search(frame, reference, threshold, MATCH_BUDGET, cancelled)
+    search(
+        frame,
+        reference,
+        threshold,
+        MATCH_BUDGET,
+        PLACE_BUDGET,
+        cancelled,
+    )
 }
 
 fn search(
@@ -41,6 +54,7 @@ fn search(
     reference: &Raster,
     threshold: u8,
     budget: u64,
+    place_budget: u64,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<MatchResult, String> {
     let pixels = frame.rect.validate()?;
@@ -66,6 +80,8 @@ fn search(
         matcher.move_to_row(y, &work)?;
         for x in 0..=frame_picture.width - w {
             if let Some(error) = matcher.error_at(x, y, &mut work)? {
+                let first = Found { x, y, error };
+                let Found { x, y, error } = matcher.best_near(first, place_budget, &mut work)?;
                 return Ok(MatchResult {
                     matched: true,
                     similarity_percent: Some(100.0 - f64::from(error) * 100.0 / full_error as f64),
@@ -81,6 +97,13 @@ fn search(
         x: None,
         y: None,
     })
+}
+
+#[derive(Clone, Copy)]
+struct Found {
+    x: usize,
+    y: usize,
+    error: u32,
 }
 
 struct Work<'a> {
@@ -208,6 +231,41 @@ impl<'a> Matcher<'a> {
         }
         refine!(&self.finest);
         self.compare_pixels(x, y, bound, &self.row_bounds[..bound_rows], work)
+    }
+
+    /// The most similar position that overlaps `first`, the earliest of equals.
+    /// Every position before `first` is over the limit, so the scan goes on
+    /// from there, and each better position lowers the limit for the rest.
+    fn best_near(&mut self, first: Found, budget: u64, work: &mut Work) -> Result<Found, String> {
+        let (w, h) = (self.reference.width, self.reference.height);
+        let left = (first.x + 1).saturating_sub(w);
+        let right = (first.x + w - 1).min(self.frame.width - w);
+        let bottom = (first.y + h - 1).min(self.frame.height - h);
+        work.budget = work.done + budget;
+        let mut best = first;
+        for y in first.y..=bottom {
+            self.move_to_row(y, work)?;
+            let start = if y == first.y { first.x + 1 } else { left };
+            for x in start..=right {
+                if best.error == 0 {
+                    return Ok(best);
+                }
+                self.limit = best.error - 1;
+                match self.error_at(x, y, work) {
+                    Ok(Some(error)) => best = Found { x, y, error },
+                    Ok(None) => {}
+                    Err(error) => {
+                        work.check_cancelled()?;
+                        return if work.done > work.budget {
+                            Ok(best)
+                        } else {
+                            Err(error)
+                        };
+                    }
+                }
+            }
+        }
+        Ok(best)
     }
 
     /// Fine patterns can have the same tile sums and different pixels. With a
@@ -587,6 +645,7 @@ mod tests {
     fn exhaustive(frame: &Raster, reference: &Raster, threshold: u8) -> Option<(i32, i32, f64)> {
         let (f, r) = (Picture::new(frame), Picture::new(reference));
         let full = (255 * 3 * r.width * r.height) as u64;
+        let mut matches = Vec::new();
         for y in 0..=f.height - r.height {
             for x in 0..=f.width - r.width {
                 let mut error = 0u64;
@@ -601,15 +660,20 @@ mod tests {
                     }
                 }
                 if opaque && error * 100 <= (100 - u64::from(threshold)) * full {
-                    return Some((
-                        frame.rect.x + x as i32,
-                        frame.rect.y + y as i32,
-                        100.0 - error as f64 * 100.0 / full as f64,
-                    ));
+                    matches.push((x, y, error));
                 }
             }
         }
-        None
+        let &(first_x, first_y, _) = matches.first()?;
+        let (x, y, error) = matches
+            .into_iter()
+            .filter(|(x, y, _)| x.abs_diff(first_x) < r.width && y - first_y < r.height)
+            .min_by_key(|(_, _, error)| *error)?;
+        Some((
+            frame.rect.x + x as i32,
+            frame.rect.y + y as i32,
+            100.0 - error as f64 * 100.0 / full as f64,
+        ))
     }
 
     #[test]
@@ -754,7 +818,7 @@ mod tests {
         let frame = crop(&page(1), 0, 0, 480, 270);
         let missing = crop(&page(2), 700, 300, 64, 64);
         let positions = 417 * 207;
-        let result = search(&frame, &missing, 95, positions * 64 * 64 / 10, &|| false).unwrap();
+        let result = search(&frame, &missing, 95, positions * 64 * 64 / 10, 0, &|| false).unwrap();
         assert!(!result.matched);
 
         // The two phases of a checkerboard have equal tile sums everywhere.
@@ -770,6 +834,7 @@ mod tests {
             &checks(64, 64, 2),
             100,
             positions * 100,
+            0,
             &|| false,
         )
         .unwrap();
@@ -796,7 +861,65 @@ mod tests {
     fn an_exhausted_budget_is_an_error_not_a_mismatch() {
         let screen = page(1);
         let missing = crop(&page(2), 700, 300, 32, 32);
-        let error = search(&screen, &missing, 95, 100_000, &|| false).unwrap_err();
+        let error = search(&screen, &missing, 95, 100_000, 0, &|| false).unwrap_err();
         assert!(error.contains("budget exceeded"));
+    }
+
+    /// A picture of a button with a shaded face on a plain window.
+    fn button(frame: (usize, usize), at: (usize, usize), size: usize) -> Raster {
+        raster(frame.0, frame.1, |index| {
+            let (x, y) = (index % frame.0, index / frame.0);
+            if x < at.0 || y < at.1 || x >= at.0 + size || y >= at.1 + size {
+                return [240, 240, 240, 255];
+            }
+            let shade = ((x - at.0 + 2 * (y - at.1)) * 160 / (3 * size)) as u8;
+            [30 + shade, 90, 200 - shade, 255]
+        })
+    }
+
+    #[test]
+    fn a_low_threshold_still_gives_the_place_of_the_picture() {
+        let frame = button((200, 150), (90, 60), 32);
+        let reference = crop(&frame, 90, 60, 32, 32);
+        for threshold in [100, 95, 80, 60, 50] {
+            let result = match_reference(&frame, &reference, threshold, &|| false).unwrap();
+            assert_eq!(
+                (result.x, result.y, result.similarity_percent),
+                (Some(85), Some(70), Some(100.0)),
+                "{threshold}%"
+            );
+        }
+        // A picture further on, that does not overlap the first match, is not taken.
+        let mut two = button((200, 150), (20, 20), 32);
+        for (pixel, other) in two.rgba.chunks_exact_mut(4).zip(frame.rgba.chunks_exact(4)) {
+            if pixel[0] == 240 {
+                pixel.copy_from_slice(other);
+            } else {
+                pixel[1] += 9;
+            }
+        }
+        let result = match_reference(&two, &reference, 80, &|| false).unwrap();
+        assert_eq!((result.x, result.y), (Some(15), Some(30)));
+    }
+
+    #[test]
+    fn a_spent_place_budget_keeps_the_match_but_cancelling_does_not() {
+        let frame = button((200, 150), (90, 60), 32);
+        let reference = crop(&frame, 90, 60, 32, 32);
+        let result = search(&frame, &reference, 80, MATCH_BUDGET, 0, &|| false).unwrap();
+        assert!(result.matched);
+        assert!(result.similarity_percent.unwrap() >= 80.0);
+        let checks = Cell::new(0);
+        let count = |stop_at| {
+            checks.set(0);
+            let checks = &checks;
+            move || {
+                checks.set(checks.get() + 1);
+                checks.get() >= stop_at
+            }
+        };
+        match_reference(&frame, &reference, 80, &count(usize::MAX)).unwrap();
+        let last = checks.get();
+        assert!(match_reference(&frame, &reference, 80, &count(last)).is_err());
     }
 }

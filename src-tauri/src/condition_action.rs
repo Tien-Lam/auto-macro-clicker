@@ -461,5 +461,12 @@ mod tests {
             assert!(rule(refused.clone()).is_err(), "accepted {refused}");
         }
         rule(serde_json::json!({"matchPosition": at, "wait": wait("match", 1_000)})).unwrap();
+        let area = serde_json::json!({"kind": "region", "rect": {"x": 0, "y": 0, "width": 9, "height": 2}});
+        for detector in [
+            serde_json::json!({"kind": "pixel", "scope": area, "color": "#c80000", "tolerance": 10}),
+            serde_json::json!({"kind": "bar", "scope": area, "direction": "right", "color": "#c80000", "tolerance": 10, "comparison": "atMost", "percent": 50}),
+        ] {
+            rule(serde_json::json!({"matchPosition": at, "detector": detector})).unwrap();
+        }
     }
 }
