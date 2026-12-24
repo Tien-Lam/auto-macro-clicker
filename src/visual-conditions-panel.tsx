@@ -3,6 +3,7 @@ import { ConditionActionFields, outcomeLabels } from "./condition-action-fields"
 import { describeDetection, detectorKindList, detectorKinds, type Detection, type Detector, type DetectorKind } from "./detectors";
 import { DetectorEditor } from "./detectors/editor";
 import { invoke } from "./ipc";
+import { ScreenPickButton } from "./screen-picker";
 import { useSessionRecovery } from "./session-recovery-provider";
 import { useVisualConditionsDraft } from "./visual-condition-drafts";
 import { parseVisualPlan, storedVisualPlan, validateVisualAttachments } from "./visual-conditions";
@@ -23,6 +24,7 @@ export function VisualConditionsPanel({ macroKey, steps, target, disabled, emerg
   const rule = plan?.rules.find((item) => item.id === ruleId);
   const kind = rule?.detector.kind ?? newKind;
   const locked = disabled || busy || !plan;
+  const picker = platform === "windows" ? { disabled: locked, emergencyGeneration } : null;
   const stepNumbers = new Map(steps.map((step, index) => [step.id, index + 1]));
   const enabled = steps.filter((step) => step.enabled);
   const forward = enabled.slice(enabled.findIndex((step) => step.id === rule?.beforeStepId) + 1);
@@ -86,6 +88,9 @@ export function VisualConditionsPanel({ macroKey, steps, target, disabled, emerg
     {detectorKinds[kind].usesScreen && <fieldset disabled={locked} className="visual-fields">
       <legend>{kind === "image" ? "Reference capture area" : "Capture area"}</legend>
       <div className="two-column">{(["x", "y", "width", "height"] as const).map((field) => <label className="field" key={field}><span>{field === "x" || field === "y" ? `Capture ${field.toUpperCase()}` : `Capture ${field}`}</span><input type="number" min={field === "width" || field === "height" ? 1 : undefined} value={area[field]} onChange={(event) => updateDraft({ area: { ...area, [field]: Number(event.target.value) }, dirty: true })} /></label>)}</div>
+      {picker && <ScreenPickButton mode="area" {...picker} onPick={({ rect }) => updateDraft({ area: rect, dirty: true, status: rect.width * rect.height > 262144
+        ? "Area picked. A reference can have at most 262,144 pixels, so pick a smaller area to capture one, or use this area as search bounds."
+        : "Area picked. Keep it uncovered by this window while you capture or test." })} />}
       {platform === "macos" && <button className="secondary-button" type="button" onClick={() => void perform(async () => {
         const granted = await invoke<boolean>("visual_capture_permission", { request: true }); updateDraft({ status: granted ? "Screen-capture permission granted." : "Screen Recording access is not granted. Enable it in macOS settings and restart if requested." });
       })}>Request screen-capture permission</button>}
@@ -100,7 +105,7 @@ export function VisualConditionsPanel({ macroKey, steps, target, disabled, emerg
         {!enabled.some((step) => step.id === rule.beforeStepId) && <option value={rule.beforeStepId}>Missing or disabled step</option>}
         {enabled.map((step) => <option key={step.id} value={step.id}>Step {stepNumbers.get(step.id)}</option>)}
       </select></label>
-      <DetectorEditor detector={rule.detector} area={area} onChange={(detector) => patch({ detector })} />
+      <DetectorEditor detector={rule.detector} area={area} picker={picker} onChange={(detector) => patch({ detector })} />
       <p className="playback-help">{detectorKinds[rule.detector.kind].usesScreen ? "Search failures stop playback, regardless of mismatch behavior. " : ""}Conditions cannot run while a synthetic input is held.</p>
       <ConditionActionFields rule={rule} platform={platform} stepType={enabled.find((step) => step.id === rule.beforeStepId)?.type} onChange={(next) => updateRule(() => next)} />
       {(["onMatch", "onMismatch", "onTimeout"] as const).map((field) => <Fragment key={field}>{outcomeControl(outcomeLabels(rule)[field], field)}</Fragment>)}

@@ -46,6 +46,20 @@ the run promptly, and that the time-out outcome runs when nothing appears. Repea
 once found and once skipped on time-out, and with a Global target and an offset past the
 edge of the display, which must be refused.
 
+Open the screen picker from a mouse step on a desktop with several displays, one
+at a negative position and with different scaling. Confirm that the app hides,
+both when it is maximized and when it is not, a double-click on the button does
+not act on the window behind the app,
+the instructions, magnifier and crosshair are readable on every display, and a
+picked point matches where playback then clicks. Pick a capture area for a
+visual condition and confirm the reference shows exactly that area. Pick a color for a color condition
+and for both colors of a bar condition, and confirm that Test finds them there. Repeat with the arrow keys,
+Tab and Enter only. Confirm that Esc, `Ctrl+Alt+Esc`, Alt+Tab and disconnecting a
+display each close the picker without changing the step, that the app window
+comes back in its earlier size (behind the other window after Alt+Tab), and that a held Enter or Esc does
+nothing to the step editor. The picker must refuse to open while a macro records
+or plays, and macro triggers must not start a run while it is open.
+
 These live checks are separate from deterministic matching, storage, scheduler,
 and mocked browser tests. An automated pass does not establish native-capture
 acceptance or change the existing Mac native-input build gate.
@@ -98,6 +112,14 @@ The generated `test-results/macos-platform-qa/matrix.json` records automated/sim
 - [ ] Occupy one saved macro hotkey while leaving another available; restart the app and confirm the available hotkey still fires while the unavailable combo is reported in startup/status health.
 - [ ] Press a macro trigger immediately before `Ctrl+Alt+Esc` and confirm a delayed trigger event cannot restart playback after emergency stop.
 - [ ] Trigger playback from a gamepad button when relevant hardware is available.
+- [ ] Use a start and stop hotkey to start and stop a macro, then press it three times quickly. Confirm that a press while playback is stopping never starts a run. Repeat the stop while the macro holds Shift, Ctrl, Alt and Win in turn, with hotkeys with and without modifiers, and start it again with a tap half a second later.
+- [ ] Hold a hold-to-run hotkey, with and without modifiers, and release it while the macro holds another key. Repeat with a macro that sends the same key. Confirm that the run ends and nothing stays held.
+- [ ] For each hotkey mode, keep the key down past the end of a macro that types a key, and past an emergency stop. Confirm that nothing starts again until the key is released and pressed.
+- [ ] Hold a hold-to-run hotkey and save another macro. Confirm that the run ends and does not start again until the key is released and pressed.
+- [ ] Hold a hold-to-run gamepad button, release it, then repeat and disconnect the gamepad instead. Confirm that each run ends.
+- [ ] Run a macro whose last input is its own hotkey, once for each mode. Confirm that it does not start again. Send a start and stop hotkey in the middle of its own macro and confirm that the macro does not stop. Then end one macro with the plain start hotkey of another, with 0 ms and 80 ms before the key release, and confirm that the other macro starts after the first has finished. Confirm that it does not start if the first is stopped, or if the first sends other input after the hotkey. Let two such macros keep starting each other and confirm that one `Ctrl+Alt+Esc` stops both for good.
+- [ ] Let a schedule start a macro, then let it come due during another run and during a recording. Let two schedules come due at the same time, and let the computer sleep through a daily time. Confirm that those starts are skipped and shown.
+- [ ] Press `Ctrl+Alt+Esc` during a scheduled run, a toggled run and a held run. Confirm that each stops, that schedules stay paused after a restart, and that they run again only after they are allowed.
 - [ ] Use the current recording stop/discard controls during recording and confirm recording stops immediately.
 - [ ] Use the current playback stop control during playback and confirm playback stops immediately.
 - [ ] Confirm target/focus/permission failures advise refreshing and reselecting, manually foregrounding the intended window, matching privileges with a normal target, or uncovering/reviewing pointer coordinates as appropriate. They must not recommend Global as a bypass of selected-target protection.

@@ -29,6 +29,7 @@ import type {
   TargetWindow,
   TargetSelectionFailureKind,
   TargetSpec,
+  ScheduleStatus,
   TriggerFired,
   TriggerHealthStatus,
   TriggerSpec,
@@ -42,6 +43,8 @@ interface WindowsV1IpcStatusContract {
   recordingEvents: RecordingEvent[];
   playbackStatuses: PlaybackStatus[];
   triggerFired: TriggerFired;
+  scheduleTriggerFired: TriggerFired;
+  scheduleStatuses: ScheduleStatus[];
   emergencyStopStatus: EmergencyStopStatus;
   platformSafetyStopStatus: PlatformSafetyStopStatus;
   emergencyStopHotkeyStatuses: EmergencyStopHotkeyStatus[];
@@ -213,6 +216,25 @@ const typedStatusContract = {
     generation: 7,
     triggerRevision: 12,
   },
+  scheduleTriggerFired: {
+    macroId: "macro-1",
+    source: "schedule",
+    generation: 7,
+    triggerRevision: 12,
+    triggerRun: 3,
+  },
+  scheduleStatuses: [
+    { revision: 0, paused: true, skips: [] },
+    {
+      revision: 1,
+      paused: false,
+      skips: [{
+        macroId: "macro-1",
+        reason: "another macro was running or starting",
+        skippedAt: "2026-12-23T09:30:00Z",
+      }],
+    },
+  ],
   emergencyStopStatus: {
     hotkey: "Ctrl+Alt+Esc",
     generation: 8,
@@ -306,6 +328,10 @@ const typedStatusContract = {
     { kind: "manual" },
     { kind: "hotkey", combo: "Ctrl+Alt+P" },
     { kind: "gamepadButton", device: null, button: "South" },
+    { kind: "hotkey", combo: "F6", mode: "toggle" },
+    { kind: "gamepadButton", device: null, button: "South", mode: "hold" },
+    { kind: "schedule", schedule: { kind: "every", intervalMs: 60_000 } },
+    { kind: "schedule", schedule: { kind: "daily", time: "09:30" } },
   ],
   targets: [
     { kind: "global" },

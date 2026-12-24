@@ -3,6 +3,7 @@ import { normalizeLibraryTags } from "./library-organization";
 import { combinedStepFields, isCombinedStep } from "./combined-steps";
 import { validateInputStep } from "./macro-utils";
 import { parseJsonWithMetadata, validateIntegerLexemes, validateSchemaV2ImportForMock } from "./schema-v2-import-validation";
+import { parseTriggerMode, parseTriggerSchedule } from "./trigger-options";
 import type { InputStep, InspectedSchemaV2MacroProfile, MacroProfile } from "./types";
 import { conditionOutcomes, mapConditionOutcomes } from "./condition-action";
 import { parseVisualPlan, validateVisualAttachments, type VisualPlan } from "./visual-conditions";
@@ -54,7 +55,17 @@ export function validateBundleMetadata(value: unknown): LibraryEntryMetadata {
 async function validateV1Macro(value: Record<string, unknown>) {
   exact(value, ["schemaVersion", "id", "name", "target", "trigger", "playback", "steps", "notes", "createdAt", "updatedAt"]);
   const target = record(value.target);
-  const trigger = record(value.trigger);
+  let trigger = record(value.trigger);
+  // The strict v2 check below knows only the options that version 1.1.0 had.
+  if (trigger.kind === "schedule") {
+    exact(trigger, ["kind", "schedule"]);
+    parseTriggerSchedule(trigger.schedule);
+    trigger = { kind: "manual" };
+  } else if ((trigger.kind === "hotkey" || trigger.kind === "gamepadButton") && "mode" in trigger) {
+    parseTriggerMode(trigger);
+    const { mode: _mode, ...started } = trigger;
+    trigger = started;
+  }
   const playback = record(value.playback);
   if (!Array.isArray(value.steps)) throw new Error("Macro steps must be an array.");
   const converted = [];

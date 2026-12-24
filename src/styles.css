@@ -417,6 +417,27 @@ h2 {
   grid-template-columns: minmax(0, 1fr) 340px;
 }
 
+.workspace:has(> .schedule-notice) {
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.capability-alert.schedule-notice {
+  grid-column: 1 / -1;
+  flex-direction: row;
+  align-items: center;
+  margin: 10px 14px 0;
+  overflow-wrap: anywhere;
+}
+
+.schedule-notice > div {
+  max-height: 96px;
+  overflow-y: auto;
+}
+
+.schedule-notice p {
+  margin: 0;
+}
+
 .inactive-workspace {
   display: flex;
   min-width: 0;
@@ -1135,6 +1156,10 @@ h2 {
   padding: 3px;
 }
 
+.segmented-pairs {
+  grid-template-columns: repeat(2, 1fr);
+}
+
 .playback-help {
   margin: -2px 0 10px;
   color: var(--text-muted);
@@ -1497,6 +1522,12 @@ textarea:focus-visible,
   grid-template-columns: repeat(4, minmax(92px, 1fr));
   align-items: end;
   gap: 10px;
+}
+
+.screen-picker {
+  display: grid;
+  grid-column: span 2;
+  gap: 6px;
 }
 
 .step-editor-wide {
