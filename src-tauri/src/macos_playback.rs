@@ -169,6 +169,16 @@ struct PlaybackState {
     held: Vec<HeldInput>,
 }
 
+pub(crate) struct StopRequest<'a> {
+    state: &'a Mutex<PlaybackState>,
+}
+
+impl Drop for StopRequest<'_> {
+    fn drop(&mut self) {
+        self.state.lock().stop_requests -= 1;
+    }
+}
+
 pub(crate) struct MacosPlaybackCore<A> {
     adapter: A,
     state: Mutex<PlaybackState>,
@@ -237,22 +247,43 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
         drop(start_gate);
 
         let result = self.execute_inner(profile, &control, visual);
-        let cleanup = {
-            let _cleanup = self.cleanup_gate.lock();
-            self.release_all()
+        let cleanup = if self.finish_for_stop_request() {
+            Ok(())
+        } else {
+            let cleanup = {
+                let _cleanup = self.cleanup_gate.lock();
+                self.release_all()
+            };
+            self.finish(&mut self.state.lock());
+            cleanup
         };
-        {
-            let mut state = self.state.lock();
-            state.running = false;
-            state.active_cancel = None;
-            self.stopped.notify_all();
-        }
         match (result, cleanup) {
             (Ok(()), Ok(())) => Ok(()),
             (Err(error), Ok(())) => Err(error),
             (Ok(()), Err(cleanup)) => Err(cleanup),
             (Err(error), Err(cleanup)) => Err(format!("{error}; {cleanup}")),
         }
+    }
+
+    /// Ends the run without releasing held input when a stop or shutdown waits for
+    /// it, because each of them releases everything itself afterwards. They can
+    /// wait on the main thread, where a release from this worker would have to run
+    /// and could only time out. Deciding and ending under one lock means that a
+    /// later request cannot be missed.
+    fn finish_for_stop_request(&self) -> bool {
+        let mut state = self.state.lock();
+        if state.stop_requests == 0 && !state.shutting_down {
+            return false;
+        }
+        state.cleanup_unverified = !state.held.is_empty();
+        self.finish(&mut state);
+        true
+    }
+
+    fn finish(&self, state: &mut PlaybackState) {
+        state.running = false;
+        state.active_cancel = None;
+        self.stopped.notify_all();
     }
 
     pub(crate) fn retry_cleanup(&self) -> Result<(), String> {
@@ -267,7 +298,7 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
         // Count the request before waiting for another stop owner. A run cannot
         // start in the handoff between concurrent UI, emergency, or lifecycle
         // stop sources.
-        self.state.lock().stop_requests += 1;
+        let _request = self.request_stop();
         let _stop = self.stop_gate.lock();
         let active_cancel = self.state.lock().active_cancel.clone();
         if let Some(cancel) = active_cancel {
@@ -283,19 +314,26 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
             self.stopped.wait(&mut state);
         }
         drop(state);
-        let cleanup = {
-            let _cleanup = self.cleanup_gate.lock();
-            self.release_all()
-        };
-        let mut state = self.state.lock();
-        state.stop_requests -= 1;
-        cleanup
+        let _cleanup = self.cleanup_gate.lock();
+        self.release_all()
+    }
+
+    /// Announces a stop until the guard is dropped. Take it before cancelling a run
+    /// in any other way, and call `cancel_and_wait` while holding it: the run then
+    /// leaves the release of held input to that call.
+    pub(crate) fn request_stop(&self) -> StopRequest<'_> {
+        self.state.lock().stop_requests += 1;
+        StopRequest { state: &self.state }
+    }
+
+    /// Announces the shutdown. Call it before cancelling a run in any other way, and
+    /// `shutdown` afterwards, which releases held input.
+    pub(crate) fn begin_shutdown(&self) {
+        self.state.lock().shutting_down = true;
     }
 
     pub(crate) fn shutdown(&self) -> Result<(), String> {
-        let mut state = self.state.lock();
-        state.shutting_down = true;
-        drop(state);
+        self.begin_shutdown();
         let _stop = self.stop_gate.lock();
         let active_cancel = self.state.lock().active_cancel.clone();
         if let Some(cancel) = active_cancel {
@@ -1568,6 +1606,99 @@ mod tests {
             .events()
             .iter()
             .any(|event| event.starts_with("post:")));
+        assert_eq!(core.cleanup_state(), CleanupState::Verified);
+    }
+
+    /// Plays a macro that holds a key and then waits, until the key is held.
+    fn hold_key_in_worker(
+        core: &Arc<MacosPlaybackCore<ObserverAdapter>>,
+        generation: &Arc<AtomicU64>,
+    ) -> std::thread::JoinHandle<Result<(), String>> {
+        let mut candidate = profile(
+            window_target(),
+            vec![
+                key_step("keyDown", "down", 0, "A"),
+                key_step("keyDown", "later", 1, "S"),
+            ],
+        );
+        let SchemaV2InputStep::KeyDown { delay_ms, .. } = &mut candidate.steps[1] else {
+            unreachable!()
+        };
+        *delay_ms = crate::schema_v2::JsonSafeU64::new(60_000).unwrap();
+        let worker_core = core.clone();
+        let worker_generation = generation.clone();
+        let worker = std::thread::spawn(move || {
+            worker_core.execute(
+                &candidate,
+                control(worker_generation, Arc::new(AtomicBool::new(false))),
+            )
+        });
+        while core
+            .state
+            .lock()
+            .held
+            .iter()
+            .all(|held| held.phase != HeldPhase::Held)
+        {
+            std::thread::yield_now();
+        }
+        worker
+    }
+
+    #[test]
+    fn an_announced_stop_or_shutdown_releases_held_input_on_its_own_thread() {
+        type Finish = fn(&MacosPlaybackCore<ObserverAdapter>) -> Result<(), String>;
+        type Announce = fn(&MacosPlaybackCore<ObserverAdapter>) -> Option<StopRequest<'_>>;
+        let cases: [(Announce, Finish); 2] = [
+            (
+                |core| Some(core.request_stop()),
+                |core| core.cancel_and_wait(),
+            ),
+            (
+                |core| {
+                    core.begin_shutdown();
+                    None
+                },
+                |core| core.shutdown(),
+            ),
+        ];
+        for (announce, finish) in cases {
+            let adapter = ObserverAdapter::new(topology(1));
+            let core = Arc::new(MacosPlaybackCore::new(adapter.clone()));
+            let generation = Arc::new(AtomicU64::new(1));
+            let worker = hold_key_in_worker(&core, &generation);
+
+            let request = announce(&core);
+            // The run ends before the stop itself starts to wait for it.
+            generation.store(2, Ordering::SeqCst);
+            let _ = worker.join().unwrap();
+            let released = |adapter: &ObserverAdapter| {
+                adapter
+                    .events()
+                    .iter()
+                    .filter(|event| event.as_str() == "cleanup:key:0:up")
+                    .count()
+            };
+            assert_eq!(released(&adapter), 0);
+            assert_eq!(core.cleanup_state(), CleanupState::CleanupUnverified);
+
+            finish(&core).unwrap();
+            drop(request);
+            assert_eq!(released(&adapter), 1);
+            assert_eq!(core.cleanup_state(), CleanupState::Verified);
+            assert_eq!(core.state.lock().stop_requests, 0);
+        }
+    }
+
+    #[test]
+    fn a_run_that_nobody_stops_releases_held_input_itself() {
+        let adapter = ObserverAdapter::new(topology(1));
+        let core = Arc::new(MacosPlaybackCore::new(adapter.clone()));
+        let generation = Arc::new(AtomicU64::new(1));
+        let worker = hold_key_in_worker(&core, &generation);
+        generation.store(2, Ordering::SeqCst);
+        let _ = worker.join().unwrap();
+        assert_eq!(adapter.events().last().unwrap(), "cleanup:key:0:up");
         assert_eq!(core.cleanup_state(), CleanupState::Verified);
     }
 
