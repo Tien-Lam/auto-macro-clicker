@@ -65,7 +65,8 @@ function parseForm(form: Form): SimpleClicker {
 }
 
 /** Creates and edits an ordinary macro that clicks one place at an interval. */
-export function SimpleClickerPanel({ selected, disabled, onCreate, onUpdate }: {
+export function SimpleClickerPanel({ macos, selected, disabled, onCreate, onUpdate }: {
+  macos: boolean;
   selected: MacroProfile | null;
   disabled: boolean;
   onCreate: (clicker: SimpleClicker) => Promise<void>;
@@ -97,6 +98,12 @@ export function SimpleClickerPanel({ selected, disabled, onCreate, onUpdate }: {
       <span>{label}</span>
       <input type="number" min={min} max={max} step="1" value={form[field]} onChange={(event) => patch({ [field]: event.target.value })} />
     </label>;
+
+  // Mac macros cannot follow the pointer or run until stopped, and need a recorded screen position.
+  if (macos) return <details className="simple-clicker-panel">
+    <summary>Simple clicker</summary>
+    <p className="playback-help">The simple clicker is not available on a Mac yet. Record the clicks in a macro instead.</p>
+  </details>;
 
   return <details className="simple-clicker-panel">
     <summary>Simple clicker</summary>

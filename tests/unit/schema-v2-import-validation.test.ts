@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import macosFixture from "../../src-tauri/tests/fixtures/schema-v2-macos-profile.json";
 import unknownFixture from "../../src-tauri/tests/fixtures/schema-v2-unknown-import.json";
 import windowsFixture from "../../src-tauri/tests/fixtures/schema-v2-windows-profile.json";
+import { createEmptyMacosMacro } from "../../src/macro-utils";
 import {
   parseJsonWithoutDuplicateFields,
   validateSchemaV2ImportForMock,
@@ -165,5 +166,14 @@ describe("browser schema v2 import validation", () => {
         raw.replace('"delayMs":0', '"delayMs":9007199254740990.5'),
       ),
     ).rejects.toThrow("unsigned integer JSON token");
+  });
+});
+
+it("accepts a new empty Mac macro", async () => {
+  const profile = createEmptyMacosMacro("Macro 1");
+  await expect(validateSchemaV2ImportForMock(JSON.stringify(profile))).resolves.toMatchObject({
+    platform: "macos",
+    id: profile.id,
+    name: "Macro 1",
   });
 });

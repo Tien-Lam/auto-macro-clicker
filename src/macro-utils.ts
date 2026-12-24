@@ -1,5 +1,7 @@
+import { schemaV2JsonSafeU64, schemaV2U32 } from "./types";
 import type {
   InputStep,
+  InspectedSchemaV2MacroProfile,
   MacroProfile,
   MouseButton,
   PlaybackConfig,
@@ -60,6 +62,32 @@ export function createEmptyMacro(name = "New macro"): MacroProfile {
     target: { kind: "global" },
     trigger: { kind: "manual" },
     playback: defaultPlayback(),
+    steps: [],
+    notes: "",
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+/** An empty Mac macro. Macs cannot store the Windows format of `createEmptyMacro`. */
+export function createEmptyMacosMacro(name = "New macro"): InspectedSchemaV2MacroProfile {
+  const now = new Date().toISOString();
+  return {
+    schemaVersion: 2,
+    platform: "macos",
+    id: crypto.randomUUID(),
+    name,
+    // Run stays off until the user chooses a window.
+    target: { kind: "global", platform: "macos" },
+    trigger: { kind: "manual" },
+    playback: {
+      repeatCount: schemaV2U32(1),
+      durationMs: null,
+      initialDelayMs: schemaV2JsonSafeU64(0),
+      repeatDelayMs: schemaV2JsonSafeU64(0),
+      timingMode: "recorded",
+      fixedStepDelayMs: schemaV2JsonSafeU64(0),
+    },
     steps: [],
     notes: "",
     createdAt: now,

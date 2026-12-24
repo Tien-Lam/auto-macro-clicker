@@ -1987,3 +1987,32 @@ test("an invalid draft keeps the last version that could be recovered", async ({
   await expect(page.getByText(/recovery could not be updated/)).toBeVisible();
   expect(await stored()).toContain("Keep these notes");
 });
+
+test("creates, records and runs a new macro on a Mac", async ({ page }) => {
+  await page.goto("/?mockPlatform=macos&mockMacTargets=1&mockLocalDevelopment=1");
+  await page.getByRole("button", { name: "Create macro" }).click();
+  await expect(page.getByRole("heading", { name: "Macro 1" })).toBeVisible();
+  await expect(page.locator(".status-bar")).toContainText("Macro 1 created");
+  await page.getByRole("button", { name: "Create macro" }).click();
+  await expect(page.getByRole("heading", { name: "Macro 2" })).toBeVisible();
+
+  const run = page.getByRole("button", { name: "Run", exact: true });
+  await expect(run).toBeDisabled();
+  const target = page.getByRole("combobox", { name: "Mac target window" });
+  const window = await target.locator("option", { hasText: "Editor · Window 1" }).getAttribute("value");
+  await target.selectOption(window!);
+  await expect(run).toBeEnabled();
+  await page.getByRole("button", { name: "Record", exact: true }).click();
+  await page.getByRole("button", { name: "Stop recording" }).click();
+  await expect(run).toBeEnabled();
+  await run.click();
+  await expect(page.locator(".status-bar")).toContainText("Playback: running");
+});
+
+test("says that the simple clicker is not available on a Mac", async ({ page }) => {
+  await page.goto("/?mockPlatform=macos");
+  const panel = page.locator(".simple-clicker-panel");
+  await panel.locator("summary").click();
+  await expect(panel).toContainText("not available on a Mac yet");
+  await expect(panel.getByRole("button")).toHaveCount(0);
+});
