@@ -252,6 +252,8 @@ impl FinalCandidateRuntime {
     }
 
     pub(crate) fn stop_playback(&self) -> Result<PlaybackStatus, String> {
+        // Before the cancellation, so that the worker leaves held input to this call.
+        let _stopping = self.inner.playback.request_stop();
         self.inner
             .playback_owner
             .lock()
@@ -474,6 +476,10 @@ impl FinalCandidateRuntime {
             let _ = self.emit_recording_status();
             Ok((true, false))
         }
+    }
+
+    pub(crate) fn begin_shutdown(&self) {
+        self.inner.playback.begin_shutdown();
     }
 
     pub(crate) fn shutdown(&self) -> Result<(), String> {

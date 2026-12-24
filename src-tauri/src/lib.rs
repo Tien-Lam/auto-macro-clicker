@@ -630,6 +630,10 @@ impl AppState {
 
     fn shutdown(&self) -> Result<(), String> {
         self.shutting_down.store(true, Ordering::SeqCst);
+        // The new generation ends a run at once. Announce the shutdown first, so that
+        // the run does not wait for this thread to release its held input.
+        #[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
+        self.final_candidate.begin_shutdown();
         advance_shutdown_safety_generation(
             &self.emergency_signal_epoch,
             &self.emergency_generation,
