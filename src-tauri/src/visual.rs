@@ -389,6 +389,9 @@ impl Plan {
                 );
             }
             rule.detector.validate()?;
+            if rule.detector.windows_only() && self.key.platform != MacroPlatform::Windows {
+                return Err("conditions that read text need Windows".into());
+            }
             rule.validate_action()?;
             if rule.match_position.is_some() && self.key.platform != MacroPlatform::Windows {
                 return Err("using the matched place is available on Windows only".into());
@@ -904,6 +907,51 @@ mod tests {
             (r#""tolerance""#, r#""emptyColor":null,"tolerance""#),
         ] {
             assert!(!accepted(&with(&bar.replace(from, to))), "{to}");
+        }
+    }
+    #[test]
+    fn text_and_number_rules_keep_their_exact_form_and_refuse_anything_else() {
+        let with =
+            |detector: &str| chance_plan().replace(r#"{"kind":"chance","percent":30}"#, detector);
+        let accepted = |text: &str| {
+            serde_json::from_str::<Plan>(text).is_ok_and(|plan| plan.validate().is_ok())
+        };
+        const TEXT: &str =
+            r#"{"kind":"text","scope":{"kind":"window"},"text":"Bag full","wholeWords":true}"#;
+        const NUMBER: &str = r#"{"kind":"number","scope":{"kind":"region","rect":{"x":-5,"y":10,"width":90,"height":20}},"decimalMark":"point","comparison":"atLeast","value":-12.5}"#;
+        let second = NUMBER.replace(r#""decimalMark""#, r#""position":2,"decimalMark""#);
+        for detector in [TEXT, NUMBER, &second] {
+            let text = with(detector);
+            assert!(accepted(&text), "{text}");
+            let plan: Plan = serde_json::from_str(&text).unwrap();
+            assert_eq!(serde_json::to_string(&plan).unwrap(), text);
+            assert!(!accepted(&text.replace(r#""windows""#, r#""macos""#)));
+            // A variable can keep what was read, and a mouse action can use the place.
+            let mut plan = plan;
+            plan.rules[0].store_as = Some("seen".into());
+            plan.rules[0].match_position =
+                serde_json::from_str(r#"{"offsetX":0,"offsetY":0}"#).unwrap();
+            plan.validate().unwrap();
+        }
+        for (detector, from, to) in [
+            (TEXT, r#""Bag full""#, r#"" ""#),
+            (TEXT, r#""wholeWords":true"#, r#""wholeWords":null"#),
+            (
+                TEXT,
+                r#""wholeWords":true"#,
+                r#""wholeWords":true,"future":1"#,
+            ),
+            (NUMBER, r#""region""#, r#""location""#),
+            (NUMBER, r#""atLeast""#, r#""near""#),
+            (NUMBER, r#""point""#, r#""either""#),
+            (NUMBER, "-12.5", r#""-12.5""#),
+            (NUMBER, "-12.5", "2e15"),
+            (NUMBER, "-12.5", r#"1,"future":1"#),
+            (&second, r#""position":2"#, r#""position":0"#),
+            (&second, r#""position":2"#, r#""position":100"#),
+            (&second, r#""position":2"#, r#""position":null"#),
+        ] {
+            assert!(!accepted(&with(&detector.replace(from, to))), "{to}");
         }
     }
     #[test]

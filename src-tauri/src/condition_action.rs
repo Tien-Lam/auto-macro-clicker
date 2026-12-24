@@ -218,6 +218,7 @@ impl Rule {
             skip_whole_click: self.wait.is_some() || self.match_position.is_some(),
             ..outcome.clone().into()
         };
+        let mut gone_once = false;
         loop {
             let detection = evaluate()?;
             if cancelled() {
@@ -231,11 +232,17 @@ impl Rule {
                 (Detection::Matched { .. }, WaitUntil::Match)
                     | (Detection::NotMatched { .. }, WaitUntil::NoMatch)
             ) {
-                return self.decision(detection, &decided);
+                // One overlooked reading must not count as gone.
+                if gone_once || wait.until == WaitUntil::Match || !self.detector.can_overlook() {
+                    return self.decision(detection, &decided);
+                }
+                gone_once = true;
+            } else {
+                gone_once = false;
             }
             let limit = Duration::from_millis(wait.timeout_ms.into());
             let remaining = limit.saturating_sub(started.elapsed());
-            if remaining.is_zero() {
+            if remaining.is_zero() && !gone_once {
                 return match detection {
                     Detection::Unreadable { reason } => Err(reason),
                     detection => Ok(Decision {
@@ -246,6 +253,11 @@ impl Rule {
             }
             // The last check happens when the time limit is reached.
             let interval = Duration::from_millis(wait.interval_ms.into()).min(remaining);
+            let interval = if gone_once {
+                interval.max(Duration::from_millis(MIN_INTERVAL_MS.into()))
+            } else {
+                interval
+            };
             let next_check = Instant::now() + interval;
             loop {
                 if cancelled() {
@@ -371,6 +383,36 @@ mod tests {
             run(&vanish, vec![matched(None), unreadable(), NOT_MATCHED]),
             (Ok(after_wait(Outcome::Continue {})), 3)
         );
+    }
+    #[test]
+    fn words_are_gone_only_after_two_checks_in_a_row() {
+        let vanish = |timeout| {
+            rule(serde_json::json!({
+                "detector": {"kind": "text", "scope": {"kind": "screen"}, "text": "Loading", "wholeWords": true},
+                "wait": wait("noMatch", timeout),
+                "onMatch": {"kind": "stop"}, "onMismatch": {"kind": "continue"},
+            }))
+            .unwrap()
+        };
+        let answers = vec![
+            matched(None),
+            NOT_MATCHED,
+            matched(None),
+            NOT_MATCHED,
+            unreadable(),
+            NOT_MATCHED,
+        ];
+        assert_eq!(
+            run(&vanish(60_000), answers),
+            (Ok(after_wait(Outcome::Continue {})), 7)
+        );
+        // The second check may come just after the time limit.
+        assert_eq!(
+            run(&vanish(1), vec![NOT_MATCHED]),
+            (Ok(after_wait(Outcome::Continue {})), 2)
+        );
+        let (result, _) = run(&vanish(1), vec![NOT_MATCHED, matched(None)]);
+        assert_eq!(result, Ok(after_wait(Outcome::Skip {})));
     }
     #[test]
     fn running_out_of_time_has_its_own_outcome_unless_the_last_check_could_not_tell() {

@@ -44,6 +44,8 @@ object instead, whose `kind` decides its other fields:
 | `variable` | `name`, `comparison`, `value` | the variable compares that way with the value |
 | `pixel` | `scope`, `color`, `tolerance` | a visible pixel in the scope is within the tolerance of the color |
 | `bar` | `scope`, `direction`, `color`, optional `emptyColor`, `tolerance`, `comparison`, `percent` | the filled percentage is `atLeast` or `atMost` the given one |
+| `text` | `scope`, `text`, `wholeWords` | the words are read in the scope |
+| `number` | `scope`, optional `position`, `decimalMark`, `comparison`, `value` | the number compares with `value` as asked |
 
 Colors are written as `#rrggbb` in lowercase. A tolerance from 0–255 is the most
 that red, green and blue may each differ. A `pixel` location scope is one point, so
@@ -62,6 +64,25 @@ over the bar goes unnoticed and can make the level read too low. With `emptyColo
 showing that color from its start reads 0%, and a cover in any other color is
 unreadable once it hides more than that 10%. A cover in the empty color cannot be told from an empty bar. The two
 colors must differ, and a pixel within reach of both belongs to the nearer one.
+
+Text is read on the PC and only on Windows; a macOS entry with either kind is
+refused. The match is the rectangle around the words or the number, in desktop
+pixels.
+
+`text` holds 1–200 English letters, digits and common symbols on one line, and
+its scope is never a location. Letter case, spaces and the kind of quote or dash
+make no difference, and the words must be on one line. With `wholeWords`, `full` does not
+match `fullness`. Words that the reader misses count as not found, so very small text, or
+small text beside much larger text, can select the mismatch outcome.
+
+A `number` scope is always a region, of up to about 1920 × 1080 pixels. `position` (1–99, from the top left) picks one
+of several numbers; without it the area must show exactly one. `decimalMark` is `point` or `comma`, and `comparison` is
+`above`, `atLeast`, `equal`, `atMost` or `below`. `value` is between −10¹⁵ and 10¹⁵. The
+number is read at two sizes, and is unreadable, never a mismatch, when the two
+differ or when it is missing, split or doubtful. A misread that looks the same
+at both sizes is not noticed; this is most likely with text of 13 pixels or less.
+Fonts that draw a slash through the zero, such as Consolas, are often misread or
+refused at 12 to 14 pixels.
 
 An entry, condition export, bundle entry or unsaved recovery draft that uses only
 image rules is still written as version 1, so 1.1.0 can read it. Anything else is written as version 2,
@@ -82,13 +103,17 @@ Three optional fields say what a rule does with its answer. They are left out wh
 A wait checks at once, then `intervalMs` (50 or more) after each check ends, and one
 last time when `timeoutMs` (at most 24 hours) is reached. `onTimeout` is an outcome of
 its own. The outcome that a wait never takes, `onMismatch` for `match` and `onMatch` for
-`noMatch`, must be `stop`. A check that cannot tell does not end a wait, because the thing
+`noMatch`, must be `stop`. A `text` rule can overlook words for a moment, so its wait for `noMatch` needs
+two checks in a row without them; the second can come just after the time limit. A check that cannot tell does not end a wait, because the thing
 to read may not be there yet, but a wait whose last check could not tell stops the run
-with an error. A capture failure, pausing, stopping, the emergency stop and the macro's
+with an error. A check under way at the time limit still counts, and reading text can take
+several seconds. A capture failure, a reading that takes over 10 seconds, pausing, stopping, the emergency stop and the macro's
 time limit all end a wait and the run.
 
 `matchPosition` needs a kind that reports a place (`image`: the found picture, `pixel`: the
-first qualifying pixel, `bar`: the whole bar area), an attached pointer move, button press,
+first qualifying pixel, `bar`: the whole bar area, `text`: the first place where the words
+are found, `number`: the number that is compared; both are estimated when only part of a joined word
+matches, such as `Decline` in `Accept/Decline`), an attached pointer move, button press,
 click or wheel step, and the Windows platform. It cannot run together with
 `useCurrentPosition`, and `randomRadiusPx` counts from the matched place. Only a match may continue, so any other
 outcome that continues is refused, as is waiting for `noMatch`. After such a button
@@ -99,8 +124,9 @@ refused. On Windows, when a rule with either field skips a button press, that sa
 is skipped too; other rules skip only the attached action. The
 target window and the place are checked immediately before each action.
 
-`storeAs` needs a kind that reads something: `pixel` keeps the color as text, and `bar`
-keeps the percentage as a number. When a check ends without a reading, the variable
+`storeAs` needs a kind that reads something: `pixel` keeps the color as text, `text` keeps
+the words that were read, at most 200 characters, and `bar` and `number` keep a
+number. A number beyond ±1,000,000,000 cannot be kept and stops the run with an error. When a check ends without a reading, the variable
 loses its value, so a later step cannot act on an old one. A stored value stays through a pause, even
 when the screen has changed since; check the screen again before an action that depends on it.
 
@@ -121,8 +147,8 @@ a similarity threshold from 1–100 and a search scope. Every rule has match and
 mismatch outcomes.
 Scopes are a fixed location, bounded region, selected visible window, or visible
 desktop. Outcomes are continue, stop, skip the attached action, or jump forward.
-Similarity is `100 × (1 − mean absolute RGB difference / 255)`, without scaling,
-OCR, or color-invariant recognition. A search matches when any translation qualifies.
+Similarity is `100 × (1 − mean absolute RGB difference / 255)`, without scaling
+or color-invariant recognition. A search matches when any translation qualifies.
 Its place and similarity are the best among the translations that overlap the first
 qualifying one, row by row, so an equally good or better picture elsewhere is not
 considered. For very large pictures at a low threshold this last step may stop early

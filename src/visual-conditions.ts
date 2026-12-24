@@ -1,4 +1,4 @@
-import { parseDetector, type Detector } from "./detectors";
+import { detectorKinds, parseDetector, type Detector } from "./detectors";
 import { conditionOutcomes, parseMatchPosition, parseWait, usesMatchedPlace, validateConditionAction, type MatchPosition, type VisualWait } from "./condition-action";
 import { exact } from "./detectors/checks";
 import { enabledLoops, isInsideLoop, variableNames } from "./flow-steps";
@@ -30,17 +30,18 @@ export function parseVisualPlan(value: unknown): VisualPlan {
   exact(value.key, ["platform", "macroId"]); id(value.key.macroId);
   if (!["windows", "macos"].includes(String(value.key.platform))) throw new Error("Unsupported visual platform");
   if (!Array.isArray(value.rules) || value.rules.length > 32) throw new Error("At most 32 visual conditions are supported");
-  const ids = new Set<string>(); const steps = new Set<string>();
+  const { platform } = value.key; const ids = new Set<string>(); const steps = new Set<string>();
   const rules = value.rules.map((rule): VisualRule => {
     exact(rule, ["id", "beforeStepId", "enabled", ...(version === 1 ? ["scope", "reference", "thresholdPercent"] : ["detector", ...["wait", "matchPosition", "storeAs"].filter((key) => rule && typeof rule === "object" && key in rule)]), "onMatch", "onMismatch"]);
     id(rule.id); id(rule.beforeStepId); if (ids.has(rule.id) || steps.has(rule.beforeStepId)) throw new Error("Duplicate visual condition or attachment"); ids.add(rule.id); steps.add(rule.beforeStepId);
     if (typeof rule.enabled !== "boolean") throw new Error("Invalid visual condition enabled state");
     parseOutcome(rule.onMatch); parseOutcome(rule.onMismatch);
     const detector = parseDetector(version === 1 ? { kind: "image", scope: rule.scope, reference: rule.reference, thresholdPercent: rule.thresholdPercent } : rule.detector);
+    if (detectorKinds[detector.kind].windowsOnly && platform !== "windows") throw new Error("Conditions that read text need Windows");
     const parsed: VisualRule = { id: rule.id, beforeStepId: rule.beforeStepId, enabled: rule.enabled, detector, onMatch: rule.onMatch, onMismatch: rule.onMismatch,
       ...("wait" in rule ? { wait: parseWait(rule.wait) } : {}), ...("matchPosition" in rule ? { matchPosition: parseMatchPosition(rule.matchPosition) } : {}), ...("storeAs" in rule ? { storeAs: rule.storeAs as string } : {}) };
     if (version === 1 && leavesLoop(parsed)) throw new Error("Unsupported visual outcome");
-    validateConditionAction(parsed, (value.key as VisualKey).platform);
+    validateConditionAction(parsed, platform as VisualKey["platform"]);
     return parsed;
   });
   return { schemaVersion: 2, key: value.key, rules } as VisualPlan;

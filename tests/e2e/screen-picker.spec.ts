@@ -141,3 +141,23 @@ test("a bar condition picks its area and each color separately", async ({ page }
   const results = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze();
   expect(results.violations).toEqual([]);
 });
+
+test("a words or number condition picks the area to read, and an action can wait for and use its place", async ({ page }) => {
+  await addCondition(page, "number");
+  await page.getByRole("button", { name: "Pick area to read on screen" }).click();
+  await expect(page.getByText("Number area: -1200, 340, 80 × 40")).toBeVisible();
+  await expect(page.getByText("Keeps a number under this name")).toBeVisible();
+  await addCondition(page, "text");
+  await page.getByRole("button", { name: "Pick area to read on screen" }).click();
+  await expect(page.getByText("Area: -1200, 340, 80 × 40")).toBeVisible();
+  await page.getByLabel("When to check").selectOption("match");
+  await page.getByLabel("Use the matched place for this action").check();
+  await page.getByLabel("Keep what was read in a variable").fill("seen");
+  await page.getByRole("button", { name: "Save conditions" }).click();
+  await expect(page.getByText("Visual conditions saved.")).toBeVisible();
+  const saved = await page.evaluate(() => Object.entries(localStorage).find(([key]) => key.startsWith("amc-visual:"))?.[1]);
+  expect(JSON.parse(saved!).rules[0]).toMatchObject({
+    detector: { kind: "text", scope: { kind: "region", rect: { x: -1200, y: 340, width: 80, height: 40 } } },
+    wait: { until: "match" }, matchPosition: { offsetX: 0, offsetY: 0 }, storeAs: "seen",
+  });
+});
