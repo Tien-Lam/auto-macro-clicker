@@ -15,7 +15,7 @@ async function downloadProfile(page: Page, name: "Export draft" | "Export unchan
   return JSON.parse(await readFile(path!, "utf8"));
 }
 
-test("Mac export-only draft supports copy, paste, duplicate and keyboard history without changing stored data", async ({ page }) => {
+test("Mac draft supports copy, paste, duplicate and keyboard history without changing stored data", async ({ page }) => {
   await openMacDraft(page);
   const rows = page.locator(".schema-v2-row");
   const count = await rows.count();
@@ -139,4 +139,66 @@ test("expanded Mac bulk timing stays scrollable above the native footer at minim
     const results = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]).analyze();
     expect(results.violations.map((item) => ({ id: item.id, targets: item.nodes.map((node) => node.target) }))).toEqual([]);
   }
+});
+
+const macMacro = (page: Page, name: string) =>
+  page.getByRole("button", { name: `${name}, inactive schema v2 macos macro` });
+
+test("a Mac macro is saved, renamed and kept with its tags and target", async ({ page }) => {
+  await page.goto("/?mockPlatform=macos&mockForeignSchemaV2=1&mockMultipleForeignSchemaV2=1&mockMacTargets=1&mockLocalDevelopment=1");
+  await macMacro(page, "MacBook editing macro").click();
+  await page.getByRole("button", { name: /favorite/i }).first().click();
+  await expect(macMacro(page, "MacBook editing macro")).toContainText("★");
+  const save = page.getByRole("button", { name: "Save", exact: true });
+  await expect(save).toBeDisabled();
+
+  const target = page.getByRole("combobox", { name: "Mac target window" });
+  const window = await target.locator("option", { hasText: "Editor · Window 1" }).getAttribute("value");
+  await target.selectOption(window!);
+  await page.getByRole("button", { name: "Record", exact: true }).click();
+  await page.getByRole("button", { name: "Stop recording" }).click();
+  const rows = page.locator(".schema-v2-row");
+  const count = await rows.count();
+  await page.getByRole("button", { name: "Duplicate draft input", exact: true }).click();
+  await expect(rows).toHaveCount(count + 1);
+  await page.getByLabel("Macro name").fill(" ");
+  await expect(save).toBeDisabled();
+  await page.getByLabel("Macro name").fill("Renamed macro");
+  await save.click();
+  await expect(page.locator(".status-bar")).toContainText("Renamed macro saved");
+  await expect(save).toBeDisabled();
+  await expect(macMacro(page, "Renamed macro")).toContainText("★");
+  await expect(macMacro(page, "MacBook editing macro")).toHaveCount(0);
+  // The chosen window still counts, so the saved macro can run at once.
+  await expect(target).toHaveValue(window!);
+  await expect(page.getByRole("button", { name: "Run", exact: true })).toBeEnabled();
+
+  // The finished recording and the old draft must not come back.
+  await macMacro(page, "MacBook review macro").click();
+  await expect(page.getByRole("heading", { name: "MacBook review macro" })).toBeVisible();
+  await macMacro(page, "Renamed macro").click();
+  await expect(page.getByRole("heading", { name: "Renamed macro" })).toBeVisible();
+  await expect(rows).toHaveCount(count + 1);
+  await expect(save).toBeDisabled();
+  expect((await downloadProfile(page, "Export unchanged")).name).toBe("Renamed macro");
+});
+
+test("a Mac macro is deleted only after a confirmation", async ({ page }) => {
+  await openMacDraft(page);
+  const remove = page.getByRole("button", { name: "Delete", exact: true });
+  page.once("dialog", (dialog) => void dialog.dismiss());
+  await remove.click();
+  await expect(macMacro(page, "MacBook editing macro")).toBeVisible();
+  page.once("dialog", (dialog) => void dialog.accept());
+  await remove.click();
+  await expect(macMacro(page, "MacBook editing macro")).toHaveCount(0);
+  await expect(page.locator(".status-bar")).toContainText("Deleted");
+});
+
+test("macros from another platform cannot be saved or deleted", async ({ page }) => {
+  await page.goto("/?mockForeignSchemaV2=1");
+  await macMacro(page, "MacBook editing macro").click();
+  await expect(page.getByRole("button", { name: "Export unchanged" })).toBeVisible();
+  for (const name of ["Save", "Delete"]) await expect(page.getByRole("button", { name, exact: true })).toHaveCount(0);
+  await expect(page.getByLabel("Macro name")).toHaveCount(0);
 });

@@ -421,6 +421,20 @@ impl FinalCandidateRuntime {
         })
     }
 
+    /// Drops the copy of a finished recording once its macro is saved or deleted,
+    /// so it cannot come back as an unsaved draft.
+    pub(crate) fn forget_finished_recording(&self, macro_id: &str) {
+        let mut owner = self.inner.recording_owner.lock();
+        if owner.recorder.is_none()
+            && owner
+                .profile
+                .as_ref()
+                .is_some_and(|profile| profile.id == macro_id)
+        {
+            owner.profile = None;
+        }
+    }
+
     pub(crate) fn recording_is_owned(&self) -> bool {
         self.inner.recording_owner.lock().recorder.is_some()
     }

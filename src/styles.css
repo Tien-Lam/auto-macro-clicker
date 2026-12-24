@@ -1143,6 +1143,11 @@ h2 {
   min-height: 0;
 }
 
+/* Keep the notes clear of the help text below them; the inspector scrolls. */
+.schema-v2-inspector .field.fill {
+  flex-shrink: 0;
+}
+
 .two-column {
   display: grid;
   grid-template-columns: 1fr 1fr;

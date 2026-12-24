@@ -7,7 +7,9 @@ import {
   MousePointer2,
   Play,
   RefreshCw,
+  Save,
   Square,
+  Trash2,
   Undo2,
   Redo2,
 } from "lucide-react";
@@ -20,6 +22,7 @@ import {
   inspectInactiveSchemaV2,
   listen,
   playFinalCandidateMacosProfile,
+  saveMacosMacro,
   selectMacosTarget,
   startFinalCandidateMacosRecording,
 } from "./ipc";
@@ -74,6 +77,8 @@ export function InactiveSchemaV2Workspace({
   onStopPlayback,
   onExportUnchanged,
   onExportDraft,
+  onSaved,
+  onDelete,
   onRetryNativeStatus,
   pendingCapabilityRequests,
   onRequestCapability,
@@ -95,6 +100,9 @@ export function InactiveSchemaV2Workspace({
   onStopPlayback: () => Promise<void>;
   onExportUnchanged: () => Promise<void>;
   onExportDraft: (profile: InspectedSchemaV2MacroProfile) => void;
+  /** Must update the library at once, so this workspace keeps its state. */
+  onSaved: (previousKey: string, summary: InactiveSchemaV2MacroSummary) => void;
+  onDelete: () => Promise<void>;
   onRetryNativeStatus: () => void;
   pendingCapabilityRequests: ReadonlySet<CapabilityRequestKind>;
   onRequestCapability: (capability: CapabilityRequestKind) => Promise<unknown>;
@@ -136,6 +144,7 @@ export function InactiveSchemaV2Workspace({
   const candidatePendingRef = useRef(false);
   const selectionPendingRef = useRef<number | null>(null);
   const workspaceRevision = useRef(0);
+  const savedStorageKey = useRef<string | null>(null);
   const setDraftEditBusy = (busy: boolean) => {
     draftEditLock.current = busy;
     setDraftEditPending(busy);
@@ -146,6 +155,10 @@ export function InactiveSchemaV2Workspace({
   const restoreTargetFocus = useRef(false);
 
   useEffect(() => {
+    // Saving gives the same macro a new storage key. Keep its target and history.
+    const justSaved = savedStorageKey.current === summary.storageKey;
+    savedStorageKey.current = null;
+    if (justSaved) return;
     workspaceRevision.current += 1;
     editRevision.current += 1;
     setEditHistory(createEditorHistory());
@@ -393,7 +406,7 @@ export function InactiveSchemaV2Workspace({
       setSelectedStepId(steps.some((step) => step.id === selectedId) ? selectedId : steps[0]?.id ?? null);
       setDraftChanged(true);
       setAdvancedKeyEdit(false);
-      onStatus(`${label} in the export-only draft; stored data is unchanged.`);
+      onStatus(`${label}. Not saved yet.`);
       return true;
     } catch (error) {
       if (revision === editRevision.current) onError(error);
@@ -459,6 +472,39 @@ export function InactiveSchemaV2Workspace({
     return () => window.removeEventListener("keydown", handleKey);
   });
 
+  const saveDraft = async () => {
+    if (!draft || !draftChanged || draftEditingDisabled || draftEditLock.current ||
+        candidatePendingRef.current || selectionPendingRef.current) return;
+    candidatePendingRef.current = true;
+    setCandidatePending(true);
+    const workspace = workspaceRevision.current;
+    const storageKey = summary.storageKey;
+    try {
+      const saved = await saveMacosMacro(storageKey, {
+        ...draft, name: draft.name.trim(),
+      });
+      appliedRecovery.current.delete(`macos:${storageKey}`);
+      recovery.remove(`macos:${storageKey}`);
+      if (candidateRecordingRef.current?.macroProfile?.id === saved.profile.id) {
+        candidateRecordingRef.current = null;
+        setCandidateRecording(null);
+      }
+      if (workspace === workspaceRevision.current) {
+        savedStorageKey.current = saved.summary.storageKey;
+        setOriginal(saved.profile);
+        setDraft(copyProfile(saved.profile));
+        setDraftChanged(false);
+      }
+      onSaved(storageKey, saved.summary);
+      onStatus(`${saved.summary.name} saved`);
+    } catch (error) {
+      onError(error);
+    } finally {
+      candidatePendingRef.current = false;
+      setCandidatePending(false);
+    }
+  };
+
   const toggleCandidateRecording = async () => {
     if (externalBusy || (!candidateRecordingActive && recoveryNeedsTarget)) return;
     if (!draft || draftEditLock.current || candidatePendingRef.current || selectionPendingRef.current) return;
@@ -481,7 +527,7 @@ export function InactiveSchemaV2Workspace({
         setDraft((current) => current?.id === recordedProfile.id ? copyProfile(recordedProfile) : current);
         setSelectedStepId(status.macroProfile.steps[0]?.id ?? null);
         setDraftChanged(true);
-        onStatus("Native recording captured into the export-only draft; stored data is unchanged.");
+        onStatus("Recording added to the draft. Not saved yet.");
       } else {
         onStatus(`${validationBuildLabel} recording started.`);
       }
@@ -551,7 +597,7 @@ export function InactiveSchemaV2Workspace({
         updatedAt: new Date().toISOString(),
       } : current);
       setDraftChanged(true);
-      onStatus(`Selected ${outcome.label}. Stored data is unchanged until you export the draft.`);
+      onStatus(`Selected ${outcome.label}. Not saved yet.`);
     } catch (error) {
       if (revision === selectionRevision.current) onError(error);
     } finally {
@@ -640,7 +686,7 @@ export function InactiveSchemaV2Workspace({
   return (
     <>
       <section className="main-panel schema-v2-main" aria-labelledby="inactive-macro-heading">
-        {recoveryNeedsTarget && <p className="status-alert" role="status">Recovered export-only draft. Stored data is unchanged; explicitly reselect a Mac target before any native activity.</p>}
+        {recoveryNeedsTarget && <p className="status-alert" role="status">Recovered unsaved draft. Explicitly reselect a Mac target before any native activity.</p>}
         <div className="toolbar">
           <div className="target-control">
             <Crosshair size={17} />
@@ -673,6 +719,7 @@ export function InactiveSchemaV2Workspace({
               disabled={
                 (!candidateRecordingActive && !candidateRecordingReady) ||
                 candidatePending ||
+                selectionPending ||
                 draftEditPending ||
                 playback.state !== "idle" ||
                 ((candidateRecording?.active ?? false) && !candidateRecordingOwnsDraft) ||
@@ -693,6 +740,7 @@ export function InactiveSchemaV2Workspace({
               disabled={
                 !candidatePlaybackReady ||
                 candidatePending ||
+                selectionPending ||
                 draftEditPending ||
                 candidateRecordingBlocksNative ||
                 playback.state !== "idle" ||
@@ -737,7 +785,7 @@ export function InactiveSchemaV2Workspace({
             </strong>
             <p id="inactive-native-reason">
               {candidateEnabled
-                ? "Native recording and explicitly selected-window playback are enabled for validation only. Schema-v2 storage and Global playback remain unavailable. This build is not release evidence."
+                ? "Native recording and explicitly selected-window playback are enabled for validation only. Global playback remains unavailable. This build is not release evidence."
                 : nativeDisabledReason}
             </p>
             <p id="mac-target-help">
@@ -779,6 +827,22 @@ export function InactiveSchemaV2Workspace({
             <p>{schemaV2TargetLabel(draft.target)}</p>
           </div>
           <div className="timeline-actions">
+            {localMacProfile && <>
+              <button
+                className="primary-button"
+                disabled={draftEditingDisabled || !draftChanged || !draft.name.trim()}
+                onClick={() => void saveDraft()}
+              >
+                <Save size={16} /> Save
+              </button>
+              <button
+                className="secondary-button danger"
+                disabled={draftEditingDisabled}
+                onClick={() => void onDelete()}
+              >
+                <Trash2 size={16} /> Delete
+              </button>
+            </>}
             <button className="secondary-button" disabled={externalBusy} onClick={() => onExportUnchanged().catch(onError)}>
               <Download size={16} /> Export unchanged
             </button>
@@ -799,7 +863,7 @@ export function InactiveSchemaV2Workspace({
         )}
 
         <div className="timeline schema-v2-timeline" aria-label="Schema v2 timeline">
-        <div className="timeline-editing-tools" aria-label="Export-only draft editing">
+        <div className="timeline-editing-tools" aria-label="Draft editing">
           <div className="button-row">
             <button className="icon-button" aria-label="Undo draft timeline edit" title="Undo draft timeline edit (Ctrl/Cmd+Z)"
               disabled={draftEditingDisabled || !peekUndo(editHistory)} onClick={() => navigateDraftHistory("undo")}><Undo2 size={16} /></button>
@@ -810,7 +874,7 @@ export function InactiveSchemaV2Workspace({
             <button className="secondary-button" disabled={draftEditingDisabled || !selectedStep} onClick={() => void insertDraftInput(true)}>Duplicate draft input</button>
             <button className="secondary-button" disabled={draftEditingDisabled || !draft.steps.length} aria-expanded={timingOpen} onClick={() => setTimingOpen(!timingOpen)}>Draft bulk timing</button>
           </div>
-          <p className="inline-help">Export-only input edits: stored bytes stay unchanged. Clipboard is app-local; visual conditions are not copied. Foreign profiles are read-only.</p>
+          <p className="inline-help">Edits stay in the draft until you save. Clipboard is app-local; visual conditions are not copied. Foreign profiles are read-only.</p>
           {draftEditPending && <p role="status">Validating draft input…</p>}
           {timingOpen && <fieldset className="bulk-timing" disabled={draftEditingDisabled}>
             <legend>Preview draft timing</legend>
@@ -871,6 +935,21 @@ export function InactiveSchemaV2Workspace({
           <h2>Inspector</h2>
           <span>{draft.steps.length} steps</span>
         </div>
+        {localMacProfile && (
+          <label className="field">
+            <span>Macro name</span>
+            <input
+              value={draft.name}
+              disabled={draftEditingDisabled}
+              aria-invalid={!draft.name.trim()}
+              onChange={(event) => {
+                const name = event.target.value;
+                setDraft((current) => current ? { ...current, name } : current);
+                setDraftChanged(true);
+              }}
+            />
+          </label>
+        )}
         <MacroDiagnosticsPanel macro={draft} onSelectStep={setSelectedStepId} />
         <MacroPreviewPanel macro={draft} onSelectStep={setSelectedStepId} resetToken={emergencyGeneration} />
         <dl className="inspection-list">
@@ -894,7 +973,7 @@ export function InactiveSchemaV2Workspace({
               {macKey && (
                 <details className="advanced-native-details" open={advancedKeyEdit}>
                   <summary>Advanced native identity</summary>
-                  <p>Mac key identity is read-only until you explicitly edit an export-only draft.</p>
+                  <p>Mac key identity is read-only until you explicitly edit the draft.</p>
                   {!advancedKeyEdit ? (
                     <>
                       <code>CGKeyCode {macKey.keyCode}</code>
@@ -946,8 +1025,9 @@ export function InactiveSchemaV2Workspace({
           <textarea value={draft.notes} readOnly />
         </label>
         <p className="playback-help">
-          Stored bytes remain authoritative and unchanged. Draft edits can only be exported and
-          re-imported through the strict native schema-v2 boundary.
+          {localMacProfile
+            ? "Recordings and edits stay in the draft until you choose Save."
+            : "This macro belongs to another platform, so it can only be viewed and exported."}
         </p>
       </aside>
     </>

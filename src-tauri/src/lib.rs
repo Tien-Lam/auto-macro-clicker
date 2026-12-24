@@ -1114,6 +1114,69 @@ fn import_schema_v2(
 }
 
 #[tauri::command]
+fn save_macos_macro(
+    state: State<'_, AppState>,
+    storage_key: String,
+    macro_profile: SchemaV2MacroProfile,
+) -> Result<storage::SavedMacosMacro, String> {
+    let _record_play = state.record_play_gate.lock();
+    let _transaction = state.macro_transaction_gate.lock();
+    ensure_macos_macros_idle(&state)?;
+    let saved = state
+        .store
+        .save_macos_macro(&storage_key, macro_profile)
+        .map_err(|error| error.to_string())?;
+    #[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
+    state
+        .final_candidate
+        .forget_finished_recording(&saved.profile.id);
+    Ok(saved)
+}
+
+#[tauri::command]
+fn delete_macos_macro(
+    state: State<'_, AppState>,
+    storage_key: String,
+) -> Result<DeleteMacroResult, String> {
+    let _record_play = state.record_play_gate.lock();
+    let _transaction = state.macro_transaction_gate.lock();
+    ensure_macos_macros_idle(&state)?;
+    let id = state
+        .store
+        .delete_macos_macro(&storage_key)
+        .map_err(|error| error.to_string())?;
+    #[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
+    state.final_candidate.forget_finished_recording(&id);
+    let key = visual::MacroKey {
+        platform: schema_v2::MacroPlatform::Macos,
+        macro_id: id,
+    };
+    let warning = state.visual_store.remove(key).err().map(|error| {
+        format!("The macro was deleted, but its visual conditions could not be removed: {error}")
+    });
+    Ok(DeleteMacroResult {
+        removed: true,
+        warning,
+    })
+}
+
+fn ensure_macos_macros_idle(state: &AppState) -> Result<(), String> {
+    ensure_no_visual_operation(state)?;
+    ensure_recording_allows_action(
+        platform::recorder_is_active(&state.recorder),
+        "changing macros",
+    )?;
+    if state.playback.status().state != PlaybackState::Idle {
+        return Err("stop playback before changing macros".into());
+    }
+    #[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
+    if state.final_candidate.recording_is_owned() || !state.final_candidate.playback_is_idle() {
+        return Err("stop recording and playback before changing macros".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
 fn inspect_macro_import(raw: String) -> Result<MacroImportInspection, String> {
     schema_v2::inspect_macro_import(&raw)
 }
@@ -2580,6 +2643,8 @@ pub fn run() {
             export_inactive_schema_v2,
             inspect_inactive_schema_v2,
             import_schema_v2,
+            save_macos_macro,
+            delete_macos_macro,
             inspect_macro_import,
             split_macro_import,
             schema_v2_upgrade_status,

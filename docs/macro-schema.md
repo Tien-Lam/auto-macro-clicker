@@ -4,8 +4,8 @@ Macro JSON uses `schemaVersion` for compatibility. The current version is `1`.
 
 Schema version 2 platform contracts and strict inactive storage are defined
 below, but the storage-activated editable/runtime schema remains version 1.
-Local Mac v2 profiles additionally support validated, export-only drafts without
-activating or rewriting their stored entries. Before the first valid v2 entry
+On a Mac, local Mac v2 profiles can also be edited as validated drafts, saved in
+place, renamed, and deleted. Before the first valid v2 entry
 can change the store, the backend protects the exact pre-upgrade file.
 
 ## Visual-condition companion data
@@ -217,7 +217,7 @@ macro/guard transaction.
 
 Recovery snapshots are versioned, bounded device-local renderer data, not macro
 store entries. Restore and Discard are explicit. Restored configuration, local
-Mac export-only drafts, and visual conditions remain unsaved; restoring them
+Mac drafts, and visual conditions remain unsaved; restoring them
 never registers triggers, restores native target authorization, or resumes an
 input session. Source revisions and saved companion plans are checked first.
 Changed or missing sources produce detached export-only recovery rather than
@@ -444,10 +444,14 @@ in the library through display-only metadata: name, ID, schema, platform, and th
 reason it is inactive. Foreign-platform profiles remain read-only. On a Mac,
 **Create macro** stores an empty v2 Mac profile through the same strict import
 path, because the store refuses Windows v1 profiles there.
-Explicit inspection of a known local Mac profile opens a validated export-only
+Explicit inspection of a known local Mac profile opens a validated
 draft with input editing, undo/redo, duplication/copy/paste, and bulk timing
-previews. Draft changes do not save, activate, delete, or rewrite the stored
-profile; editing does not enable ordinary playback, recording, or triggers.
+previews. Draft changes reach the store only through **Save**, which replaces
+that one entry. The storage key names the exact stored bytes, so a stale draft is
+refused instead of overwriting a newer version. The ID and creation time never
+change, and every other entry keeps its bytes. **Delete** removes the entry and
+its visual conditions. Entries stored by earlier versions need no conversion.
+Editing does not enable ordinary playback, recording, or triggers.
 Native development validation uses separate explicit capability gates, not
 storage activation or permission inferred from an edit.
 
@@ -590,7 +594,7 @@ already representable as unsupported raw JSON.
 
 The Rust and TypeScript contracts intentionally exist before schema v2 is made
 current. Backup, strict import, and read-only foreign-profile identification are
-enabled without activating v2. Local Mac draft editing remains export-only;
+enabled without activating v2. Local Mac macros can be saved and deleted;
 full-profile migration and storage activation remain future work. The ordinary
 storage-backed runtime profiles are still version 1 and Windows-native.
 

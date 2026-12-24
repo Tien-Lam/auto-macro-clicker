@@ -253,6 +253,11 @@ export function useLibraryOrganization() {
     setTags: (key: string, tags: readonly string[]) => update(key, (entry) => ({
       ...entry, tags: normalizeLibraryTags(tags),
     })),
+    moveMetadata: (from: string, to: string) => {
+      const entry = metadataForEntry(currentMetadata.current, from);
+      if (from === to || (!entry.favorite && entry.tags.length === 0)) return;
+      if (update(to, () => entry)) update(from, () => null);
+    },
     removeMetadata: (key: string) => update(key, () => null),
     importMetadata: (entries: readonly { key: string; metadata: LibraryEntryMetadata }[]): string | null => {
       try {

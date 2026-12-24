@@ -405,7 +405,7 @@ export type SchemaV2MacroProfile<
 
 /**
  * Renderer inspection shape returned only after Rust validates the complete,
- * platform-correlated profile. It is widened so export-only draft updates can
+ * platform-correlated profile. It is widened so draft updates can
  * be expressed without weakening the persisted schema contract above.
  */
 export interface InspectedSchemaV2MacroProfile {
@@ -420,6 +420,11 @@ export interface InspectedSchemaV2MacroProfile {
   readonly notes: string;
   readonly createdAt: string;
   readonly updatedAt: string;
+}
+
+export interface SavedMacosMacro {
+  readonly summary: InactiveSchemaV2MacroSummary;
+  readonly profile: InspectedSchemaV2MacroProfile;
 }
 
 export interface SchemaV2ImportSummary {

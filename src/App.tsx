@@ -35,6 +35,7 @@ import {
   exportInactiveSchemaV1,
   getFinalCandidateGateState,
   getPlatformCapabilities,
+  deleteMacosMacro,
   importSchemaV2,
   inspectMacroImport,
   splitMacroImport,
@@ -1059,6 +1060,38 @@ function Workbench() {
     }
   };
 
+  const macosMacroSaved = (previousKey: string, summary: InactiveSchemaV2MacroSummary) => {
+    library.moveMetadata(
+      libraryEntryKey({ kind: "inactive", storageKey: previousKey }),
+      libraryEntryKey({ kind: "inactive", storageKey: summary.storageKey }),
+    );
+    setInactiveSchemaV2((items) => items.map((item) => item.storageKey === previousKey ? summary : item));
+    setSelectedInactiveKey((current) => current === previousKey ? summary.storageKey : current);
+  };
+
+  const deleteSelectedMacosMacro = async () => {
+    if (!selectedInactive || bundleBusyRef.current || stepMutationPending.current) return;
+    const { id, name, storageKey } = selectedInactive;
+    if (!window.confirm(`Delete the macro "${name}"? This cannot be undone.`)) return;
+    stepMutationPending.current = true;
+    setStepSavePending(true);
+    try {
+      const { warning } = await deleteMacosMacro(storageKey);
+      library.removeMetadata(libraryEntryKey({ kind: "inactive", storageKey }));
+      setInactiveSchemaV2((items) => items.filter((item) => item.storageKey !== storageKey));
+      setSelectedInactiveKey(null);
+      removeRecovery(`macos:${storageKey}`);
+      removeRecovery(`visual:macos:${id}`);
+      if (warning) showError(warning);
+      else showStatus("Deleted");
+    } catch (error) {
+      showError(error);
+    } finally {
+      stepMutationPending.current = false;
+      setStepSavePending(false);
+    }
+  };
+
   const createMacro = async () => {
     if (platformCapabilities.platform === "macos") {
       await createMacosMacro();
@@ -1611,7 +1644,7 @@ function Workbench() {
       JSON.stringify(profile, null, 2),
       `${profile.name.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}.draft.macro.json`,
     );
-    showStatus("Schema v2 export draft downloaded; stored data is unchanged");
+    showStatus("Draft exported");
   };
 
   const importMacro = async (file: File) => {
@@ -2007,7 +2040,7 @@ function Workbench() {
           <InactiveSchemaV1Workspace summary={selectedInactive} issue={visibleIssue} disabled={bundleBusy} onExport={exportSelected} onError={showError} emergencyGeneration={emergencyHotkey.generation} />
         ) : selectedInactive ? (
           <InactiveSchemaV2Workspace
-            externalBusy={bundleBusy}
+            externalBusy={bundleBusy || stepSavePending}
             issue={visibleIssue}
             summary={selectedInactive}
             targets={targets}
@@ -2020,6 +2053,8 @@ function Workbench() {
             onStopPlayback={stopPlayback}
             onExportUnchanged={exportSelected}
             onExportDraft={exportSchemaV2Draft}
+            onSaved={macosMacroSaved}
+            onDelete={deleteSelectedMacosMacro}
             onRetryNativeStatus={() => void retryNativeStatus()}
             pendingCapabilityRequests={pendingCapabilityState}
             onRequestCapability={requestCapability}
