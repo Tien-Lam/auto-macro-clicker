@@ -11,6 +11,7 @@ import type {
   InactiveSchemaV2MacroSummary,
   InspectedSchemaV2MacroProfile,
   MacroImportInspection,
+  SavedMacosMacro,
   PlaybackStatus,
   PlatformCapabilitySnapshot,
   SchemaV2ImportSummary,
@@ -75,6 +76,17 @@ export function inspectInactiveSchemaV1(storageKey: string): Promise<import("./t
 
 export function importSchemaV2(raw: string): Promise<SchemaV2ImportSummary> {
   return invoke("import_schema_v2", { raw });
+}
+
+export function saveMacosMacro(
+  storageKey: string,
+  macroProfile: InspectedSchemaV2MacroProfile,
+): Promise<SavedMacosMacro> {
+  return invoke("save_macos_macro", { storageKey, macroProfile });
+}
+
+export function deleteMacosMacro(storageKey: string): Promise<{ removed: boolean; warning: string | null }> {
+  return invoke("delete_macos_macro", { storageKey });
 }
 
 export function exportInactiveSchemaV2(storageKey: string): Promise<string> {

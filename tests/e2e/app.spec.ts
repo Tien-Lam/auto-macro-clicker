@@ -1508,7 +1508,7 @@ test("keeps Final Phase native actions behind the explicit candidate gate and ex
   }).click();
 
   await expect(page.getByText("Undistributed Final Phase validation candidate")).toBeVisible();
-  await expect(page.getByText(/Schema-v2 storage and Global playback remain unavailable/)).toBeVisible();
+  await expect(page.getByText(/Global playback remains unavailable/)).toBeVisible();
   const run = page.getByRole("button", { name: "Run" });
   await expect(run).toBeDisabled();
 
@@ -1672,6 +1672,8 @@ test("keeps inactive Mac actions in a stable keyboard focus order", async ({ pag
   await expect(target).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(page.getByRole("button", { name: "Refresh Mac targets" })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: "Delete", exact: true })).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(page.getByRole("button", { name: "Export unchanged" })).toBeFocused();
   await page.keyboard.press("Tab");

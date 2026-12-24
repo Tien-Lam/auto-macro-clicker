@@ -62,6 +62,13 @@ pub struct InactiveSchemaV2MacroSummary {
 }
 pub type InactiveSchemaV1MacroSummary = InactiveSchemaV2MacroSummary;
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedMacosMacro {
+    pub summary: InactiveSchemaV2MacroSummary,
+    pub profile: SchemaV2MacroProfile,
+}
+
 impl MacroStore {
     pub fn open(path: impl Into<PathBuf>) -> Result<Self> {
         Self::open_for_platform(path, current_host_platform())
@@ -255,6 +262,68 @@ impl MacroStore {
         Ok(profile)
     }
 
+    /// Replace one stored Mac macro. The storage key names the exact bytes the
+    /// editor opened, so a stale editor cannot overwrite a newer version.
+    /// Every other entry keeps its bytes.
+    pub fn save_macos_macro(
+        &self,
+        storage_key: &str,
+        mut profile: SchemaV2MacroProfile,
+    ) -> Result<SavedMacosMacro> {
+        crate::bundle::ensure_no_pending_transaction(&self.path)?;
+        self.ensure_macos_editing(profile.platform)?;
+
+        let mut entries = self.entries.write();
+        let index = inactive_index(&entries, storage_key)?;
+        let stored = macos_entry(&entries[index])?;
+        if stored.id != profile.id {
+            bail!("the saved macro does not match the stored macro");
+        }
+        // A clock that was set back must not make the macro invalid.
+        let created_at = UtcTimestamp::parse_rfc3339(&stored.created_at)
+            .context("the stored macro has an invalid creation time")?;
+        profile.created_at = stored.created_at;
+        profile.updated_at = UtcTimestamp::now().max(created_at).to_string();
+        profile.validate().map_err(anyhow::Error::msg)?;
+        let raw = serde_json::to_string(&profile).context("the macro could not be saved")?;
+        validate_schema_v2_import(&raw).map_err(anyhow::Error::msg)?;
+        let digest = inactive_storage_digest(&raw);
+
+        let mut next_entries = entries.clone();
+        next_entries[index] = StoredMacroEntry::Unsupported(RawValue::from_string(raw)?);
+        self.persist_locked(&next_entries)?;
+        *entries = next_entries;
+        drop(entries);
+
+        let summary = self
+            .list_inactive_schema_v2()
+            .into_iter()
+            .find(|item| item.id == profile.id && item.storage_key.ends_with(&digest))
+            .context("the saved macro is missing from the library; reload it")?;
+        Ok(SavedMacosMacro { summary, profile })
+    }
+
+    /// Delete one stored Mac macro and return its ID.
+    pub fn delete_macos_macro(&self, storage_key: &str) -> Result<String> {
+        crate::bundle::ensure_no_pending_transaction(&self.path)?;
+        self.ensure_macos_editing(MacroPlatform::Macos)?;
+        let mut entries = self.entries.write();
+        let index = inactive_index(&entries, storage_key)?;
+        let id = macos_entry(&entries[index])?.id;
+        let mut next_entries = entries.clone();
+        next_entries.remove(index);
+        self.persist_locked(&next_entries)?;
+        *entries = next_entries;
+        Ok(id)
+    }
+
+    fn ensure_macos_editing(&self, platform: MacroPlatform) -> Result<()> {
+        if self.host_platform != Some(MacroPlatform::Macos) || platform != MacroPlatform::Macos {
+            bail!("only Mac macros on a Mac can be changed here");
+        }
+        Ok(())
+    }
+
     fn inactive_schema_v2_raw(&self, storage_key: &str) -> Result<String> {
         let raw = self.inactive_raw(storage_key)?;
         validate_schema_v2_import(&raw).map_err(anyhow::Error::msg)?;
@@ -262,20 +331,11 @@ impl MacroStore {
     }
 
     fn inactive_raw(&self, storage_key: &str) -> Result<String> {
-        let (occurrence, expected_digest) = parse_inactive_storage_key(storage_key)?;
         let entries = self.entries.read();
-        let raw = entries
-            .iter()
-            .filter_map(|entry| match entry {
-                StoredMacroEntry::Unsupported(raw)
-                    if inactive_storage_digest(raw.get()) == expected_digest =>
-                {
-                    Some(raw)
-                }
-                StoredMacroEntry::Supported(_) | StoredMacroEntry::Unsupported(_) => None,
-            })
-            .nth(occurrence)
-            .context("inactive macro selection is stale; reload the library")?;
+        let index = inactive_index(&entries, storage_key)?;
+        let StoredMacroEntry::Unsupported(raw) = &entries[index] else {
+            bail!("inactive macro selection is stale; reload the library");
+        };
         Ok(raw.get().to_owned())
     }
 
@@ -528,6 +588,32 @@ impl MacroStore {
             })
             .collect()
     }
+}
+
+fn inactive_index(entries: &[StoredMacroEntry], storage_key: &str) -> Result<usize> {
+    let (occurrence, expected_digest) = parse_inactive_storage_key(storage_key)?;
+    entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| {
+            matches!(entry, StoredMacroEntry::Unsupported(raw)
+                if inactive_storage_digest(raw.get()) == expected_digest)
+        })
+        .map(|(index, _)| index)
+        .nth(occurrence)
+        .context("inactive macro selection is stale; reload the library")
+}
+
+fn macos_entry(entry: &StoredMacroEntry) -> Result<SchemaV2MacroProfile> {
+    let StoredMacroEntry::Unsupported(raw) = entry else {
+        bail!("this macro is not a Mac macro");
+    };
+    validate_schema_v2_import(raw.get()).map_err(anyhow::Error::msg)?;
+    let profile: SchemaV2MacroProfile = serde_json::from_str(raw.get())?;
+    if profile.platform != MacroPlatform::Macos {
+        bail!("this macro is not a Mac macro");
+    }
+    Ok(profile)
 }
 
 fn inactive_storage_digest(raw: &str) -> String {
@@ -2587,6 +2673,98 @@ mod tests {
             );
         }
 
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_mac_macro_can_be_saved_renamed_and_deleted_without_touching_other_entries() {
+        let path = std::env::temp_dir().join(format!(
+            "auto_macro_clicker_mac_save_{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let windows = include_str!("../tests/fixtures/schema-v2-windows-profile.json").trim();
+        let mac = include_str!("../tests/fixtures/schema-v2-macos-profile.json").trim();
+        let store = open_macos_store(&path);
+        store.import_schema_v2(windows).unwrap();
+        store.import_schema_v2(mac).unwrap();
+
+        // A store written before saving existed still opens and stays unchanged.
+        let store = open_macos_store(&path);
+        let opened = store
+            .list_inactive_schema_v2()
+            .into_iter()
+            .find(|item| item.platform == MacroPlatform::Macos)
+            .unwrap();
+        assert_eq!(
+            store
+                .export_inactive_schema_v2(&opened.storage_key)
+                .unwrap(),
+            mac
+        );
+
+        let mut edited = store
+            .inspect_inactive_schema_v2(&opened.storage_key)
+            .unwrap();
+        let created_at = edited.created_at.clone();
+        edited.name = "Renamed".into();
+        edited.created_at = "2030-01-01T00:00:00Z".into();
+        edited.steps.truncate(1);
+        let saved = store
+            .save_macos_macro(&opened.storage_key, edited.clone())
+            .unwrap();
+        assert_ne!(saved.summary.storage_key, opened.storage_key);
+        assert_eq!(saved.summary.name, "Renamed");
+        assert_eq!(saved.profile.created_at, created_at);
+
+        let reopened = open_macos_store(&path);
+        assert_eq!(
+            reopened
+                .inspect_inactive_schema_v2(&saved.summary.storage_key)
+                .unwrap(),
+            saved.profile
+        );
+        let entries: Vec<Box<RawValue>> =
+            serde_json::from_str(&reopened.export_json().unwrap()).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].get(), windows);
+
+        // The old key names bytes that are gone, so an old editor cannot win.
+        assert!(reopened
+            .save_macos_macro(&opened.storage_key, edited.clone())
+            .is_err());
+        assert!(reopened.delete_macos_macro(&opened.storage_key).is_err());
+
+        edited.id = "another".into();
+        assert!(reopened
+            .save_macos_macro(&saved.summary.storage_key, edited.clone())
+            .is_err());
+        edited.id = saved.profile.id.clone();
+        edited.name = " ".into();
+        assert!(reopened
+            .save_macos_macro(&saved.summary.storage_key, edited)
+            .is_err());
+        let windows_key = reopened
+            .list_inactive_schema_v2()
+            .into_iter()
+            .find(|item| item.platform == MacroPlatform::Windows)
+            .unwrap()
+            .storage_key;
+        assert!(reopened.delete_macos_macro(&windows_key).is_err());
+        assert!(open_windows_store(&path)
+            .delete_macos_macro(&saved.summary.storage_key)
+            .is_err());
+
+        assert_eq!(
+            reopened
+                .delete_macos_macro(&saved.summary.storage_key)
+                .unwrap(),
+            saved.profile.id
+        );
+        let entries: Vec<Box<RawValue>> =
+            serde_json::from_str(&open_macos_store(&path).export_json().unwrap()).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].get(), windows);
+        let _ = fs::remove_file(path.with_extension("pre-v2.json"));
         let _ = fs::remove_file(path);
     }
 }

@@ -102,9 +102,9 @@ input delivery, or cleanup. Foreign and inactive profiles remain inactive.
 Tags and favorites stay in this device's renderer storage. Ordinary macro JSON
 exports do not include them; complete bundles can optionally include organization.
 Invalid or newer organization data is preserved; the UI warns
-when organization changes are session-only. On a Mac, local schema-v2 draft
-editing remains export-only and does not activate or rewrite stored profiles;
-foreign-platform profiles remain read-only.
+when organization changes are session-only. On a Mac, recordings and
+edits stay in a draft until you choose Save; foreign-platform profiles remain
+read-only.
 
 Session recovery is device-local and requires an explicit Restore or Discard.
 Restoring a draft does not save macro data or visual conditions, restore trigger

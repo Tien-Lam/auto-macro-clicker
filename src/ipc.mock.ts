@@ -780,6 +780,38 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       mockStoreUsesV2 = true;
       return summary as T;
     }
+    case "save_macos_macro":
+    case "delete_macos_macro": {
+      if (mockFinalCandidateRecording.active || mockFinalCandidateRecording.draftRetained || mockPlayback.state !== "idle") {
+        throw new Error("stop recording and playback before changing macros");
+      }
+      const index = mockInactiveSchemaV2.findIndex((item) => item.storageKey === args?.storageKey);
+      if (index < 0) throw new Error("inactive macro selection is stale; reload the library");
+      const stored = mockInactiveSchemaV2[index];
+      if (stored.platform !== "macos" || mockPlatformCapabilities().platform !== "macos") {
+        throw new Error("only Mac macros on a Mac can be changed here");
+      }
+      if (mockFinalCandidateRecording.macroProfile?.id === stored.id) {
+        mockFinalCandidateRecording = { ...mockFinalCandidateRecording, macroProfile: null, steps: [] };
+      }
+      if (command === "delete_macos_macro") {
+        mockInactiveSchemaV2.splice(index, 1);
+        return { removed: true, warning: null } as T;
+      }
+      const profile = {
+        ...structuredClone(args?.macroProfile as InspectedSchemaV2MacroProfile),
+        createdAt: (JSON.parse(stored.raw) as InspectedSchemaV2MacroProfile).createdAt,
+        updatedAt: new Date().toISOString(),
+      };
+      const raw = JSON.stringify(profile);
+      const { id, name } = await validateSchemaV2ImportForMock(raw);
+      if (id !== stored.id) throw new Error("the saved macro does not match the stored macro");
+      // As in the native store, new contents get a new key.
+      const entry = { ...stored, name, raw, storageKey: `mock:${crypto.randomUUID()}` };
+      mockInactiveSchemaV2[index] = entry;
+      const { raw: _raw, ...summary } = entry;
+      return { summary, profile } as T;
+    }
     case "schema_v2_upgrade_status": {
       const backupAvailable = mockBackupAvailable;
       return {

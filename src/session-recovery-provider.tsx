@@ -186,7 +186,7 @@ export function SessionRecoveryPanel({ disabled }: { disabled: boolean }) {
     <p className="playback-help">Device-local drafts only. Restore does not save, bind triggers, authorize targets, or resume recording/playback.</p>
     {warning && <p className="field-error" role="alert">{warning}</p>}
     {pending.map((entry) => <div key={entry.id} className="recovery-entry">
-      <p>{entry.label} · {entry.kind === "configuration" ? "Editor configuration" : entry.kind === "timeline" ? "Unsaved inline timeline edits" : entry.kind === "step" ? "Input step editor" : entry.kind === "macos" ? "macOS export-only draft" : "Visual conditions"}</p>
+      <p>{entry.label} · {entry.kind === "configuration" ? "Editor configuration" : entry.kind === "timeline" ? "Unsaved inline timeline edits" : entry.kind === "step" ? "Input step editor" : entry.kind === "macos" ? "Unsaved Mac macro" : "Visual conditions"}</p>
       <div className="button-row"><button className="secondary-button" disabled={disabled} onClick={() => void restore(entry.id)} aria-label={`Restore ${entry.kind} draft for ${entry.label}`}>Restore</button>
         <button className="secondary-button" disabled={disabled} onClick={() => discard(entry.id)} aria-label={`Discard ${entry.kind} draft for ${entry.label}`}>Discard</button></div>
     </div>)}

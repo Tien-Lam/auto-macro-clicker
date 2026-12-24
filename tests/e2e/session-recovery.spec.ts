@@ -60,7 +60,7 @@ test("visual draft restores reference pixels without saving guards or native act
   await expect(page.getByRole("status").filter({hasText:"Visual conditions saved"})).toBeVisible();
   await expect.poll(() => page.evaluate((key)=>JSON.parse(localStorage.getItem(key)!).entries.length,key)).toBe(0);
 });
-test("Mac export-only drafts survive workspace switching and restart with target authority cleared", async ({page}) => {
+test("Mac drafts survive workspace switching and restart with target authority cleared", async ({page}) => {
   await page.goto("/?mockPlatform=macos&mockForeignSchemaV2=1&mockMacTargets=1&mockFinalCandidate=1");
   const mac = page.getByRole("button",{name:"MacBook editing macro, inactive schema v2 macos macro"}); await mac.click();
   await page.getByRole("button",{name:"Duplicate draft input",exact:true}).click();
