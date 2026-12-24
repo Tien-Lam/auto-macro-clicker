@@ -1,0 +1,16 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>Stop bar</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; }
+  body { display: flex; background: #1f2430; color: #fff; font: 13px system-ui; user-select: none; }
+  #grip { width: 60px; display: grid; place-items: center; cursor: move; }
+  #text { flex: 1; display: grid; align-items: center; }
+  button { width: 100px; border: 0; background: #d92d20; color: #fff; font: 600 14px system-ui; }
+</style>
+<div id="grip" data-tauri-drag-region>⠿</div>
+<div id="text">Macro running</div>
+<button id="stop">Stop</button>
+<script>
+  document.getElementById("stop").onclick = () => window.__TAURI__.core.invoke("stop_pressed");
+</script>

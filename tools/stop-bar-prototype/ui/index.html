@@ -1,0 +1,15 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>Stop bar prototype</title>
+<style>
+  body { font: 15px system-ui; margin: 24px; }
+  pre { white-space: pre-wrap; }
+</style>
+<h1>Stop bar prototype</h1>
+<p>Click in another window, then press Stop on the bar. The window in front should not change.</p>
+<pre id="log"></pre>
+<script>
+  setInterval(async () => {
+    document.getElementById("log").textContent = await window.__TAURI__.core.invoke("status");
+  }, 300);
+</script>

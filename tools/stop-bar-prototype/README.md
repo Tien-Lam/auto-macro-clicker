@@ -1,0 +1,24 @@
+# Floating Stop bar prototype
+
+Throwaway. It answers one question: can a small bar with a Stop button be clicked
+while the window that a macro plays into keeps focus? It is not part of the app
+and must not be merged.
+
+It opens its own stand-in target window, plays the letter A into it, and clicks,
+drags and taps the bar. It sends input only to its own two windows. Keep your
+hands off the mouse while it runs, about a minute for each kind of bar. The
+target closes itself after 60 seconds at the latest.
+
+    cargo run --release -- auto native results
+    cargo run --release -- auto webview results
+    cargo run --release -- interactive native
+
+`native` is a bar drawn with the system's own window functions. `webview` is a
+Tauri window like the rest of the app. `interactive` leaves the bar on screen so
+that it can be tried over any program.
+
+Modes can be named after the folder: `normal`, `fullscreen`, and on Windows
+`topmost`, `exclusive` and `exclusive-legacy`, on a Mac `captured`.
+
+On a Mac, the program that starts the trial needs Accessibility permission, and
+Screen Recording for the screenshots.
