@@ -379,8 +379,10 @@ mod tests {
         assert!(start.elapsed() < TIME_LIMIT, "{:?}", start.elapsed());
 
         // A kept worker that ended by itself is replaced without an error.
-        let ended = |slot: &mut Option<Worker>| slot.as_mut().unwrap().process.kill();
-        ended(&mut WORKER.lock()).unwrap();
+        // Another test may have used it up in the meantime.
+        if let Some(worker) = WORKER.lock().as_mut() {
+            worker.process.kill().unwrap();
+        }
         request(&picture(40, 40), Instant::now() + TIME_LIMIT, &|| false).unwrap();
     }
 
