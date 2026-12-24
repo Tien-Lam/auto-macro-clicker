@@ -59,7 +59,12 @@ describe("macOS Phase 7 release contract", () => {
     const after = '\nfn after() {\n    println!("{macro_data}");\n}\n';
     expect(withoutTestModules(`${before}${testModule}${after}`)).toBe(`${before}${after}`);
     expect(withoutTestModules(`${testModule}${after}${testModule}`)).toBe(after);
+    for (const condition of ["all(test, windows)", 'all(test, target_os = "macos")']) {
+      const platformModule = testModule.replace("cfg(test)", `cfg(${condition})`);
+      expect(withoutTestModules(`${platformModule}${after}`)).toBe(after);
+    }
     for (const kept of [
+      testModule.replace("cfg(test)", "cfg(all(any(test, windows), unix))"),
       testModule.replace("cfg(test)", "cfg(any(windows, test))"),
       testModule.replace("cfg(test)", "cfg(not(test))"),
       testModule.replace("mod tests {", "fn helper() {"),
