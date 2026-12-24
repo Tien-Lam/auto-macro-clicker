@@ -8,7 +8,7 @@ import windowsConfig from "../../src-tauri/tauri.windows.conf.json";
 import iconManifest from "../../src-tauri/icons/icon.icns.json";
 import fixtureDefinition from "../fixtures/macos-release-notary-cases.json";
 import securityPolicy from "../fixtures/macos-security-policy.json";
-import { generateMacosSecurityEvidence, isAllowedProductionDiagnostic } from "../../scripts/generate-macos-security-evidence";
+import { generateMacosSecurityEvidence, isAllowedProductionDiagnostic, withoutTestModules } from "../../scripts/generate-macos-security-evidence";
 import { refuseLocalDevelopmentApp, runCredentialedMacosCandidate } from "../../scripts/macos-release-candidate";
 import { verifyMacosDistributionFixture } from "../../scripts/verify-macos-distribution-fixture";
 import { validateMacosBuildIdentity } from "../../scripts/lib/macos-build-identity";
@@ -53,6 +53,24 @@ describe("macOS Phase 7 release contract", () => {
     expect(isAllowedProductionDiagnostic(other, probe)).toBe(false);
     expect(isAllowedProductionDiagnostic(main, 'println!("{}", runtime_macro_data);')).toBe(false);
   });
+  it("leaves only top-level test modules out of the diagnostic check", () => {
+    const testModule = '#[cfg(test)]\nmod tests {\n    #[test]\n    fn a() {\n        println!("{total}");\n    }\n}';
+    const before = "fn before() {\n}\n";
+    const after = '\nfn after() {\n    println!("{macro_data}");\n}\n';
+    expect(withoutTestModules(`${before}${testModule}${after}`)).toBe(`${before}${after}`);
+    expect(withoutTestModules(`${testModule}${after}${testModule}`)).toBe(after);
+    for (const kept of [
+      testModule.replace("cfg(test)", "cfg(any(windows, test))"),
+      testModule.replace("cfg(test)", "cfg(not(test))"),
+      testModule.replace("mod tests {", "fn helper() {"),
+      testModule.replace(/^/gm, "    "),
+      testModule.replace(/\}$/, ""),
+      '#[cfg(test)]\nmod tests;\nfn a() {\n    println!("{macro_data}");\n}\n',
+    ]) {
+      expect(withoutTestModules(kept)).toBe(kept);
+    }
+  });
+
   it("keeps platform bundle configuration separate and support claims disabled", () => {
     const entitlements = readFileSync(
       resolve(repositoryRoot, "src-tauri/macos/Entitlements.plist"),
