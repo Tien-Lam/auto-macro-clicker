@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from "react";
 import type { DiagnosticMacro } from "./macro-diagnostics";
 import { formatDiagnosticDuration } from "./macro-diagnostics";
-import { simulateMacroPreview, PREVIEW_MAX_EVENTS, PREVIEW_MAX_RUNS } from "./macro-preview";
+import { hypotheticalOutcomes, simulateMacroPreview, PREVIEW_MAX_EVENTS, PREVIEW_MAX_RUNS } from "./macro-preview";
 import type { HypotheticalOutcome, MacroPreview, PreviewStatus } from "./macro-preview";
 import { detectorKinds } from "./detectors";
 import { useVisualConditionsDraft } from "./visual-condition-drafts";
@@ -15,6 +15,9 @@ const statusLabels: Record<PreviewStatus, string> = {
   heldGuardRefusal: "Hypothetical held-input refusal",
   durationLimit: "Scheduled stop-after cap",
   truncated: "Preview truncated — not complete",
+};
+const outcomeLabels: Record<HypotheticalOutcome, string> = {
+  match: "Hypothetical match", mismatch: "Hypothetical mismatch", timeout: "Hypothetical time-out", captureFailure: "Hypothetical capture failure",
 };
 const tracePageSize = 25;
 function time(value: string) {
@@ -72,7 +75,7 @@ export function MacroPreviewPanel({ macro, onSelectStep, resetToken = 0 }: {
           const next = { ...choices, [rule.id]: event.target.value as HypotheticalOutcome };
           if (!event.target.value) delete next[rule.id];
           setChoices(next); setSnapshot(null); setCursor(0); setError("");
-        }}><option value="">Unspecified — pause here</option><option value="match">Hypothetical match</option><option value="mismatch">Hypothetical mismatch</option>{detectorKinds[rule.detector.kind].usesScreen && <option value="captureFailure">Hypothetical capture failure</option>}</select>
+        }}><option value="">Unspecified — pause here</option>{hypotheticalOutcomes(rule).filter((item) => item !== "captureFailure" || detectorKinds[rule.detector.kind].usesScreen).map((item) => <option key={item} value={item}>{outcomeLabels[item]}</option>)}</select>
       </label>)}
     </fieldset>}
     <label className="field"><span>Preview run budget</span><input type="number" min="1" max={PREVIEW_MAX_RUNS} step="1" value={budget} onChange={event => { setBudget(event.target.value); setSnapshot(null); setCursor(0); setError(""); }} /></label>

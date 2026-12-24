@@ -1,4 +1,5 @@
 mod bundle;
+mod condition_action;
 mod detectors;
 #[cfg(windows)]
 mod emergency_keys;
@@ -1566,6 +1567,8 @@ fn start_playback(
             .map(|s| s.id())
             .collect::<Vec<_>>(),
     )?;
+    plan.validate_match_positions(&profile.steps)?;
+    plan.validate_playback(&profile.playback)?;
     let visual = visual::VisualExecution {
         plan,
         capture: visual_capture::Capture {

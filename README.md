@@ -46,6 +46,8 @@ See [Testing](docs/TESTING.md) for focused checks and the interactive native-inp
 - Recover unsaved editor and visual-condition drafts explicitly after a restart.
 - Continue, skip, branch or stop at random, with a chance you set, as a condition on a step.
 - Check for a color at a point or anywhere in an area, or how full a health or progress bar is, as a condition on a step.
+- Wait until a condition matches, or no longer matches, with a time limit and its own time-out outcome.
+- Click, move or scroll where a condition found its match, with an optional offset.
 - Transfer macro profiles and their saved visual conditions together in a complete bundle, with an import preview and new-copy identities.
 - Switch between persistent light, dark, and OLED themes.
 - Keep one app instance per desktop user so local macro writes cannot race.
@@ -80,7 +82,7 @@ of native access, target readiness, input delivery, or safe playback.
 
 Macro preview simulates current editor input with either saved visual conditions
 or the explicitly selected current condition draft. Choose hypothetical match,
-mismatch, or capture-failure outcomes; unspecified conditions pause the scenario.
+mismatch, time-out, or capture-failure outcomes; unspecified conditions pause the scenario.
 Step through scheduled waits, pointer/key actions, and held inputs without capture,
 focus, input dispatch, permission prompts, or saves. Runs, events, diagnostics,
 and held-input displays are bounded; truncation is not completion. Changing the
@@ -124,7 +126,7 @@ condition exports remain available.
 - A hotkey counts once for each press. Release its key before it can start a macro again, also after a run or an emergency stop. A start and stop hotkey also works while its macro holds Ctrl, Alt, Shift or Win; if you keep its key down after such a stop, wait about a second before you use it again.
 - A scheduled start that finds the app busy, or that is late because the computer slept, is skipped and shown, not queued. After an emergency stop nothing scheduled runs until you allow it again, also after a restart. A schedule in an imported macro file is not turned on.
 - Supported gamepad button names are trimmed and canonicalized before registration, so imported casing or surrounding whitespace cannot create a binding that validates but never fires.
-- Visual conditions look for a captured picture at its original size and rotation, on visible pixels only. Reading text, scaled or rotated pictures, and clicking on a match are not supported.
+- Visual conditions look for a captured picture at its original size and rotation, on visible pixels only. Reading text and scaled or rotated pictures are not supported. Using the place of a match is Windows only.
 - Elevated-window guarantees, scripting, cloud sync, and virtual gamepad replay are not supported.
 
 ## Documentation

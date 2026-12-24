@@ -11,6 +11,7 @@ use parking_lot::{Condvar, Mutex};
 use tauri::{AppHandle, Emitter};
 
 use crate::{
+    condition_action::click_end,
     model::{
         new_step_id, InputStep, KeyCodes, KeyModifier, MacroProfile, MouseButton, PlaybackConfig,
         PlaybackState, PlaybackStatus, TimingMode, DEFAULT_CHAR_DELAY_MS,
@@ -659,8 +660,8 @@ trait PlaybackMechanics {
         _step: &InputStep,
         _held: bool,
         _cancelled: &dyn Fn() -> bool,
-    ) -> Result<crate::visual::Outcome, String> {
-        Ok(crate::visual::Outcome::Continue {})
+    ) -> Result<crate::condition_action::Decision, String> {
+        Ok(crate::visual::Outcome::Continue {}.into())
     }
     fn focus(&self, target: &crate::model::TargetSpec) -> Result<(), String>;
     fn dispatch(
@@ -706,7 +707,7 @@ impl PlaybackMechanics for VisualPlaybackMechanics {
         step: &InputStep,
         held: bool,
         cancelled: &dyn Fn() -> bool,
-    ) -> Result<crate::visual::Outcome, String> {
+    ) -> Result<crate::condition_action::Decision, String> {
         self.0.outcome(step.id(), held, cancelled)
     }
     fn focus(&self, target: &crate::model::TargetSpec) -> Result<(), String> {
@@ -821,6 +822,23 @@ fn run_profile_inner<M: PlaybackMechanics>(
         .iter()
         .filter(|step| step.is_enabled())
         .collect();
+    let has_condition = |step: &InputStep| mechanics.has_visual_condition(step);
+    let step_time = |step: &InputStep| match step {
+        InputStep::Wait { duration_ms, .. } => *duration_ms,
+        InputStep::TypeText {
+            text,
+            char_delay_ms,
+            ..
+        } => char_delay_ms
+            .unwrap_or(DEFAULT_CHAR_DELAY_MS)
+            .saturating_mul(text.chars().count() as u64)
+            .saturating_add(planned_step_delay(&profile.playback, step)),
+        _ => planned_step_delay(&profile.playback, step),
+    };
+
+    // A press that moves to a matched place, or is skipped, takes the rest of its
+    // click with it. Otherwise the release would go to the recorded position.
+    let mut click: Option<ActiveClick> = None;
 
     let mut finished_runs = 0;
     loop {
@@ -828,6 +846,8 @@ fn run_profile_inner<M: PlaybackMechanics>(
             break;
         }
 
+        // Only a press that is still held continues into the next run.
+        click = click.filter(|click| click.end.is_none());
         variation.begin_run();
         let mut cursor = 0;
         while cursor < enabled_steps.len() {
@@ -836,16 +856,30 @@ fn run_profile_inner<M: PlaybackMechanics>(
                 break;
             }
 
+            click = click.filter(|click| click.end.is_none_or(|end| cursor <= end));
+            let skipped =
+                matches!(click, Some(ActiveClick { place: None, .. })) && step.position().is_some();
+            // The second press of a moved double-click is compared with the first
+            // one where that went, so that no random wait comes between them.
+            let at_click = click
+                .and_then(|click| click.place)
+                .and_then(|place| step.at_position(place));
+
             variation.begin_step(step);
             let planned_delay_ms = planned_step_delay(&profile.playback, step);
             let delay_ms = planned_delay_ms.saturating_add(variation.extra_delay(
-                step,
+                at_click.as_ref().unwrap_or(step),
                 planned_delay_ms,
                 clock.tick(paused.load(Ordering::SeqCst)),
-                !held_inputs.is_empty(),
+                skipped || !held_inputs.is_empty(),
             ));
             if !wait_with_controls(delay_ms, cancel.flag(), &paused, &mut clock, duration_limit) {
                 return Ok(());
+            }
+
+            if skipped {
+                cursor += 1;
+                continue;
             }
 
             let step_cancel = if mechanics.has_visual_condition(step) {
@@ -853,14 +887,24 @@ fn run_profile_inner<M: PlaybackMechanics>(
             } else {
                 cancel.clone()
             };
-            let outcome = mechanics.visual_outcome(step, !held_inputs.is_empty(), &|| {
-                step_cancel.is_cancelled()
+            // A pause ends the check, so active time runs like the wall clock.
+            let deadline = clock.deadline(paused.load(Ordering::SeqCst), duration_limit);
+            // Only an error that the time limit caused is an ordinary end.
+            let out_of_time = std::cell::Cell::new(false);
+            let decision = mechanics.visual_outcome(step, !held_inputs.is_empty(), &|| {
+                if deadline.is_some_and(|end| Instant::now() >= end) {
+                    out_of_time.set(true);
+                }
+                step_cancel.is_cancelled() || out_of_time.get()
             });
             // Stopping during a capture is not a capture failure.
             if cancel.is_cancelled() {
                 return Ok(());
             }
-            let outcome = outcome.map_err(|error| {
+            if decision.is_err() && !step_cancel.is_cancelled() && out_of_time.get() {
+                return Ok(());
+            }
+            let decision = decision.map_err(|error| {
                 if step_cancel.is_cancelled() {
                     "playback stopped because it was paused while a visual condition was being checked; run the macro again".to_string()
                 } else {
@@ -870,10 +914,16 @@ fn run_profile_inner<M: PlaybackMechanics>(
             if step_cancel.is_cancelled() {
                 return Ok(());
             }
-            match outcome {
+            match decision.outcome {
                 crate::visual::Outcome::Continue {} => {}
                 crate::visual::Outcome::Stop {} => return Ok(()),
                 crate::visual::Outcome::Skip {} => {
+                    if decision.skip_whole_click {
+                        let end = click_end(&enabled_steps, cursor, &has_condition, &step_time);
+                        if end.is_some() {
+                            click = Some(ActiveClick { place: None, end });
+                        }
+                    }
                     cursor += 1;
                     continue;
                 }
@@ -910,6 +960,12 @@ fn run_profile_inner<M: PlaybackMechanics>(
                     return Ok(());
                 }
             } else {
+                if decision.position.is_some() && !step.can_move_to_match() {
+                    return Err("this action cannot use the matched place".into());
+                }
+                let position = decision.position.or(click.and_then(|click| click.place));
+                let moved = position.and_then(|position| step.at_position(position));
+                let step = moved.as_ref().unwrap_or(step);
                 // A pause only ends the run before the first input that follows
                 // a visual condition. Later inputs of the step wait for resume.
                 let mut input_cancel = &step_cancel;
@@ -927,7 +983,13 @@ fn run_profile_inner<M: PlaybackMechanics>(
                             mechanics,
                             held_inputs,
                             before_input,
-                        )?;
+                        )
+                        .map_err(|error| match position.filter(|_| moved.is_some()) {
+                            Some((x, y)) => format!(
+                                "{error} This action used the matched place at {x}, {y}, not its recorded position."
+                            ),
+                            None => error,
+                        })?;
                         if !dispatched {
                             return Ok(());
                         }
@@ -951,6 +1013,18 @@ fn run_profile_inner<M: PlaybackMechanics>(
                             return Ok(());
                         }
                     }
+                }
+                if decision.position.is_some() && matches!(step, InputStep::MouseDown { .. }) {
+                    click = Some(ActiveClick {
+                        place: decision.position,
+                        end: click_end(&enabled_steps, cursor, &has_condition, &step_time),
+                    });
+                } else if click.is_some_and(|click| click.end.is_none())
+                    && !held_inputs
+                        .iter()
+                        .any(|input| matches!(input, HeldInput::Mouse { .. }))
+                {
+                    click = None;
                 }
             }
             cursor += 1;
@@ -976,6 +1050,15 @@ fn run_profile_inner<M: PlaybackMechanics>(
     }
 
     Ok(())
+}
+
+/// The click that a condition moved or skipped.
+#[derive(Clone, Copy)]
+struct ActiveClick {
+    /// None when the click is skipped.
+    place: Option<(i32, i32)>,
+    /// Index of its last step. None while no later step of this run releases it.
+    end: Option<usize>,
 }
 
 /// Splits a step into the single inputs that the backend accepts, so that each
@@ -1551,6 +1634,12 @@ impl ActiveClock {
         }
     }
 
+    /// When the active time reaches the limit, if playback is not paused before.
+    pub(crate) fn deadline(&mut self, paused: bool, limit: Option<Duration>) -> Option<Instant> {
+        let remaining = limit?.saturating_sub(self.tick(paused));
+        self.last_tick.checked_add(remaining)
+    }
+
     fn tick(&mut self, paused: bool) -> Duration {
         self.tick_at(Instant::now(), paused)
     }
@@ -2058,6 +2147,9 @@ mod tests {
         backend: InjectedPlaybackMechanics,
         attach: String,
         outcome: crate::visual::Outcome,
+        position: Option<(i32, i32)>,
+        skip_whole_click: bool,
+        delay: Duration,
         fail: bool,
         cancel: Option<Arc<AtomicBool>>,
         pause_epoch: Option<Arc<AtomicU64>>,
@@ -2071,9 +2163,9 @@ mod tests {
             step: &InputStep,
             held: bool,
             _: &dyn Fn() -> bool,
-        ) -> Result<crate::visual::Outcome, String> {
+        ) -> Result<crate::condition_action::Decision, String> {
             if step.id() != self.attach {
-                return Ok(crate::visual::Outcome::Continue {});
+                return Ok(crate::visual::Outcome::Continue {}.into());
             }
             if held {
                 return Err("visual condition reached while input held".into());
@@ -2084,10 +2176,15 @@ mod tests {
             if let Some(epoch) = &self.pause_epoch {
                 epoch.fetch_add(2, Ordering::SeqCst);
             }
+            thread::sleep(self.delay);
             if self.fail {
                 return Err("capture failure".into());
             }
-            Ok(self.outcome.clone())
+            Ok(crate::condition_action::Decision {
+                outcome: self.outcome.clone(),
+                position: self.position,
+                skip_whole_click: self.skip_whole_click,
+            })
         }
         fn focus(&self, target: &crate::model::TargetSpec) -> Result<(), String> {
             self.backend.focus(target)
@@ -2132,6 +2229,9 @@ mod tests {
                 backend: InjectedPlaybackMechanics::failing_on(usize::MAX),
                 attach: "a".into(),
                 outcome,
+                position: None,
+                skip_whole_click: false,
+                delay: Duration::ZERO,
                 fail: false,
                 cancel: None,
                 pause_epoch: None,
@@ -2157,6 +2257,9 @@ mod tests {
                 backend: InjectedPlaybackMechanics::failing_on(usize::MAX),
                 attach: down.id().into(),
                 outcome: crate::visual::Outcome::Continue {},
+                position: None,
+                skip_whole_click: false,
+                delay: Duration::ZERO,
                 fail,
                 cancel: (!fail).then(|| cancel.clone()),
                 pause_epoch: None,
@@ -2181,6 +2284,9 @@ mod tests {
             backend: InjectedPlaybackMechanics::failing_on(usize::MAX),
             attach: step.id().into(),
             outcome: crate::visual::Outcome::Continue {},
+            position: None,
+            skip_whole_click: false,
+            delay: Duration::ZERO,
             fail: true,
             cancel: Some(cancel.clone()),
             pause_epoch: None,
@@ -2206,6 +2312,9 @@ mod tests {
             backend: InjectedPlaybackMechanics::failing_on(usize::MAX),
             attach: step.id().into(),
             outcome: crate::visual::Outcome::Continue {},
+            position: None,
+            skip_whole_click: false,
+            delay: Duration::ZERO,
             fail: true,
             cancel: None,
             pause_epoch: Some(cancel.pause_epoch.clone()),
@@ -2233,6 +2342,9 @@ mod tests {
             backend: InjectedPlaybackMechanics::failing_on(usize::MAX),
             attach: second.id().into(),
             outcome: crate::visual::Outcome::Skip {},
+            position: None,
+            skip_whole_click: false,
+            delay: Duration::ZERO,
             fail: false,
             cancel: None,
             pause_epoch: None,
@@ -2258,6 +2370,9 @@ mod tests {
             backend: InjectedPlaybackMechanics::failing_on(usize::MAX),
             attach: step.id().into(),
             outcome: crate::visual::Outcome::Continue {},
+            position: None,
+            skip_whole_click: false,
+            delay: Duration::ZERO,
             fail: false,
             cancel: None,
             pause_epoch: Some(cancel.pause_epoch.clone()),
@@ -2273,6 +2388,340 @@ mod tests {
         .unwrap();
         assert_eq!(mechanics.backend.dispatch_count.load(Ordering::SeqCst), 0);
     }
+    fn mouse(kind: &str, button: &str, x: i32) -> InputStep {
+        serde_json::from_value(serde_json::json!({
+            "type": kind, "id": format!("{kind}-{button}-{x}"), "enabled": true, "delayMs": 0,
+            "x": x, "y": 1,
+        }))
+        .or_else(|_| {
+            serde_json::from_value(serde_json::json!({
+                "type": kind, "id": format!("{kind}-{button}-{x}"), "enabled": true, "delayMs": 0,
+                "button": button, "x": x, "y": 1,
+            }))
+        })
+        .unwrap()
+    }
+    fn at_match(attach: &InputStep) -> ScriptedVisualMechanics {
+        ScriptedVisualMechanics {
+            backend: InjectedPlaybackMechanics::failing_on(usize::MAX),
+            attach: attach.id().into(),
+            outcome: crate::visual::Outcome::Continue {},
+            position: Some((500, 600)),
+            skip_whole_click: true,
+            delay: Duration::ZERO,
+            fail: false,
+            cancel: None,
+            pause_epoch: None,
+        }
+    }
+    /// The steps that reached the target check, which sees the final positions.
+    fn checked_positions(
+        steps: Vec<InputStep>,
+        mechanics: &ScriptedVisualMechanics,
+        refuse: bool,
+    ) -> (Result<(), String>, Vec<(i32, i32)>) {
+        let mut profile = MacroProfile::empty("at match");
+        profile.steps = steps;
+        let mut positions = Vec::new();
+        let result = run_profile_with_mechanics(
+            profile,
+            PlaybackCancel::new(),
+            Arc::new(AtomicBool::new(false)),
+            mechanics,
+            |step| {
+                if let InputStep::MouseMove { x, y, .. }
+                | InputStep::MouseDown { x, y, .. }
+                | InputStep::MouseUp { x, y, .. } = step
+                {
+                    positions.push((*x, *y));
+                }
+                if refuse {
+                    Err("outside the target.".into())
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        (result, positions)
+    }
+
+    #[test]
+    fn everything_until_the_release_uses_the_place_of_a_matched_press() {
+        let steps = vec![
+            mouse("mouseMove", "", 1),
+            mouse("mouseDown", "left", 2),
+            mouse("mouseMove", "", 3),
+            mouse("mouseUp", "right", 4),
+            mouse("mouseUp", "left", 5),
+            mouse("mouseMove", "", 6),
+        ];
+        let mechanics = at_match(&steps[1]);
+        let (result, positions) = checked_positions(steps, &mechanics, false);
+        result.unwrap();
+        let place = (500, 600);
+        assert_eq!(positions, [(1, 1), place, place, place, place, (6, 1)]);
+    }
+
+    fn double_click() -> Vec<InputStep> {
+        vec![
+            mouse("mouseDown", "left", 20),
+            mouse("mouseUp", "left", 21),
+            mouse("mouseMove", "", 22),
+            mouse("mouseDown", "left", 23),
+            mouse("mouseUp", "left", 24),
+            mouse("mouseDown", "left", 90),
+            mouse("mouseUp", "left", 91),
+        ]
+    }
+
+    #[test]
+    fn a_double_click_stays_together_but_a_click_elsewhere_does_not_move() {
+        let steps = double_click();
+        let mechanics = at_match(&steps[0]);
+        let (result, positions) = checked_positions(steps, &mechanics, false);
+        result.unwrap();
+        let place = (500, 600);
+        assert_eq!(
+            positions,
+            [place, place, place, place, place, (90, 1), (91, 1)]
+        );
+    }
+
+    #[test]
+    fn random_waits_and_positions_keep_a_moved_double_click_together() {
+        let steps = double_click();
+        let mechanics = at_match(&steps[0]);
+        let mut profile = MacroProfile::empty("random at match");
+        profile.steps = steps;
+        profile.playback.repeat_count = Some(15);
+        profile.playback.random_delay_ms = Some(60);
+        profile.playback.random_radius_px = Some(20);
+        let mut presses = Vec::new();
+        run_profile_with_mechanics(
+            profile,
+            PlaybackCancel::new(),
+            Arc::new(AtomicBool::new(false)),
+            &mechanics,
+            |step| {
+                if let InputStep::MouseDown { x, y, .. } = step {
+                    presses.push((Instant::now(), (*x, *y)));
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        // Each run has the double-click at the match and one more click.
+        let mut gaps = Vec::new();
+        for run in presses.chunks(3) {
+            assert_eq!(run[0].1, run[1].1);
+            let (x, y) = (run[0].1 .0 - 500, run[0].1 .1 - 600);
+            assert!(x * x + y * y <= 400, "{x},{y} from the matched place");
+            gaps.push(run[1].0 - run[0].0);
+        }
+        gaps.sort();
+        assert!(gaps[7] < Duration::from_millis(15), "{gaps:?}");
+    }
+
+    #[test]
+    fn a_slow_repeat_or_a_drag_from_the_same_spot_is_a_separate_action() {
+        let place = (500, 600);
+        for (between, release, together) in [(400, 21, true), (501, 21, false), (0, 301, false)] {
+            let steps = vec![
+                mouse("mouseDown", "left", 20),
+                mouse("mouseUp", "left", 20),
+                InputStep::Wait {
+                    id: "between".into(),
+                    enabled: true,
+                    delay_ms: 0,
+                    duration_ms: between,
+                },
+                mouse("mouseDown", "left", 21),
+                mouse("mouseUp", "left", release),
+            ];
+            let mechanics = at_match(&steps[0]);
+            let (result, positions) = checked_positions(steps, &mechanics, false);
+            result.unwrap();
+            let second = if together {
+                [place, place]
+            } else {
+                [(21, 1), (release, 1)]
+            };
+            assert_eq!(positions, [place, place, second[0], second[1]]);
+        }
+    }
+
+    #[test]
+    fn typing_during_a_click_counts_towards_the_double_click_time() {
+        for (characters, moved) in [("abcde", true), ("abcdefghijkl", false)] {
+            let steps = vec![
+                mouse("mouseDown", "left", 20),
+                type_text(characters, None),
+                mouse("mouseUp", "left", 20),
+                mouse("mouseDown", "left", 21),
+                mouse("mouseUp", "left", 21),
+            ];
+            let mechanics = at_match(&steps[0]);
+            let (result, positions) = checked_positions(steps, &mechanics, false);
+            result.unwrap();
+            let last = if moved { (500, 600) } else { (21, 1) };
+            assert_eq!(positions.last(), Some(&last), "{characters}");
+        }
+    }
+
+    #[test]
+    fn skipping_a_press_after_a_wait_skips_its_whole_click() {
+        for (whole, expected) in [(true, 2), (false, 6)] {
+            let steps = double_click();
+            let mut mechanics = at_match(&steps[0]);
+            mechanics.outcome = crate::visual::Outcome::Skip {};
+            mechanics.position = None;
+            mechanics.skip_whole_click = whole;
+            let (result, positions) = checked_positions(steps, &mechanics, false);
+            result.unwrap();
+            assert_eq!(positions.len(), expected);
+        }
+        // Without a release, nothing after the press is skipped.
+        let steps = vec![mouse("mouseDown", "left", 2), mouse("mouseMove", "", 3)];
+        let mut mechanics = at_match(&steps[0]);
+        mechanics.outcome = crate::visual::Outcome::Skip {};
+        let (_, positions) = checked_positions(steps, &mechanics, false);
+        assert_eq!(positions, [(3, 1)]);
+    }
+
+    #[test]
+    fn a_real_failure_after_the_time_limit_is_still_reported() {
+        let step = mouse("mouseDown", "left", 1);
+        let mut mechanics = at_match(&step);
+        mechanics.fail = true;
+        mechanics.delay = Duration::from_millis(60);
+        let mut profile = MacroProfile::empty("late failure");
+        profile.steps = vec![step];
+        profile.playback.duration_ms = Some(30);
+        let paused = Arc::new(AtomicBool::new(false));
+        let result =
+            run_profile_with_mechanics(profile, PlaybackCancel::new(), paused, &mechanics, |_| {
+                Ok(())
+            });
+        assert_eq!(result, Err("capture failure".into()));
+    }
+
+    #[test]
+    fn a_click_step_clicks_only_at_the_matched_place() {
+        let click = InputStep::Click {
+            id: "click".into(),
+            enabled: true,
+            delay_ms: 0,
+            button: MouseButton::Left,
+            clicks: 2,
+            x: 1,
+            y: 1,
+        };
+        let mechanics = at_match(&click);
+        let steps = vec![click, mouse("mouseMove", "", 6)];
+        let (result, positions) = checked_positions(steps, &mechanics, false);
+        result.unwrap();
+        let place = (500, 600);
+        assert_eq!(positions, [place, place, place, place, (6, 1)]);
+    }
+
+    #[test]
+    fn a_moved_pointer_does_not_move_the_press_after_it() {
+        let steps = vec![mouse("mouseMove", "", 1), mouse("mouseDown", "left", 2)];
+        let mechanics = at_match(&steps[0]);
+        let (result, positions) = checked_positions(steps, &mechanics, false);
+        result.unwrap();
+        assert_eq!(positions, [(500, 600), (2, 1)]);
+    }
+
+    #[test]
+    fn a_matched_place_outside_the_target_or_on_a_key_is_never_dispatched() {
+        let press = mouse("mouseDown", "left", 2);
+        let mechanics = at_match(&press);
+        let (result, positions) = checked_positions(vec![press], &mechanics, true);
+        assert!(result.unwrap_err().contains("matched place at 500, 600"));
+        assert_eq!(positions, [(500, 600)]);
+        assert_eq!(mechanics.backend.dispatch_count.load(Ordering::SeqCst), 0);
+
+        for step in [key_down("A", 65), mouse("mouseUp", "left", 2)] {
+            let mechanics = at_match(&step);
+            let (result, _) = checked_positions(vec![step], &mechanics, false);
+            assert!(result.unwrap_err().contains("cannot use the matched place"));
+            assert_eq!(mechanics.backend.dispatch_count.load(Ordering::SeqCst), 0);
+        }
+    }
+
+    /// Never matches, like a wait for something that does not appear.
+    struct EndlessWait(InjectedPlaybackMechanics);
+    impl PlaybackMechanics for EndlessWait {
+        fn has_visual_condition(&self, _: &InputStep) -> bool {
+            true
+        }
+        fn visual_outcome(
+            &self,
+            _: &InputStep,
+            _: bool,
+            cancelled: &dyn Fn() -> bool,
+        ) -> Result<crate::condition_action::Decision, String> {
+            let rule: crate::visual::Rule = serde_json::from_value(serde_json::json!({
+                "id": "r", "beforeStepId": "a", "enabled": true,
+                "detector": {"kind": "chance", "percent": 1},
+                "onMatch": {"kind": "continue"}, "onMismatch": {"kind": "stop"},
+                "wait": {"until": "match", "timeoutMs": 10_000, "intervalMs": 10_000,
+                    "onTimeout": {"kind": "continue"}},
+            }))
+            .unwrap();
+            let no_match = || Ok(crate::detectors::Detection::NotMatched { reading: None });
+            rule.decide(&no_match, cancelled)
+        }
+        fn focus(&self, target: &crate::model::TargetSpec) -> Result<(), String> {
+            self.0.focus(target)
+        }
+        fn dispatch(
+            &self,
+            target: &crate::model::TargetSpec,
+            step: &InputStep,
+            cancelled: &dyn Fn() -> bool,
+        ) -> Result<bool, DispatchError> {
+            self.0.dispatch(target, step, cancelled)
+        }
+        fn release(&self, step: &InputStep) -> Result<(), String> {
+            self.0.release(step)
+        }
+    }
+
+    #[test]
+    fn stop_emergency_stop_pause_and_the_time_limit_all_end_a_wait() {
+        for ending in ["stop", "emergency", "pause", "limit"] {
+            let mut profile = MacroProfile::empty("endless wait");
+            profile.steps = vec![mouse("mouseDown", "left", 1)];
+            if ending == "limit" {
+                profile.playback.duration_ms = Some(40);
+            }
+            let epoch = Arc::new(AtomicU64::new(7));
+            let cancel = PlaybackCancel::with_emergency_epoch(epoch.clone(), 7);
+            let paused = Arc::new(AtomicBool::new(false));
+            let mechanics = EndlessWait(InjectedPlaybackMechanics::failing_on(usize::MAX));
+            let (stop, pause) = (cancel.clone(), paused.clone());
+            let trigger = thread::spawn(move || {
+                thread::sleep(Duration::from_millis(40));
+                match ending {
+                    "stop" => stop.request(),
+                    "emergency" => epoch.store(8, Ordering::SeqCst),
+                    "pause" => pause.store(true, Ordering::SeqCst),
+                    _ => {}
+                }
+            });
+            let result =
+                run_profile_with_mechanics(profile, cancel, paused, &mechanics, |_| Ok(()));
+            trigger.join().unwrap();
+            match ending {
+                "pause" => assert!(result.unwrap_err().contains("paused")),
+                _ => assert_eq!(result, Ok(()), "{ending}"),
+            }
+            assert_eq!(mechanics.0.dispatch_count.load(Ordering::SeqCst), 0);
+        }
+    }
+
     #[test]
     fn target_activation_refusal_stops_before_guard_or_ordinary_dispatch() {
         let mechanics = InjectedPlaybackMechanics {

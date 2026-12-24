@@ -56,6 +56,13 @@ impl Detector {
             Self::Bar(detector) => detector.validate(),
         }
     }
+    /// Whether every match has a place, so that a mouse action can use it.
+    pub fn reports_place(&self) -> bool {
+        match self {
+            Self::Image(_) | Self::Pixel(_) | Self::Bar(_) => true,
+            Self::Chance(_) => false,
+        }
+    }
     /// The screen area to capture first. None skips the capture.
     pub fn scope(&self) -> Option<&Scope> {
         match self {

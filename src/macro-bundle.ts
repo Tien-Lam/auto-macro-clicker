@@ -5,6 +5,7 @@ import { validateInputStep } from "./macro-utils";
 import { parseJsonWithMetadata, validateIntegerLexemes, validateSchemaV2ImportForMock } from "./schema-v2-import-validation";
 import { RUN_SETTING_FIELDS, runSettingsError } from "./run-settings";
 import { parseTriggerMode, parseTriggerSchedule } from "./trigger-options";
+import { conditionOutcomes, mapConditionOutcomes } from "./condition-action";
 import type { InputStep, InspectedSchemaV2MacroProfile, MacroProfile, PlaybackConfig } from "./types";
 import { parseVisualPlan, validateVisualAttachments, type VisualPlan } from "./visual-conditions";
 
@@ -137,12 +138,12 @@ export async function parseMacroBundleForMock(raw: string): Promise<MacroBundle>
     else throw new Error("Unsupported bundle macro schema version.");
     const plan = parseVisualPlan(entry.visualConditions); entry.visualConditions = plan;
     if (plan.key.macroId !== macroId || plan.key.platform !== platform) throw new Error("Visual-condition identity does not match its macro.");
-    const steps = macro.steps as {id: string; enabled: boolean}[];
+    const steps = macro.steps as {id: string; type: string; enabled: boolean}[];
     validateVisualAttachments(plan, steps);
     const ids = new Set(steps.map((step) => step.id));
     for (const rule of plan.rules) {
       const index = steps.findIndex((step) => step.id === rule.beforeStepId);
-      if (!ids.has(rule.beforeStepId) || [rule.onMatch, rule.onMismatch].some((outcome) => outcome.kind === "jump" && !steps.slice(index + 1).some((step) => step.id === outcome.stepId && (!rule.enabled || step.enabled)))) throw new Error("Visual condition refers to a missing or non-forward step.");
+      if (!ids.has(rule.beforeStepId) || conditionOutcomes(rule).some((outcome) => outcome.kind === "jump" && !steps.slice(index + 1).some((step) => step.id === outcome.stepId && (!rule.enabled || step.enabled)))) throw new Error("Visual condition refers to a missing or non-forward step.");
     }
     if (entry.metadata !== undefined) validateBundleMetadata(entry.metadata);
   }
@@ -170,6 +171,6 @@ export function remapBundleEntry(entry: MacroBundleEntry): MacroBundleEntry {
   const now = new Date().toISOString();
   copy.macro = { ...copy.macro, id, name: `${name} (imported)`, createdAt: now, updatedAt: now, trigger: { kind: "manual" }, target, steps } as MacroProfile | InspectedSchemaV2MacroProfile;
   copy.visualConditions.key = { platform, macroId: id };
-  copy.visualConditions.rules = copy.visualConditions.rules.map((rule) => ({ ...rule, id: crypto.randomUUID(), beforeStepId: stepIds.get(rule.beforeStepId)!, onMatch: rule.onMatch.kind === "jump" ? { kind: "jump", stepId: stepIds.get(rule.onMatch.stepId)! } : rule.onMatch, onMismatch: rule.onMismatch.kind === "jump" ? { kind: "jump", stepId: stepIds.get(rule.onMismatch.stepId)! } : rule.onMismatch }));
+  copy.visualConditions.rules = copy.visualConditions.rules.map((rule) => ({ ...mapConditionOutcomes(rule, (outcome) => outcome.kind === "jump" ? { kind: "jump", stepId: stepIds.get(outcome.stepId)! } : outcome), id: crypto.randomUUID(), beforeStepId: stepIds.get(rule.beforeStepId)! }));
   return copy;
 }

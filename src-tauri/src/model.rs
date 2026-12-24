@@ -449,6 +449,56 @@ impl InputStep {
         }
     }
 
+    /// Whether this step can start at a matched place. A release cannot: it
+    /// belongs where its press was.
+    pub(crate) fn can_move_to_match(&self) -> bool {
+        match self {
+            Self::MouseMove { .. }
+            | Self::MouseDown { .. }
+            | Self::Click { .. }
+            | Self::Wheel { .. } => true,
+            Self::MouseUp { .. }
+            | Self::KeyDown { .. }
+            | Self::KeyUp { .. }
+            | Self::Wait { .. }
+            | Self::TypeText { .. }
+            | Self::KeyPress { .. } => false,
+        }
+    }
+
+    pub(crate) fn position(&self) -> Option<(i32, i32)> {
+        match self {
+            Self::MouseMove { x, y, .. }
+            | Self::MouseDown { x, y, .. }
+            | Self::MouseUp { x, y, .. }
+            | Self::Click { x, y, .. }
+            | Self::Wheel { x, y, .. } => Some((*x, *y)),
+            Self::KeyDown { .. }
+            | Self::KeyUp { .. }
+            | Self::Wait { .. }
+            | Self::TypeText { .. }
+            | Self::KeyPress { .. } => None,
+        }
+    }
+
+    /// The same step at another pointer position. None for a step without one.
+    pub(crate) fn at_position(&self, position: (i32, i32)) -> Option<Self> {
+        let mut step = self.clone();
+        match &mut step {
+            Self::MouseMove { x, y, .. }
+            | Self::MouseDown { x, y, .. }
+            | Self::MouseUp { x, y, .. }
+            | Self::Click { x, y, .. }
+            | Self::Wheel { x, y, .. } => (*x, *y) = position,
+            Self::KeyDown { .. }
+            | Self::KeyUp { .. }
+            | Self::Wait { .. }
+            | Self::TypeText { .. }
+            | Self::KeyPress { .. } => return None,
+        }
+        Some(step)
+    }
+
     pub fn with_delay(mut self, new_delay_ms: u64) -> Self {
         match &mut self {
             Self::KeyDown { delay_ms, .. }

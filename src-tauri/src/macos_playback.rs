@@ -396,10 +396,24 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
                 };
                 if let Some(visual) = step_visual {
                     let held = !self.state.lock().held.is_empty();
-                    let outcome =
-                        visual.outcome(step.id(), held, &|| guarded.require_current().is_err())?;
+                    let deadline =
+                        clock.deadline(control.paused.load(Ordering::SeqCst), duration_limit);
+                    let out_of_time = std::cell::Cell::new(false);
+                    let decision = visual.outcome(step.id(), held, &|| {
+                        if deadline.is_some_and(|end| std::time::Instant::now() >= end) {
+                            out_of_time.set(true);
+                        }
+                        guarded.require_current().is_err() || out_of_time.get()
+                    });
                     guarded.require_current()?;
-                    match outcome {
+                    if decision.is_err() && out_of_time.get() {
+                        return Ok(());
+                    }
+                    let decision = decision?;
+                    if decision.position.is_some() {
+                        return Err("macOS playback cannot use the matched place".into());
+                    }
+                    match decision.outcome {
                         crate::visual::Outcome::Continue {} => {}
                         crate::visual::Outcome::Stop {} => return Ok(()),
                         crate::visual::Outcome::Skip {} => {
@@ -889,9 +903,9 @@ mod tests {
             id: &str,
             held: bool,
             _: &dyn Fn() -> bool,
-        ) -> Result<crate::visual::Outcome, String> {
+        ) -> Result<crate::condition_action::Decision, String> {
             if id != self.attach {
-                return Ok(crate::visual::Outcome::Continue {});
+                return Ok(crate::visual::Outcome::Continue {}.into());
             }
             if held {
                 return Err("visual condition reached while input held".into());
@@ -905,7 +919,7 @@ mod tests {
             if let Some(epoch) = &self.pause_epoch {
                 epoch.fetch_add(2, Ordering::SeqCst);
             }
-            Ok(self.outcome.clone())
+            Ok(self.outcome.clone().into())
         }
     }
     #[test]

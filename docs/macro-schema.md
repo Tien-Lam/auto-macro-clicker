@@ -63,10 +63,38 @@ colors must differ, and a pixel within reach of both belongs to the nearer one.
 
 An entry, condition export, bundle entry or unsaved recovery draft that uses only
 image rules is still written as version 1, so 1.1.0 can read it. Anything else is written as version 2,
-which 1.1.0 refuses and keeps unchanged. A recovery snapshot is read as a whole,
+which 1.1.0 refuses and keeps unchanged. The same goes for a rule with one of the
+optional fields below. A recovery snapshot is read as a whole,
 so one version 2 draft makes 1.1.0 refuse, and keep, the entire snapshot. Both versions are read. Mixed fields and
 unknown kinds are refused. A check that cannot tell, such as unreadable text, stops
 the run with an error. It never selects the match or mismatch outcome.
+
+Two optional fields say what a rule does with its answer. They are left out when unset:
+
+| Field | Contents | Meaning |
+| --- | --- | --- |
+| `wait` | `until` (`match` or `noMatch`), `timeoutMs`, `intervalMs`, `onTimeout` | check again until the wanted answer |
+| `matchPosition` | `offsetX`, `offsetY` (−32767 to 32767) | use the centre of the match plus this offset for the attached action |
+
+A wait checks at once, then `intervalMs` (50 or more) after each check ends, and one
+last time when `timeoutMs` (at most 24 hours) is reached. `onTimeout` is an outcome of
+its own. The outcome that a wait never takes, `onMismatch` for `match` and `onMatch` for
+`noMatch`, must be `stop`. A check that cannot tell does not end a wait, because the thing
+to read may not be there yet, but a wait whose last check could not tell stops the run
+with an error. A capture failure, pausing, stopping, the emergency stop and the macro's
+time limit all end a wait and the run.
+
+`matchPosition` needs a kind that reports a place (`image`: the found picture, `pixel`: the
+first qualifying pixel, `bar`: the whole bar area), an attached pointer move, button press,
+click or wheel step, and the Windows platform. It cannot run together with
+`useCurrentPosition`, and `randomRadiusPx` counts from the matched place. Only a match may continue, so any other
+outcome that continues is refused, as is waiting for `noMatch`. After such a button
+press, the rest of the click uses the same place: every pointer action until that button
+is released, and a double-click's next press: the same button within 500 ms by the macro's
+timings, staying within 4 pixels of the recorded position. A place that is not on any display is
+refused. On Windows, when a rule with either field skips a button press, that same rest of the click
+is skipped too; other rules skip only the attached action. The
+target window and the place are checked immediately before each action.
 
 An image rule contains one opaque RGBA reference (base64, at most 262,144 pixels),
 a similarity threshold from 1–100 and a search scope. Every rule has match and
@@ -74,8 +102,11 @@ mismatch outcomes.
 Scopes are a fixed location, bounded region, selected visible window, or visible
 desktop. Outcomes are continue, stop, skip the attached action, or jump forward.
 Similarity is `100 × (1 − mean absolute RGB difference / 255)`, without scaling,
-OCR, or color-invariant recognition. Desktop searches return the first qualifying
-translation, not the highest score. A negative result does not claim a best score.
+OCR, or color-invariant recognition. A search matches when any translation qualifies.
+Its place and similarity are the best among the translations that overlap the first
+qualifying one, row by row, so an equally good or better picture elsewhere is not
+considered. For very large pictures at a low threshold this last step may stop early
+at the best place so far. A negative result does not claim a best score.
 Search work and capture memory are bounded; exhausting a bound is an error.
 
 Native capture uses visible desktop pixels, including occlusion. Mac capture

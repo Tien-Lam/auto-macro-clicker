@@ -1,4 +1,5 @@
 import { isCombinedStep, pressedInput, waitsInsideStepMs } from "./combined-steps";
+import { clickEnd, conditionOutcomes, describeMatchPosition, type MatchPosition } from "./condition-action";
 import { heldInputAction, type DiagnosticMacro } from "./macro-diagnostics";
 import { stepDetail, stepTitle, validateInputStep } from "./macro-utils";
 import { runConflict, runSettingsError } from "./run-settings";
@@ -11,9 +12,9 @@ export const PREVIEW_MAX_EVENTS = 2_000;
 export const PREVIEW_MAX_RUNS = 50;
 export const PREVIEW_MAX_FINDINGS = 100;
 export const PREVIEW_HELD_LABEL_LIMIT = 32;
-export type HypotheticalOutcome = "match" | "mismatch" | "captureFailure";
+export type HypotheticalOutcome = "match" | "mismatch" | "timeout" | "captureFailure";
 export type PreviewStatus = "complete" | "conditionStop" | "awaitingOutcome" | "captureFailure" | "heldGuardRefusal" | "durationLimit" | "truncated";
-export type PreviewEventKind = "startDelay" | "stepDelay" | "condition" | "action" | "wait" | "repeatDelay" | "runEnd";
+export type PreviewEventKind = "startDelay" | "stepDelay" | "condition" | "conditionWait" | "action" | "wait" | "repeatDelay" | "runEnd";
 export interface PreviewEvent {
   kind: PreviewEventKind;
   run: number;
@@ -74,6 +75,11 @@ export function previewStepDescription(step: Step): string {
   return `${stepTitle(step as InputStep)}: ${stepDetail(step as InputStep)} (Windows desktop pixels)`;
 }
 
+/** The answers a condition can end with. A wait never ends on the answer it waits past. */
+export function hypotheticalOutcomes({ wait }: VisualRule): HypotheticalOutcome[] {
+  return [...(wait?.until === "noMatch" ? [] : ["match" as const]), ...(wait?.until === "match" ? [] : ["mismatch" as const]), ...(wait ? ["timeout" as const] : []), "captureFailure"];
+}
+
 function validatePreviewInput(macro: DiagnosticMacro, rawPlan: VisualPlan, choices: Readonly<Record<string, HypotheticalOutcome>>, maxRuns: number) {
   const v2 = "platform" in macro;
   if (macro.schemaVersion !== (v2 ? 2 : 1) || (v2 && !["windows", "macos"].includes(macro.platform))) throw new Error("Unsupported preview macro schema or platform.");
@@ -119,9 +125,11 @@ function validatePreviewInput(macro: DiagnosticMacro, rawPlan: VisualPlan, choic
   const plan = parseVisualPlan(rawPlan);
   if (plan.key.macroId !== macro.id || plan.key.platform !== (v2 ? macro.platform : "windows")) throw new Error("Preview visual plan belongs to another macro or platform.");
   validateVisualAttachments(plan, [...macro.steps]);
-  const rules = new Set(plan.rules.filter(rule => rule.enabled).map(rule => rule.id));
+  if (!v2 && macro.playback.useCurrentPosition && plan.rules.some(rule => rule.enabled && rule.matchPosition)) throw new Error("Clicking at the current pointer position cannot be combined with a condition that uses the matched place. Turn one of them off.");
+  const rules = new Map(plan.rules.filter(rule => rule.enabled).map(rule => [rule.id, rule]));
   for (const [id, choice] of Object.entries(choices)) {
-    if (!rules.has(id) || !["match", "mismatch", "captureFailure"].includes(choice)) throw new Error("Unsupported or stale hypothetical visual outcome.");
+    const rule = rules.get(id);
+    if (!rule || !hypotheticalOutcomes(rule).includes(choice)) throw new Error("Unsupported or stale hypothetical visual outcome.");
   }
   return { plan, count: !v2 && macro.playback.runUntilStopped ? null : Math.max(1, count) };
 }
@@ -138,7 +146,7 @@ function unreachableActions(steps: readonly { step: Step; index: number }[], rul
     entered.add(index);
     const rule = rules.get(steps[index].step.id);
     if (!rule) { actions.add(index); queue.push(index + 1); continue; }
-    for (const outcome of [rule.onMatch, rule.onMismatch]) {
+    for (const outcome of conditionOutcomes(rule)) {
       if (outcome.kind === "continue") actions.add(index);
       if (outcome.kind === "continue" || outcome.kind === "skip") queue.push(index + 1);
       if (outcome.kind === "jump") queue.push(positions.get(outcome.stepId)!);
@@ -172,6 +180,10 @@ export function simulateMacroPreview(macro: DiagnosticMacro, rawPlan: VisualPlan
   const events: PreviewEvent[] = [];
   const held = new Map<string, { identity: string; label: string }>();
   const heldLabels = () => { const labels: string[] = []; for (const entry of held.values()) { labels.push(entry.label); if (labels.length === PREVIEW_HELD_LABEL_LIMIT) break; } return labels; };
+  // Like native playback, a press that is moved or skipped takes the rest of its click with it.
+  let click: { position: MatchPosition | null; end: number | undefined } | null = null;
+  const enabledSteps = steps.map(({ step }) => step);
+  const stepTime = (step: Step) => step.type === "wait" ? step.durationMs : Number(waitsInsideStepMs(step)) + (macro.playback.timingMode === "fixed" ? macro.playback.fixedStepDelayMs : step.delayMs);
   const visited = new Set<string>();
   const config = macro.playback;
   const limit = config.durationMs ? BigInt(config.durationMs) : null;
@@ -204,6 +216,7 @@ export function simulateMacroPreview(macro: DiagnosticMacro, rawPlan: VisualPlan
   }
   for (run = 1; run <= Math.min(count ?? maxRuns, maxRuns); run++) {
     let cursor = 0;
+    if (click?.end !== undefined) click = null;
     while (cursor < steps.length) {
       if (budget()) return finish("truncated", `Preview event budget reached (${PREVIEW_MAX_EVENTS}); this is not the end of the macro.`);
       if (limit !== null && active >= limit) return finish("durationLimit", "Scheduled active-time stop-after cap reached; native processing overhead is not modeled.");
@@ -213,6 +226,12 @@ export function simulateMacroPreview(macro: DiagnosticMacro, rawPlan: VisualPlan
       if (wait(delay, "stepDelay", `Wait before step ${at.index + 1}: ${delay} ms`, at)) return finish("durationLimit", "Scheduled active-time cap interrupted the wait before this action.");
       if (budget()) return finish("truncated", "Preview event budget reached before the next condition/action; later behavior is unknown.");
       const rule = rules.get(step.id);
+      if (click?.end !== undefined && cursor > click.end) click = null;
+      if (click && !click.position && "x" in step) {
+        emit("action", `${stepTitle(step)} skipped together with its button press`, elapsed, at);
+        cursor++; continue;
+      }
+      let position = click?.position;
       if (rule) {
         if (held.size) {
           emit("condition", "Condition refused: a hypothetical synthetic key or button is held", elapsed, at, rule.id);
@@ -228,10 +247,20 @@ export function simulateMacroPreview(macro: DiagnosticMacro, rawPlan: VisualPlan
           emit("condition", "Hypothetical capture failure: no match/mismatch outcome is taken", elapsed, at, rule.id);
           return finish("captureFailure", "A capture failure stops the scenario; it is not a mismatch.");
         }
-        const outcome: VisualOutcome = choice === "match" ? rule.onMatch : rule.onMismatch;
-        emit("condition", `Hypothetical ${choice}: ${outcome.kind}${outcome.kind === "jump" ? ` to step ${steps[positions.get(outcome.stepId)!].index + 1}` : ""}`, elapsed, at, rule.id);
+        if (choice === "timeout") {
+          if (wait(rule.wait!.timeoutMs, "conditionWait", `Wait for condition until its time limit: ${rule.wait!.timeoutMs} ms`, at)) return finish("durationLimit", "Scheduled active-time cap interrupted a waiting condition.");
+          if (budget()) return finish("truncated", "Preview event budget reached before the condition outcome; later behavior is unknown.");
+        }
+        const outcome: VisualOutcome = choice === "match" ? rule.onMatch : choice === "timeout" ? rule.wait!.onTimeout : rule.onMismatch;
+        const waited = rule.wait && choice !== "timeout" ? ` after waiting up to ${rule.wait.timeoutMs} ms (waiting time is unknown and not counted)` : "";
+        if (choice === "match" && rule.matchPosition) position = rule.matchPosition;
+        emit("condition", `Hypothetical ${choice}${waited}: ${outcome.kind}${outcome.kind === "jump" ? ` to step ${steps[positions.get(outcome.stepId)!].index + 1}` : ""}`, elapsed, at, rule.id);
         if (outcome.kind === "stop") return finish("conditionStop", "Hypothetical visual outcome stops the macro before its attached action.");
-        if (outcome.kind === "skip") { cursor++; continue; }
+        if (outcome.kind === "skip") {
+          const end = rule.wait || rule.matchPosition ? clickEnd(enabledSteps, cursor, (id) => rules.has(id), stepTime) : undefined;
+          if (end !== undefined) click = { position: null, end };
+          cursor++; continue;
+        }
         if (outcome.kind === "jump") { cursor = positions.get(outcome.stepId)!; continue; }
         if (budget()) return finish("truncated", "Preview event budget reached before the attached action; later behavior is unknown.");
       }
@@ -270,7 +299,9 @@ export function simulateMacroPreview(macro: DiagnosticMacro, rawPlan: VisualPlan
             break;
           }
         }
-        emit("action", describe(step), elapsed, at);
+        emit("action", position && "x" in step ? `${stepTitle(step)} at ${describeMatchPosition(position)}, not at its stored position` : describe(step), elapsed, at);
+        if (step.type === "mouseDown" && rule?.matchPosition) click = { position: rule.matchPosition, end: clickEnd(enabledSteps, cursor, (id) => rules.has(id), stepTime) };
+        else if (click?.end === undefined && ![...held.values()].some(({ identity }) => identity.startsWith("button:"))) click = null;
         const waits = waitsInsideStepMs(step);
         if (waits > 0n) {
           if (budget()) return finish("truncated", "Preview event budget reached while text is typed; later behavior is unknown.");

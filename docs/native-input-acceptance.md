@@ -37,6 +37,15 @@ color covers a large part of it. Without an empty color, an empty bar must stop 
 pause, and emergency stop during capture. Capture errors must never take mismatch
 behavior; a condition reached while input is held must fail and release it.
 
+Run a macro that waits for a picture and clicks it with an offset. Show the picture
+after a few seconds at a new place, and confirm that the press and release both land
+there. Repeat with negative display coordinates, with the match covered by another
+window, and with an offset outside the target; the last two must send no input. During
+a long wait, confirm that Stop, Pause, `Ctrl+Alt+Esc` and the stop-after limit each end
+the run promptly, and that the time-out outcome runs when nothing appears. Repeat with a recorded double-click,
+once found and once skipped on time-out, and with a Global target and an offset past the
+edge of the display, which must be refused.
+
 Open the screen picker from a mouse step on a desktop with several displays, one
 at a negative position and with different scaling. Confirm that the app hides,
 both when it is maximized and when it is not, a double-click on the button does

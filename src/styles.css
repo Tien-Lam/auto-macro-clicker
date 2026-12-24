@@ -1651,6 +1651,9 @@ textarea:focus-visible,
 .visual-conditions summary { cursor: pointer; }
 .visual-fields { margin-block: .75rem; padding: .5rem; min-width: 0; border: 1px solid var(--line); border-radius: .5rem; }
 .visual-fields legend { font-size: .85rem; }
+.visual-fields .secondary-button { max-width: 100%; white-space: normal; }
+.visual-fields .toggle { display: flex; align-items: flex-start; gap: 8px; margin-block: 8px; }
+.visual-fields .toggle input { flex-shrink: 0; accent-color: var(--accent); }
 .visual-reference { display: block; max-width: 100%; max-height: 160px; object-fit: contain; margin-block: .5rem; }
 .visual-conditions .button-row { flex-wrap: wrap; }
 .visual-conditions input[type="file"] { max-width: 100%; }
