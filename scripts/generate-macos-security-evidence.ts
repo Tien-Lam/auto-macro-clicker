@@ -150,6 +150,16 @@ export function isAllowedProductionDiagnostic(path: string, diagnostic: string):
     diagnostic === 'println!("{}", auto_macro_clicker_lib::build_identity_json());';
 }
 
+/**
+ * Leaves out top-level `#[cfg(test)] mod … { … }` blocks, also when limited to one
+ * platform. They are never compiled into the app. Only the exact rustfmt layout
+ * counts and a block ends at the first unindented `}`, so anything unusual stays in
+ * the check.
+ */
+export function withoutTestModules(rustSource: string): string {
+  return rustSource.replace(/^#\[cfg\((?:test|all\(test, (?:windows|target_os = "\w+")\))\)\]\nmod \w+ \{\n(?:(?!\}).*\n)*\}$/gm, "");
+}
+
 function validateProductionDiagnostics(): string[] {
   const sourceFiles = (root: string, extensions: Set<string>): string[] => {
     const files: string[] = [];
@@ -166,7 +176,7 @@ function validateProductionDiagnostics(): string[] {
 
   const diagnostics: string[] = [];
   for (const path of sourceFiles(resolve(repositoryRoot, "src-tauri/src"), new Set([".rs"]))) {
-    for (const line of readFileSync(path, "utf8").split("\n")) {
+    for (const line of withoutTestModules(readFileSync(path, "utf8")).split("\n")) {
       if (!/\b(?:e?println|dbg)!/.test(line)) continue;
       const diagnostic = line.trim();
       if (!isAllowedProductionDiagnostic(path, diagnostic)) {
