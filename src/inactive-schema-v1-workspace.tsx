@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import { inspectInactiveSchemaV1 } from "./ipc";
+import { IssueAlert } from "./issue-alert";
 import { stepDetail, stepTitle, targetLabel } from "./macro-utils";
 import { MacroPreviewPanel } from "./macro-preview-panel";
 import type { InactiveSchemaV1MacroSummary, MacroProfile } from "./types";
 
 /** Foreign Windows profiles are inspected only, never loaded into the active editor. */
-export function InactiveSchemaV1Workspace({ summary, disabled, onExport, onError, emergencyGeneration }: {
-  summary: InactiveSchemaV1MacroSummary; disabled: boolean;
+export function InactiveSchemaV1Workspace({ summary, issue, disabled, onExport, onError, emergencyGeneration }: {
+  summary: InactiveSchemaV1MacroSummary; issue: string | null; disabled: boolean;
   onExport: () => Promise<void>; onError: (error: unknown) => void;
   emergencyGeneration: number;
 }) {
@@ -27,6 +28,7 @@ export function InactiveSchemaV1Workspace({ summary, disabled, onExport, onError
         <button className="secondary-button" disabled={disabled || !profile} onClick={() => void onExport().catch(onError)}>Export unchanged</button>
       </div>
       <p className="playback-help">Windows-native input is read-only on this host. Importing a bundle does not activate this profile, register its triggers, or authorize playback.</p>
+      <IssueAlert issue={issue} />
       {error && <p className="field-error" role="alert">{error}</p>}
       <div className="timeline" tabIndex={0} aria-label="Read-only Windows timeline">
         {profile?.steps.map((step, index) => <div className="foreign-v1-step" key={step.id}><span>{index + 1}</span><div><strong>{stepTitle(step)}</strong><p>{stepDetail(step)} · {step.enabled ? "Enabled" : "Disabled"}</p></div></div>)}

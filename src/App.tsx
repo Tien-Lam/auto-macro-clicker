@@ -72,10 +72,12 @@ import { createEditorHistory, pushEditorHistory, peekUndo, peekRedo, commitUndo,
 import { copySelectedInputSteps, pasteInputSteps, duplicateSelectedInputSteps } from "./timeline-editing";
 import { parseVisualPlan, storedVisualPlan } from "./visual-conditions";
 import { openCapabilitySettingsRemediation } from "./capability-remediation";
+import { IssueAlert } from "./issue-alert";
 import { NativeStateStrip } from "./native-state-strip";
 import { ScreenPickButton } from "./screen-picker";
 import {
   failClosedPlatformCapabilities,
+  joinReasons,
   parsePlatformCapabilitySnapshot,
   playbackAvailability,
   recordingAvailability,
@@ -558,32 +560,39 @@ function Workbench() {
     setPlatformCapabilities(snapshot);
   }, []);
 
+  // The ref also keeps answered requests that are still waiting for a grant. Only
+  // unanswered ones are shown as pending, so change just the named capabilities.
+  const showCapabilityPending = useCallback((capabilities: CapabilityRequestKind[], pending: boolean) => {
+    setPendingCapabilityState((current) => {
+      const next = new Set(current);
+      for (const capability of capabilities) {
+        if (pending) next.add(capability);
+        else next.delete(capability);
+      }
+      return next;
+    });
+  }, []);
+
   const requestCapability = useCallback(
     async (capability: CapabilityRequestKind) => {
       pendingCapabilityRequests.current.add(capability);
-      setPendingCapabilityState(new Set(pendingCapabilityRequests.current));
+      showCapabilityPending([capability], true);
       let snapshot: PlatformCapabilitySnapshot;
       try {
         snapshot = await requestPlatformCapability(capability, capabilityRevision.current);
       } catch (error) {
         pendingCapabilityRequests.current.delete(capability);
-        setPendingCapabilityState(new Set(pendingCapabilityRequests.current));
+        showCapabilityPending([capability], false);
         throw error;
       }
       applyPlatformCapabilities(snapshot);
-      setPendingCapabilityState((current) => {
-        const next = new Set(current);
-        next.delete(capability);
-        return next;
-      });
+      showCapabilityPending([capability], false);
       const authoritative = snapshot[capability];
       if (authoritative.state === "available") {
         pendingCapabilityRequests.current.delete(capability);
-        setPendingCapabilityState(new Set(pendingCapabilityRequests.current));
         showStatus("Native access is available.");
       } else if (authoritative.state === "error") {
         pendingCapabilityRequests.current.delete(capability);
-        setPendingCapabilityState(new Set(pendingCapabilityRequests.current));
         showError(authoritative.detail ?? "The native permission request failed.");
       } else {
         showStatus(
@@ -593,7 +602,7 @@ function Workbench() {
       }
       return snapshot;
     },
-    [applyPlatformCapabilities, showError, showStatus],
+    [applyPlatformCapabilities, showCapabilityPending, showError, showStatus],
   );
 
   const refreshTargets = useCallback(async () => {
@@ -934,7 +943,7 @@ function Workbench() {
           pendingCapabilityRequests.current.delete(capability);
         }
         if (granted.length > 0) {
-          setPendingCapabilityState(new Set(pendingCapabilityRequests.current));
+          showCapabilityPending(granted, false);
         }
         applyPlatformCapabilities(snapshot);
         if (granted.length > 0) {
@@ -1970,10 +1979,11 @@ function Workbench() {
           onError={showError}
         />
         {selectedInactive?.schemaVersion === 1 ? (
-          <InactiveSchemaV1Workspace summary={selectedInactive} disabled={bundleBusy} onExport={exportSelected} onError={showError} emergencyGeneration={emergencyHotkey.generation} />
+          <InactiveSchemaV1Workspace summary={selectedInactive} issue={visibleIssue} disabled={bundleBusy} onExport={exportSelected} onError={showError} emergencyGeneration={emergencyHotkey.generation} />
         ) : selectedInactive ? (
           <InactiveSchemaV2Workspace
             externalBusy={bundleBusy}
+            issue={visibleIssue}
             summary={selectedInactive}
             targets={targets}
             capabilities={platformCapabilities}
@@ -2117,7 +2127,7 @@ function Workbench() {
             <div className="capability-alert" role="status" aria-live="polite">
               <div>
                 <strong>Native controls unavailable:</strong>{" "}
-                <span>{capabilityIssues.join(" ")}</span>
+                <span>{joinReasons(capabilityIssues)}</span>
                 {attemptedCapabilityRequest && (
                   <span> Access was requested; authoritative preflight still controls availability.</span>
                 )}
@@ -2146,13 +2156,7 @@ function Workbench() {
             retryPending={nativeStatusPending}
           />
 
-          {visibleIssue && (
-            <div className="status-alert" role="alert" aria-live="assertive">
-              <strong>Issue:</strong>
-              {" "}
-              <span>{visibleIssue}</span>
-            </div>
-          )}
+          <IssueAlert issue={visibleIssue} />
 
           <div className="timeline-header">
             <div>
