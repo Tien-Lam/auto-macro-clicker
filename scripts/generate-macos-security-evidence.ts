@@ -152,8 +152,9 @@ export function isAllowedProductionDiagnostic(path: string, diagnostic: string):
 
 /**
  * Leaves out top-level `#[cfg(test)] mod … { … }` blocks, also when limited to one
- * platform. They are never compiled into the app. Only the exact rustfmt layout counts and a block ends at the first
- * unindented `}`, so anything unusual stays in the check.
+ * platform. They are never compiled into the app. Only the exact rustfmt layout
+ * counts and a block ends at the first unindented `}`, so anything unusual stays in
+ * the check.
  */
 export function withoutTestModules(rustSource: string): string {
   return rustSource.replace(/^#\[cfg\((?:test|all\(test, (?:windows|target_os = "\w+")\))\)\]\nmod \w+ \{\n(?:(?!\}).*\n)*\}$/gm, "");

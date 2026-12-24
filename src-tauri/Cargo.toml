@@ -111,3 +111,7 @@ objc2-foundation = { version = "=0.3.2", default-features = false, features = [
   "NSOperation",
   "NSString"
 ] }
+
+# Xcode 27's strip writes proc-macro libraries that macOS 27 refuses to load.
+[profile.release.build-override]
+strip = "none"
