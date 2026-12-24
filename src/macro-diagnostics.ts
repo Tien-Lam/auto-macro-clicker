@@ -1,4 +1,5 @@
 import { isModifierKey, pressedInput, waitsInsideStepMs } from "./combined-steps";
+import { parseTriggerSchedule } from "./trigger-options";
 import { SUPPORTED_GAMEPAD_BUTTONS, validateInputStep } from "./macro-utils";
 import { validateShortcutRegistration } from "./shortcut";
 import type { InputStep, InspectedSchemaV2MacroProfile, MacroProfile, SchemaV2InputStep } from "./types";
@@ -78,6 +79,13 @@ export function analyzeMacroDiagnostics(macro: DiagnosticMacro): MacroDiagnostic
   if (macro.trigger.kind === "hotkey") {
     try {
       validateShortcutRegistration(macro.trigger.combo, schemaV2 ? macro.platform : "windows");
+    } catch (error) {
+      findings.push({ code: "invalid-configuration", severity: "warning", message: `Trigger: ${error instanceof Error ? error.message : String(error)}.` });
+    }
+  }
+  if (macro.trigger.kind === "schedule") {
+    try {
+      parseTriggerSchedule(macro.trigger.schedule);
     } catch (error) {
       findings.push({ code: "invalid-configuration", severity: "warning", message: `Trigger: ${error instanceof Error ? error.message : String(error)}.` });
     }
