@@ -133,6 +133,18 @@ separately. The unit tier additionally verifies the checked-in PNG/ICO headers,
 dimensions, and NSIS bundle references. An actual installer build and lifecycle
 remain the responsibility of the disposable hosted installer smoke workflow.
 
+Text recognition tests in `src-tauri/src/text_recognition.rs` read text that Windows
+itself draws, so they run only on Windows. After changing the engine, its model or
+the picture cleanup, also run the ignored accuracy test in that file, which allows
+at most 1 wrong number in 200 accepted ones. The engine runs in a second copy of
+the program, started with `--amc-text-reader`, so that a read can be stopped at
+once; tests start the test program instead. The first Windows build downloads the
+pinned Tesseract and Leptonica sources and the English model, checks their
+hashes, and compiles them with CMake and the Visual Studio C++ tools. A
+cross-check from Linux with the `x86_64-pc-windows-gnu` target needs
+`CXXFLAGS=-D_USE_MATH_DEFINES` and, because MinGW file names are lower case, a
+`libWs2_32.a` link to its `libws2_32.a`.
+
 `schema-v1-combined-steps.json` is shared by the Rust store test and the
 TypeScript step tests, which must accept and refuse the same typing, click and
 key press steps.

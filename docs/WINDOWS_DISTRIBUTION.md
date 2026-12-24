@@ -11,6 +11,21 @@ bun install
 bun run build
 ```
 
+The build needs the Visual Studio 2022 C++ build tools and CMake 3.22 or newer on PATH.
+
+Compiling the text reader creates deeply nested files. When the full path of the
+repository folder is longer than about 67 characters, the build can stop with
+"exceeds the OS max path limit". Move the repository to a shorter path, or put the
+build output in a short folder. The outputs listed below are then in that folder
+instead of `src-tauri/target`:
+
+```powershell
+$env:CARGO_TARGET_DIR = "C:\amc"
+bun run build
+```
+
+The compiled reader is also kept in `%APPDATA%\tesseract-rs` for later builds.
+
 If `bun` is installed but not on PATH for child processes spawned by Tauri, prepend it for the shell running the build:
 
 ```powershell
@@ -31,6 +46,12 @@ behavior, including the `--amc-build-identity` probe used by macOS packaging.
 The installer is configured as a current-user install so users do not need Administrator access just to install the app. Native input automation still cannot bypass Windows integrity/UIPI restrictions; elevated target apps may require running Auto Macro Clicker elevated and are not guaranteed.
 
 The installer uses Tauri's WebView2 `downloadBootstrapper` mode. On a clean Windows machine without WebView2 already installed, installation requires network access so the bootstrapper can download the runtime.
+
+The app contains the Tesseract engine and its small English model, so reading text
+needs no download or Windows language pack. `.cargo/config.toml` selects that
+model and links the C++ runtime into the app, because `MSVCP140.dll` is missing
+on some clean Windows installations. The installer carries the required notices
+from `src-tauri/licenses/text-recognition.txt`; update them with the engine.
 
 ## Icon Assets
 

@@ -18,6 +18,7 @@ pub mod schema_v2;
 mod screen_picker;
 mod shortcut;
 mod storage;
+mod text_recognition;
 pub mod timestamp;
 mod trigger_runs;
 mod triggers;
@@ -26,6 +27,17 @@ mod visual;
 mod visual_capture;
 mod visual_match;
 use crate::schema_v2::MacroPlatform;
+
+/// Makes the app read text for another copy of itself instead of opening.
+#[cfg(windows)]
+pub const TEXT_READER_ARGUMENT: &str = "--amc-text-reader";
+/// Serves text reading requests on standard input until it closes.
+#[cfg(windows)]
+pub fn run_text_reader() {
+    if text_recognition::serve().is_err() {
+        std::process::exit(1);
+    }
+}
 
 use std::{
     path::PathBuf,

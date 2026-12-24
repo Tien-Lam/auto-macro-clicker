@@ -1,2 +1,11 @@
 [build]
 incremental = false
+
+# Text recognition: embed only the small English model, and link the C++ runtime
+# into the app, because a clean Windows installation may not have it.
+[env]
+TESSERACT_RS_TESSDATA_VARIANT = "fast"
+TESSERACT_RS_TESSDATA_LANGUAGES = "eng"
+
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
