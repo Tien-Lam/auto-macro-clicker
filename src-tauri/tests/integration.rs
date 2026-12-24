@@ -4,11 +4,12 @@ use auto_macro_clicker_lib::model::{
     GamepadStatus, HotkeyCapabilityState, HotkeyRegistrationStatus, InputCleanupState, InputStep,
     MacosTargetIdentity, MacosTargetPlatform, MacroProfile, MouseButton, PermissionCapabilityState,
     PlatformCapabilitySnapshot, PlatformSafetyStopStatus, PlaybackConfig, PlaybackState,
-    PlaybackStatus, RecordingEdit, RecordingEvent, RecordingStatus, RuntimePlatform,
-    SecureInputState, TargetSelectionFailureKind, TargetSelectionOutcome, TargetSpec, TargetWindow,
-    TimingMode, TriggerFired, TriggerHealthStatus, TriggerSpec, UserSessionState,
-    UNVERSIONED_LEGACY_SCHEMA_VERSION,
+    PlaybackStatus, RecordingEdit, RecordingEvent, RecordingStatus, RuntimePlatform, ScheduleSkip,
+    ScheduleStatus, SecureInputState, TargetSelectionFailureKind, TargetSelectionOutcome,
+    TargetSpec, TargetWindow, TimingMode, TriggerFired, TriggerHealthStatus, TriggerMode,
+    TriggerSchedule, TriggerSpec, UserSessionState, UNVERSIONED_LEGACY_SCHEMA_VERSION,
 };
+use auto_macro_clicker_lib::timestamp::UtcTimestamp;
 
 #[test]
 fn macro_profile_serializes_with_playback_defaults() {
@@ -470,12 +471,29 @@ fn trigger_event_serializes_creation_generation() {
         source: "hotkey:Ctrl+Alt+P".into(),
         generation: 7,
         trigger_revision: 12,
+        trigger_run: None,
     };
 
     let raw = serde_json::to_string(&fired).expect("serialize trigger event");
     assert!(raw.contains("\"generation\":7"));
     assert!(raw.contains("\"triggerRevision\":12"));
+    assert!(!raw.contains("triggerRun"));
     assert!(raw.contains("\"macroId\":\"macro-1\""));
+}
+
+#[test]
+fn trigger_modes_and_schedules_refuse_unknown_or_empty_behavior() {
+    for raw in [
+        r#"{"kind":"hotkey","combo":"F6","mode":"start"}"#,
+        r#"{"kind":"hotkey","combo":"F6","mode":null}"#,
+        r#"{"kind":"gamepadButton","device":null,"button":"South","mode":"Hold"}"#,
+        r#"{"kind":"schedule"}"#,
+        r#"{"kind":"schedule","schedule":{"kind":"weekly","time":"09:30"}}"#,
+        r#"{"kind":"schedule","schedule":{"kind":"every","intervalMs":1000,"time":"09:30"}}"#,
+        r#"{"kind":"schedule","schedule":{"kind":"daily","time":"09:30"},"mode":"hold"}"#,
+    ] {
+        assert!(serde_json::from_str::<TriggerSpec>(raw).is_err(), "{raw}");
+    }
 }
 
 #[test]
@@ -582,7 +600,31 @@ fn windows_v1_ipc_status_and_event_shapes_match_the_shared_exact_fixture() {
         source: "hotkey:Ctrl+Alt+P".into(),
         generation: 7,
         trigger_revision: 12,
+        trigger_run: None,
     };
+    let schedule_trigger_fired = TriggerFired {
+        macro_id: "macro-1".into(),
+        source: "schedule".into(),
+        generation: 7,
+        trigger_revision: 12,
+        trigger_run: Some(3),
+    };
+    let schedule_statuses = [
+        ScheduleStatus {
+            revision: 0,
+            paused: true,
+            skips: vec![],
+        },
+        ScheduleStatus {
+            revision: 1,
+            paused: false,
+            skips: vec![ScheduleSkip {
+                macro_id: "macro-1".into(),
+                reason: "another macro was running or starting".into(),
+                skipped_at: UtcTimestamp::parse_rfc3339("2026-12-23T09:30:00Z").unwrap(),
+            }],
+        },
+    ];
     let emergency_stop_status = EmergencyStopStatus {
         hotkey: "Ctrl+Alt+Esc".into(),
         generation: 8,
@@ -685,10 +727,31 @@ fn windows_v1_ipc_status_and_event_shapes_match_the_shared_exact_fixture() {
         TriggerSpec::Manual,
         TriggerSpec::Hotkey {
             combo: "Ctrl+Alt+P".into(),
+            mode: None,
         },
         TriggerSpec::GamepadButton {
             device: None,
             button: "South".into(),
+            mode: None,
+        },
+        TriggerSpec::Hotkey {
+            combo: "F6".into(),
+            mode: Some(TriggerMode::Toggle),
+        },
+        TriggerSpec::GamepadButton {
+            device: None,
+            button: "South".into(),
+            mode: Some(TriggerMode::Hold),
+        },
+        TriggerSpec::Schedule {
+            schedule: TriggerSchedule::Every {
+                interval_ms: 60_000,
+            },
+        },
+        TriggerSpec::Schedule {
+            schedule: TriggerSchedule::Daily {
+                time: "09:30".into(),
+            },
         },
     ];
     let targets = [
@@ -771,6 +834,8 @@ fn windows_v1_ipc_status_and_event_shapes_match_the_shared_exact_fixture() {
         "recordingEvents": recording_events,
         "playbackStatuses": playback_statuses,
         "triggerFired": trigger_fired,
+        "scheduleTriggerFired": schedule_trigger_fired,
+        "scheduleStatuses": schedule_statuses,
         "emergencyStopStatus": emergency_stop_status,
         "platformSafetyStopStatus": platform_safety_stop_status,
         "emergencyStopHotkeyStatuses": emergency_stop_hotkey_statuses,
