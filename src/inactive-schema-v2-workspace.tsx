@@ -23,6 +23,7 @@ import {
   selectMacosTarget,
   startFinalCandidateMacosRecording,
 } from "./ipc";
+import { IssueAlert } from "./issue-alert";
 import { NativeStateStrip } from "./native-state-strip";
 import { useSessionRecovery } from "./session-recovery-provider";
 import { recoverySourceRevision } from "./session-recovery";
@@ -80,7 +81,9 @@ export function InactiveSchemaV2Workspace({
   onStatus,
   onError,
   externalBusy = false,
+  issue,
 }: {
+  issue: string | null;
   summary: InactiveSchemaV2MacroSummary;
   targets: TargetWindow[];
   capabilities: PlatformCapabilitySnapshot;
@@ -756,6 +759,7 @@ export function InactiveSchemaV2Workspace({
         />
 
         {targetDisabledReason && <p className="inline-help">{targetDisabledReason}</p>}
+        <IssueAlert issue={issue} />
         {selectionError && (
           <div className="status-alert" role="alert" aria-live="assertive">
             <strong>Target:</strong><span>{selectionError}</span>

@@ -1564,6 +1564,38 @@ test("offers explicit first-run Accessibility remediation in the inactive Mac wo
   await expect(target).toBeDisabled();
 });
 
+test("a second permission request keeps the settings button of a refused first one", async ({ page }) => {
+  await page.goto(
+    "/?mockPlatform=macos&mockForeignSchemaV2=1&mockMacTargets=1&mockRecordingNotGranted=1&mockTargetControlNotGranted=1&mockCapabilityRequestDelayMs=300",
+  );
+  await page.getByRole("button", {
+    name: "MacBook editing macro, inactive schema v2 macos macro",
+  }).click();
+  await page.getByRole("button", { name: "Request Recording access" }).click();
+  const settings = page.getByRole("button", { name: "Open Input Monitoring settings" });
+  await expect(settings).toBeVisible();
+
+  await page.getByRole("button", { name: "Request Target control access" }).click();
+  await expect(page.locator(".native-state.requestPending")).toHaveCount(1);
+  await expect(page.locator(".native-state.requestPending")).toContainText("Target control");
+  await expect(settings).toBeVisible();
+  await expect(page.getByRole("button", { name: "Open Accessibility settings" })).toBeVisible();
+  await expect(settings).toBeVisible();
+});
+
+test("shows the full error text in the inactive Mac workspace", async ({ page }) => {
+  await page.goto(
+    "/?mockPlatform=macos&mockForeignSchemaV2=1&mockMacTargets=1&mockTargetRefreshFailure=1",
+  );
+  await page.getByRole("button", {
+    name: "MacBook editing macro, inactive schema v2 macos macro",
+  }).click();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await page.getByRole("button", { name: "Refresh Mac targets" }).click();
+  await expect(page.locator(".status-bar")).toContainText("Issue reported");
+  await expect(page.getByRole("alert")).toContainText("Target refresh failed.");
+});
+
 test("renders every typed Mac target rejection and never offers Global fallback", async ({ page }) => {
   const cases = {
     staleTarget: "Saved target is stale",
@@ -1755,6 +1787,8 @@ test("explains the one-way v2 boundary and restores the protected backup", async
   await expect(recovery).toContainText("one-way schema v2 boundary");
   await expect(recovery).toContainText("Export current data before recovery");
   await expect(recovery).toContainText("macros.pre-v2.json");
+  // A long backup path must not push the text and button out of the sidebar.
+  expect(await recovery.evaluate((box) => box.scrollWidth <= box.clientWidth)).toBe(true);
 
   page.once("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "Restore pre-v2 backup" }).click();

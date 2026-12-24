@@ -132,6 +132,11 @@ export function parsePlatformCapabilitySnapshot(
   };
 }
 
+/** Native reasons may come without closing punctuation, which would run them together. */
+export function joinReasons(reasons: string[]): string {
+  return reasons.map((reason) => (/[.!?]$/.test(reason) ? reason : `${reason}.`)).join(" ");
+}
+
 function unavailable(
   reason: string,
   request: CapabilityRequestKind | null = null,

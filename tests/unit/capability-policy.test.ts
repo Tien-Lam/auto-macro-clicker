@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 
 import {
+  joinReasons,
   parsePlatformCapabilitySnapshot,
   playbackAvailability,
   recordingAvailability,
@@ -94,5 +95,12 @@ describe("platform capability policy", () => {
       reason: "Held-input cleanup is unverified.",
     });
     expect(playbackAvailability(cleanupUnverified).available).toBe(false);
+  });
+
+  test("reasons are joined as separate sentences", () => {
+    expect(joinReasons(["Input Monitoring permission is not granted", "The session is inactive."])).toBe(
+      "Input Monitoring permission is not granted. The session is inactive.",
+    );
+    expect(joinReasons([])).toBe("");
   });
 });
