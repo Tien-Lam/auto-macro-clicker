@@ -2615,7 +2615,8 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building Auto Macro Clicker");
 
-    app.run(|app_handle, event| {
+    let mut exit_cleanup_done = false;
+    app.run(move |app_handle, event| {
         #[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
         if let tauri::RunEvent::WindowEvent {
             label,
@@ -2629,14 +2630,31 @@ pub fn run() {
                 }
             }
         }
-        if matches!(event, tauri::RunEvent::ExitRequested { .. }) {
+        // Closing the last window sends ExitRequested and then Exit. Quitting a Mac
+        // app from its menu, with Cmd+Q or by logging out sends only Exit.
+        if matches!(
+            event,
+            tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
+        ) {
             if let Some(state) = app_handle.try_state::<AppState>() {
-                if state.shutdown().is_err() {
-                    eprintln!("failed to cleanly stop native input during shutdown");
-                }
+                run_exit_cleanup(&mut exit_cleanup_done, || state.shutdown());
             }
         }
     });
+}
+
+/// Runs the cleanup until it has succeeded once, so a later exit event retries
+/// only a failed one.
+fn run_exit_cleanup(done: &mut bool, shutdown: impl FnOnce() -> Result<(), String>) {
+    if *done {
+        return;
+    }
+    match shutdown() {
+        Ok(()) => *done = true,
+        Err(_) => {
+            eprintln!("failed to cleanly stop native input during shutdown");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2965,6 +2983,20 @@ mod tests {
         assert!(attempts.recording);
         assert!(!attempts.input_posting);
         assert!(!attempts.target_control);
+    }
+
+    #[test]
+    fn exit_cleanup_runs_once_and_retries_only_after_a_failure() {
+        let mut done = false;
+        let mut runs = 0;
+        for result in [Err("release failed".to_string()), Ok(()), Ok(())] {
+            run_exit_cleanup(&mut done, || {
+                runs += 1;
+                result
+            });
+        }
+        assert!(done);
+        assert_eq!(runs, 2);
     }
 
     #[test]
