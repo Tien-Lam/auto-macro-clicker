@@ -14,7 +14,10 @@ use parking_lot::Mutex;
 use uuid::Uuid;
 use windows_sys::Win32::{
     Foundation::{CloseHandle, BOOL, FILETIME, HWND, LPARAM, LRESULT, POINT, TRUE, WPARAM},
-    Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED},
+    Graphics::{
+        Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED},
+        Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST},
+    },
     System::Threading::{
         GetCurrentThreadId, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW,
         PROCESS_QUERY_LIMITED_INFORMATION,
@@ -29,6 +32,7 @@ use crate::{
         DispatchError, InputBackend, PermissionBackend, PlatformPayloadBackend, RecorderBackend,
         TargetBackend,
     },
+    run_settings::{at_point, follow_pointer, AtPointer},
     schema_v2::{validate_backend_platform_payload, MacroPlatform, SchemaV2PlatformPayload},
 };
 
@@ -1119,12 +1123,7 @@ pub fn before_play_step(target: &TargetSpec, step: &InputStep) -> Result<(), Str
 
         let foreground = GetForegroundWindow();
         if foreground != hwnd {
-            return Err(target_foreground_lost_message(
-                title,
-                exe_name,
-                step,
-                foreground as isize,
-            ));
+            return Err(target_foreground_lost_message(title, exe_name, step));
         }
 
         ensure_mouse_point_targets_window(hwnd, title, exe_name, step)?;
@@ -1276,14 +1275,7 @@ fn ensure_mouse_point_targets_window(
             return Ok(());
         }
 
-        Err(target_pointer_route_message(
-            title,
-            exe_name,
-            step,
-            (x, y),
-            window_at_point as isize,
-            false,
-        ))
+        Err(target_pointer_route_message(title, exe_name, step, (x, y)))
     }
 }
 
@@ -1361,6 +1353,79 @@ pub fn play_step(
     }
 }
 
+pub(crate) fn cursor_position() -> Result<(i32, i32), String> {
+    let mut actual = POINT { x: 0, y: 0 };
+    if unsafe { GetCursorPos(&mut actual) } == 0 {
+        return Err(last_os_error("GetCursorPos"));
+    }
+    Ok((actual.x, actual.y))
+}
+
+pub(crate) fn nearest_screen_point((x, y): (i32, i32)) -> (i32, i32) {
+    let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+    let monitor = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) };
+    if unsafe { GetMonitorInfoW(monitor, &mut info) } == 0 {
+        return (x, y);
+    }
+    let area = info.rcMonitor;
+    (
+        x.min(area.right - 1).max(area.left),
+        y.min(area.bottom - 1).max(area.top),
+    )
+}
+
+/// Plays a button or wheel step that belongs to the current pointer position.
+///
+/// The input itself has no position, so it cannot undo a movement by the user.
+/// Only a press with a random offset moves the pointer first. That uses
+/// `SetCursorPos`, right after the pointer was read, because a position sent
+/// with `SendInput` takes effect late enough to undo a jump made meanwhile.
+pub(crate) fn play_step_at_pointer(
+    target: &TargetSpec,
+    step: &InputStep,
+    pointer: &mut AtPointer,
+    is_cancelled: impl Fn() -> bool,
+) -> Result<bool, String> {
+    let input = match step {
+        InputStep::MouseDown { button, .. } => mouse_button_input(*button, true),
+        InputStep::MouseUp { button, .. } => mouse_button_input(*button, false),
+        InputStep::Wheel { delta, .. } => mouse_wheel_input(*delta),
+        _ => return play_step(target, step, is_cancelled),
+    };
+
+    before_play_step(target, step)?;
+    let ensure_target = |point| match target {
+        TargetSpec::Window {
+            hwnd,
+            title,
+            exe_name,
+            ..
+        } => {
+            let step = at_point(step.clone(), point);
+            ensure_mouse_point_targets_window(*hwnd as HWND, title, exe_name, &step)
+        }
+        _ => Ok(()),
+    };
+    let point = follow_pointer(pointer, cursor_position, ensure_target)?;
+    if is_cancelled() {
+        return Ok(false);
+    }
+
+    if point != pointer.seen {
+        if unsafe { SetCursorPos(point.0, point.1) } == 0 {
+            return Err(last_os_error("SetCursorPos"));
+        }
+        // A screen edge or the user can put the pointer elsewhere.
+        let landed = cursor_position()?;
+        if landed != point {
+            ensure_target(landed)?;
+        }
+    }
+    send_input(input)?;
+    Ok(true)
+}
+
 fn pointer_action_is_safe(
     target: &TargetSpec,
     step: &InputStep,
@@ -1390,8 +1455,8 @@ fn ensure_cursor_matches_step(step: &InputStep) -> Result<Option<POINT>, String>
     }
 
     Err(format!(
-        "refusing to inject {step:?}: cursor moved to {},{} instead of recorded point {expected_x},{expected_y}. Keep the pointer still, review the recorded coordinates, and run again. No background input is supported.",
-        actual.x, actual.y
+        "Playback stopped before {}: the pointer moved to {},{} instead of {expected_x},{expected_y}. Keep the mouse still, check the step's coordinates, and run the macro again.",
+        describe_input(step), actual.x, actual.y
     ))
 }
 
@@ -1423,8 +1488,6 @@ fn ensure_actual_cursor_targets_window(
             exe_name,
             step,
             (actual.x, actual.y),
-            window_at_cursor as isize,
-            true,
         ))
     }
 }
@@ -1494,6 +1557,9 @@ fn normalize_absolute_mouse_coordinate(value: i32, origin: i32, size: i32) -> i3
 }
 
 fn send_key(vk: u16, scan_code: u16, extended: bool, key_up: bool) -> Result<(), String> {
+    if !key_up {
+        crate::emergency_keys::note_own_press(u32::from(vk));
+    }
     send_input(keyboard_input(vk, scan_code, extended, key_up))
 }
 
@@ -1596,6 +1662,22 @@ fn mouse_button_flags(button: MouseButton, down: bool) -> (u32, u32) {
     }
 }
 
+fn mouse_wheel_input(delta: i32) -> INPUT {
+    INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx: 0,
+                dy: 0,
+                mouseData: delta as u32,
+                dwFlags: MOUSEEVENTF_WHEEL,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
 fn send_mouse_wheel_at(x: i32, y: i32, delta: i32) -> Result<(), String> {
     send_input(mouse_action_at_input(
         x,
@@ -1640,6 +1722,9 @@ fn send_inputs(inputs: &[INPUT]) -> Result<(), String> {
 
 /// On failure, also returns how many of the inputs Windows accepted.
 fn submit_inputs(inputs: &[INPUT]) -> Result<(), (u32, String)> {
+    if !inputs.iter().all(is_release) {
+        crate::emergency_keys::forget_last_sent_press();
+    }
     let expected = inputs.len() as u32;
     let sent = unsafe { SendInput(expected, inputs.as_ptr(), size_of::<INPUT>() as i32) };
     if sent == expected {
@@ -1649,6 +1734,18 @@ fn submit_inputs(inputs: &[INPUT]) -> Result<(), (u32, String)> {
             sent,
             send_input_error_message(&std::io::Error::last_os_error()),
         ))
+    }
+}
+
+fn is_release(input: &INPUT) -> bool {
+    const MOUSE_RELEASES: u32 =
+        MOUSEEVENTF_LEFTUP | MOUSEEVENTF_RIGHTUP | MOUSEEVENTF_MIDDLEUP | MOUSEEVENTF_XUP;
+    unsafe {
+        if input.r#type == INPUT_KEYBOARD {
+            input.Anonymous.ki.dwFlags & KEYEVENTF_KEYUP != 0
+        } else {
+            input.Anonymous.mi.dwFlags & MOUSE_RELEASES != 0
+        }
     }
 }
 
@@ -1768,14 +1865,11 @@ fn send_input_error_message(error: &std::io::Error) -> String {
     )
 }
 
-fn target_foreground_lost_message(
-    title: &str,
-    exe_name: &str,
-    step: &InputStep,
-    foreground: isize,
-) -> String {
+fn target_foreground_lost_message(title: &str, exe_name: &str, step: &InputStep) -> String {
     format!(
-        "refusing to inject {step:?}: target '{title}' ({exe_name}) is not foreground; current foreground hwnd is {foreground}. Playback will not refocus the target automatically. Bring the intended target forward and run again. Background input is not supported."
+        "Playback stopped before {}: {} is no longer in front. Bring it forward and run the macro again.",
+        describe_input(step),
+        target_name(title, exe_name)
     )
 }
 
@@ -1791,18 +1885,46 @@ fn target_pointer_route_message(
     exe_name: &str,
     step: &InputStep,
     point: (i32, i32),
-    window_at_point: isize,
-    actual_cursor: bool,
 ) -> String {
-    let point_kind = if actual_cursor {
-        "actual cursor point"
-    } else {
-        "mouse point"
-    };
     format!(
-        "refusing to inject {step:?}: {point_kind} {},{} is outside target '{title}' ({exe_name}); window at point is hwnd {window_at_point}. Uncover the intended target, review the recorded coordinates, and run again. Playback does not fall back to the covering window.",
-        point.0, point.1
+        "Playback stopped before {}: the point {},{} is not on {}. Another window may be covering it. Uncover the target or check the step's coordinates, and run the macro again.",
+        describe_input(step),
+        point.0,
+        point.1,
+        target_name(title, exe_name)
     )
+}
+
+/// Says what an input does, without the text that a step types.
+fn describe_input(step: &InputStep) -> String {
+    match step {
+        InputStep::KeyDown { label, .. } => format!("pressing {label}"),
+        InputStep::KeyUp { label, .. } => format!("releasing {label}"),
+        InputStep::KeyPress { label, .. } => format!("pressing {label}"),
+        InputStep::MouseMove { .. } => "moving the pointer".into(),
+        InputStep::MouseDown { button, .. } => {
+            format!("pressing the {} mouse button", button_name(*button))
+        }
+        InputStep::MouseUp { button, .. } => {
+            format!("releasing the {} mouse button", button_name(*button))
+        }
+        InputStep::Click { button, .. } => {
+            format!("clicking the {} mouse button", button_name(*button))
+        }
+        InputStep::Wheel { .. } => "turning the mouse wheel".into(),
+        InputStep::Wait { .. } => "waiting".into(),
+        InputStep::TypeText { .. } => "typing the next character".into(),
+    }
+}
+
+fn button_name(button: MouseButton) -> &'static str {
+    match button {
+        MouseButton::Left => "left",
+        MouseButton::Right => "right",
+        MouseButton::Middle => "middle",
+        MouseButton::X1 => "X1",
+        MouseButton::X2 => "X2",
+    }
 }
 
 fn windows_failure_detail(api: &str, fallback: &str, error: &std::io::Error) -> String {
@@ -2676,15 +2798,27 @@ mod tests {
     }
 
     #[test]
-    fn foreground_loss_message_preserves_diagnostics_and_explains_safe_restart() {
-        let message = target_foreground_lost_message("Editor", "editor.exe", &recorded_move(), 99);
-        assert!(message.contains("refusing to inject MouseMove"));
-        assert!(message.contains("is not foreground"));
-        assert!(message.contains("foreground hwnd is 99"));
-        assert!(message.contains("will not refocus"));
-        assert!(message.contains("Bring the intended target forward and run again"));
-        assert!(message.contains("Background input is not supported"));
-        assert!(!message.contains("Global target"));
+    fn foreground_loss_message_says_what_stopped_without_the_typed_text() {
+        let typed = InputStep::TypeText {
+            id: new_step_id(),
+            enabled: true,
+            delay_ms: 0,
+            text: "§".into(),
+            char_delay_ms: None,
+        };
+        for (step, action) in [
+            (recorded_move(), "moving the pointer"),
+            (recorded_key(false, 0x41), "releasing "),
+            (typed, "typing the next character"),
+        ] {
+            let message = target_foreground_lost_message("Editor", "editor.exe", &step);
+            assert!(message.starts_with(&format!("Playback stopped before {action}")));
+            assert!(message.contains("Editor"));
+            assert!(message.contains("is no longer in front"));
+            assert!(message.contains("Bring it forward and run the macro again"));
+            assert!(!message.contains("Global target"));
+            assert!(!message.contains('{') && !message.contains('§'));
+        }
     }
 
     #[test]
@@ -2736,24 +2870,14 @@ mod tests {
     }
 
     #[test]
-    fn pointer_route_messages_explain_uncover_and_coordinate_recovery_without_fallback() {
-        for actual_cursor in [false, true] {
-            let message = target_pointer_route_message(
-                "Editor",
-                "editor.exe",
-                &recorded_move(),
-                (-320, 240),
-                99,
-                actual_cursor,
-            );
-            assert!(message.contains("refusing to inject MouseMove"));
-            assert!(message.contains("-320,240 is outside target 'Editor' (editor.exe)"));
-            assert!(message.contains("Uncover the intended target"));
-            assert!(message.contains("review the recorded coordinates, and run again"));
-            assert!(message.contains("does not fall back to the covering window"));
-            assert_eq!(message.contains("actual cursor point"), actual_cursor);
-            assert!(!message.contains("Global target"));
-        }
+    fn pointer_route_message_explains_uncover_and_coordinate_recovery_without_fallback() {
+        let message =
+            target_pointer_route_message("Editor", "editor.exe", &recorded_move(), (-320, 240));
+        assert!(message.starts_with("Playback stopped before moving the pointer"));
+        assert!(message.contains("the point -320,240 is not on"));
+        assert!(message.contains("Uncover the target or check the step's coordinates"));
+        assert!(!message.contains("Global target"));
+        assert!(!message.contains('{'));
     }
 
     #[test]

@@ -1,4 +1,5 @@
 mod bundle;
+mod condition_action;
 mod detectors;
 #[cfg(windows)]
 mod emergency_keys;
@@ -10,11 +11,15 @@ mod macos_recording;
 pub mod model;
 mod platform;
 mod playback;
+pub mod run_settings;
+mod schedules;
 pub mod schema_v2;
+mod screen_picker;
 mod shortcut;
 mod storage;
 mod text_recognition;
 pub mod timestamp;
+mod trigger_runs;
 mod triggers;
 mod visual;
 mod visual_capture;
@@ -33,6 +38,7 @@ pub fn run_text_reader() {
 }
 
 use std::{
+    path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc, Arc,
@@ -287,8 +293,8 @@ use model::{
     EmergencyStopStatus, GamepadStatus, HotkeyCapabilityState, HotkeyRegistrationStatus,
     InputCleanupState, MacroProfile, PermissionCapabilityState, PlatformCapabilitySnapshot,
     PlatformSafetyStopStatus, PlaybackState, PlaybackStatus, RecordingEdit, RecordingStatus,
-    RuntimePlatform, SecureInputState, TargetSelectionFailureKind, TargetSelectionOutcome,
-    TargetWindow, TriggerHealthStatus, TriggerSpec, UserSessionState,
+    RuntimePlatform, ScheduleStatus, SecureInputState, TargetSelectionFailureKind,
+    TargetSelectionOutcome, TargetWindow, TriggerHealthStatus, TriggerSpec, UserSessionState,
 };
 #[cfg(target_os = "macos")]
 use model::{MacosTargetIdentity, MacosTargetPlatform};
@@ -300,6 +306,7 @@ use storage::{
     InactiveSchemaV2MacroSummary, MacroStore, SchemaV2RestoreResult, SchemaV2UpgradeStatus,
 };
 use tauri::{AppHandle, Emitter, Manager, State};
+use trigger_runs::{RunClaim, RunKind};
 use triggers::{
     SafetyStopCause, SafetyStopRequest, SafetyStopSignal, TriggerRecoveryBaseline, TriggerRuntime,
     DEFAULT_EMERGENCY_STOP_HOTKEY,
@@ -453,6 +460,7 @@ impl AppState {
     fn new(
         store: MacroStore,
         visual_store: visual::VisualStore,
+        schedule_pause_marker: PathBuf,
         app: AppHandle,
     ) -> Result<Self, String> {
         let recorder = Recorder::new();
@@ -480,6 +488,8 @@ impl AppState {
             app.clone(),
             safety_stop.clone(),
             emergency_generation.clone(),
+            playback.clone(),
+            schedule_pause_marker,
         );
         let lifecycle_safety_stop = safety_stop.clone();
         let permission_loss_safety_stop = safety_stop.clone();
@@ -1484,12 +1494,59 @@ fn play_macro(
     id: String,
     expected_emergency_generation: u64,
     expected_trigger_revision: Option<u64>,
+    trigger_run: Option<u64>,
+) -> Result<PlaybackStatus, String> {
+    let Some(run) = trigger_run else {
+        return start_playback(
+            app,
+            &state,
+            &id,
+            expected_emergency_generation,
+            expected_trigger_revision,
+            None,
+        );
+    };
+    let run = match state.triggers.claim_run(run, &id) {
+        RunClaim::Ready(run) => run,
+        RunClaim::Ended => return Ok(state.playback.status()),
+        RunClaim::Expired(kind) => {
+            let reason = "the app took too long to start it";
+            if kind == RunKind::Schedule {
+                state.triggers.schedules().skipped(&id, reason.into());
+            }
+            return Err(format!("the macro was not started: {reason}"));
+        }
+    };
+    let result = start_playback(
+        app,
+        &state,
+        &id,
+        expected_emergency_generation,
+        expected_trigger_revision,
+        Some(run.ended.clone()),
+    );
+    if run.kind == RunKind::Schedule {
+        match &result {
+            Ok(_) => state.triggers.schedules().started(&id),
+            Err(reason) => state.triggers.schedules().skipped(&id, reason.clone()),
+        }
+    }
+    result
+}
+
+fn start_playback(
+    app: AppHandle,
+    state: &State<'_, AppState>,
+    id: &str,
+    expected_emergency_generation: u64,
+    expected_trigger_revision: Option<u64>,
+    ended: Option<Arc<AtomicBool>>,
 ) -> Result<PlaybackStatus, String> {
     let _gate = state.record_play_gate.lock();
-    ensure_app_running(&state)?;
-    ensure_no_visual_operation(&state)?;
+    ensure_app_running(state)?;
+    ensure_no_visual_operation(state)?;
     let _transaction = state.macro_transaction_gate.lock();
-    ensure_emergency_command_current(expected_emergency_generation, &state)?;
+    ensure_emergency_command_current(expected_emergency_generation, state)?;
     if let Some(revision) = expected_trigger_revision {
         state.triggers.ensure_trigger_event_current(revision)?;
     }
@@ -1508,7 +1565,7 @@ fn play_macro(
 
     let profile = state
         .store
-        .get(&id)
+        .get(id)
         .ok_or_else(|| format!("macro '{id}' was not found"))?;
     let plan = state.visual_store.get(visual::MacroKey {
         platform: MacroPlatform::Windows,
@@ -1522,6 +1579,8 @@ fn play_macro(
             .map(|s| s.id())
             .collect::<Vec<_>>(),
     )?;
+    plan.validate_match_positions(&profile.steps)?;
+    plan.validate_playback(&profile.playback)?;
     let visual = visual::VisualExecution {
         plan,
         capture: visual_capture::Capture {
@@ -1535,6 +1594,7 @@ fn play_macro(
     state.playback.play(
         app,
         profile,
+        ended,
         state.emergency_signal_epoch.clone(),
         expected_emergency_generation,
         visual,
@@ -1662,6 +1722,26 @@ fn trigger_health_status(state: State<'_, AppState>) -> Result<TriggerHealthStat
 }
 
 #[tauri::command]
+fn schedule_status(state: State<'_, AppState>) -> Result<ScheduleStatus, String> {
+    Ok(state.triggers.schedules().status())
+}
+
+#[tauri::command]
+fn allow_schedules(
+    state: State<'_, AppState>,
+    expected_emergency_generation: u64,
+) -> Result<ScheduleStatus, String> {
+    // The safety stop holds this gate while it records its pause.
+    let _gate = state.record_play_gate.lock();
+    ensure_app_running(&state)?;
+    ensure_emergency_command_current(expected_emergency_generation, &state)?;
+    state
+        .triggers
+        .schedules()
+        .allow(expected_emergency_generation)
+}
+
+#[tauri::command]
 fn list_hotkey_statuses(
     state: State<'_, AppState>,
 ) -> Result<Vec<HotkeyRegistrationStatus>, String> {
@@ -1779,6 +1859,7 @@ fn validate_macro_profile(
             macro_profile.name, macro_profile.schema_version
         ));
     }
+    run_settings::validate_run_settings(&macro_profile.playback)?;
     state.triggers.validate_profile(macro_profile)
 }
 
@@ -1897,6 +1978,9 @@ fn spawn_safety_stop_thread(
             };
             #[cfg(not(all(target_os = "macos", feature = "macos-final-candidate")))]
             let playback_status = shared_playback_status;
+            if let Err(error) = recording.triggers.schedules().pause() {
+                let _ = app.emit("error", error);
+            }
             let recording_profile = recording.profile.lock().clone();
             let shared_recording_owned = recording_profile.is_some();
             let retain_draft = matches!(
@@ -2098,6 +2182,8 @@ fn spawn_safety_stop_thread(
                     );
                 }
             }
+            #[cfg(windows)]
+            emergency_keys::note_safety_stop();
             safety.pending.store(false, Ordering::SeqCst);
         }
     });
@@ -2275,7 +2361,7 @@ fn emergency_command_is_current(
 fn ensure_no_visual_operation(state: &AppState) -> Result<(), String> {
     if state.visual_operation.load(Ordering::SeqCst) {
         return Err(
-            "wait for the visual capture or test to finish before starting native work".into(),
+            "wait for the screen picker, visual capture or test to finish before starting native work".into(),
         );
     }
     Ok(())
@@ -2288,7 +2374,7 @@ impl Drop for VisualOperation {
 }
 fn reserve_visual_operation(flag: Arc<AtomicBool>) -> Result<VisualOperation, String> {
     flag.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .map_err(|_| "a visual capture or test is already running")?;
+        .map_err(|_| "a screen picker, visual capture or test is already running")?;
     Ok(VisualOperation(flag))
 }
 struct VisualCancellation {
@@ -2408,6 +2494,21 @@ async fn test_visual_condition(
     .await
     .map_err(|e| e.to_string())?
 }
+#[tauri::command]
+async fn pick_from_screen(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    mode: screen_picker::PickMode,
+    expected_emergency_generation: u64,
+) -> Result<Option<screen_picker::Selection>, String> {
+    let (operation, cancellation) = begin_visual_operation(&state, expected_emergency_generation)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _operation = operation;
+        screen_picker::pick(&window, mode, &|| cancellation.is_cancelled())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
 
 pub fn run() {
     let app = tauri::Builder::default()
@@ -2429,8 +2530,13 @@ pub fn run() {
             bundle::recover(&data_dir)?;
             let store = MacroStore::open(data_dir.join("macros.json"))?;
             let visual_store = visual::VisualStore::new(data_dir.join("visual-conditions.json"));
-            let state = AppState::new(store, visual_store, app.handle().clone())
-                .map_err(std::io::Error::other)?;
+            let state = AppState::new(
+                store,
+                visual_store,
+                data_dir.join("schedules-paused"),
+                app.handle().clone(),
+            )
+            .map_err(std::io::Error::other)?;
             if let Err(error) = state.triggers.restore(&state.store.list()) {
                 let _ = app.emit("error", error);
             }
@@ -2443,6 +2549,7 @@ pub fn run() {
             visual_capture_permission,
             capture_visual_reference,
             test_visual_condition,
+            pick_from_screen,
             list_macros,
             export_macro_bundle,
             preview_macro_bundle,
@@ -2481,6 +2588,8 @@ pub fn run() {
             unbind_trigger,
             gamepad_status,
             trigger_health_status,
+            schedule_status,
+            allow_schedules,
             list_hotkey_statuses,
             playback_status,
             recording_status,

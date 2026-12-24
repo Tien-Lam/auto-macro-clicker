@@ -3,7 +3,10 @@ import { normalizeLibraryTags } from "./library-organization";
 import { combinedStepFields, isCombinedStep } from "./combined-steps";
 import { validateInputStep } from "./macro-utils";
 import { parseJsonWithMetadata, validateIntegerLexemes, validateSchemaV2ImportForMock } from "./schema-v2-import-validation";
-import type { InputStep, InspectedSchemaV2MacroProfile, MacroProfile } from "./types";
+import { RUN_SETTING_FIELDS, runSettingsError } from "./run-settings";
+import { parseTriggerMode, parseTriggerSchedule } from "./trigger-options";
+import { conditionOutcomes, mapConditionOutcomes } from "./condition-action";
+import type { InputStep, InspectedSchemaV2MacroProfile, MacroProfile, PlaybackConfig } from "./types";
 import { parseVisualPlan, validateVisualAttachments, type VisualPlan } from "./visual-conditions";
 
 export const MAX_MACRO_BUNDLE_BYTES = 32 * 1024 * 1024;
@@ -53,9 +56,24 @@ export function validateBundleMetadata(value: unknown): LibraryEntryMetadata {
 async function validateV1Macro(value: Record<string, unknown>) {
   exact(value, ["schemaVersion", "id", "name", "target", "trigger", "playback", "steps", "notes", "createdAt", "updatedAt"]);
   const target = record(value.target);
-  const trigger = record(value.trigger);
+  let trigger = record(value.trigger);
+  // The strict v2 check below knows only the options that version 1.1.0 had.
+  if (trigger.kind === "schedule") {
+    exact(trigger, ["kind", "schedule"]);
+    parseTriggerSchedule(trigger.schedule);
+    trigger = { kind: "manual" };
+  } else if ((trigger.kind === "hotkey" || trigger.kind === "gamepadButton") && "mode" in trigger) {
+    parseTriggerMode(trigger);
+    const { mode: _mode, ...started } = trigger;
+    trigger = started;
+  }
   const playback = record(value.playback);
   if (!Array.isArray(value.steps)) throw new Error("Macro steps must be an array.");
+  const runError = runSettingsError(playback as unknown as PlaybackConfig);
+  if (runError) throw new Error(runError);
+  if (playback.randomDelayMs === 0 || playback.randomRadiusPx === 0) throw new Error("Invalid playback random setting.");
+  // Only schema version 1 has the optional run settings.
+  const commonPlayback = Object.fromEntries(Object.entries(playback).filter(([field]) => !(RUN_SETTING_FIELDS as readonly string[]).includes(field)));
   const converted = [];
   for (const item of value.steps) {
     const step = record(item);
@@ -85,7 +103,7 @@ async function validateV1Macro(value: Record<string, unknown>) {
     exact(target, ["kind", "hwnd", "processId", "exeName", "title"], ["exePath", "processStartedAt"]);
     for (const field of ["exePath", "processStartedAt"]) if (target[field] !== undefined && typeof target[field] !== "string") throw new Error("Invalid window identity field.");
   }
-  await validateSchemaV2ImportForMock(JSON.stringify({ ...value, schemaVersion: 2, platform: "windows", target: target.kind === "window" ? { ...target, exePath: target.exePath || "legacy-unavailable", processStartedAt: target.processStartedAt || "legacy-unavailable", platform: "windows" } : { ...target, platform: "windows" }, trigger, playback: { ...playback, repeatCount: playback.repeatCount ?? 1, durationMs: playback.durationMs ?? null }, steps: converted }));
+  await validateSchemaV2ImportForMock(JSON.stringify({ ...value, schemaVersion: 2, platform: "windows", target: target.kind === "window" ? { ...target, exePath: target.exePath || "legacy-unavailable", processStartedAt: target.processStartedAt || "legacy-unavailable", platform: "windows" } : { ...target, platform: "windows" }, trigger, playback: { ...commonPlayback, repeatCount: playback.repeatCount ?? 1, durationMs: playback.durationMs ?? null }, steps: converted }));
 }
 
 /** Browser mock validation only; native storage always revalidates the raw bytes. */
@@ -120,12 +138,12 @@ export async function parseMacroBundleForMock(raw: string): Promise<MacroBundle>
     else throw new Error("Unsupported bundle macro schema version.");
     const plan = parseVisualPlan(entry.visualConditions); entry.visualConditions = plan;
     if (plan.key.macroId !== macroId || plan.key.platform !== platform) throw new Error("Visual-condition identity does not match its macro.");
-    const steps = macro.steps as {id: string; enabled: boolean}[];
+    const steps = macro.steps as {id: string; type: string; enabled: boolean}[];
     validateVisualAttachments(plan, steps);
     const ids = new Set(steps.map((step) => step.id));
     for (const rule of plan.rules) {
       const index = steps.findIndex((step) => step.id === rule.beforeStepId);
-      if (!ids.has(rule.beforeStepId) || [rule.onMatch, rule.onMismatch].some((outcome) => outcome.kind === "jump" && !steps.slice(index + 1).some((step) => step.id === outcome.stepId && (!rule.enabled || step.enabled)))) throw new Error("Visual condition refers to a missing or non-forward step.");
+      if (!ids.has(rule.beforeStepId) || conditionOutcomes(rule).some((outcome) => outcome.kind === "jump" && !steps.slice(index + 1).some((step) => step.id === outcome.stepId && (!rule.enabled || step.enabled)))) throw new Error("Visual condition refers to a missing or non-forward step.");
     }
     if (entry.metadata !== undefined) validateBundleMetadata(entry.metadata);
   }
@@ -153,6 +171,6 @@ export function remapBundleEntry(entry: MacroBundleEntry): MacroBundleEntry {
   const now = new Date().toISOString();
   copy.macro = { ...copy.macro, id, name: `${name} (imported)`, createdAt: now, updatedAt: now, trigger: { kind: "manual" }, target, steps } as MacroProfile | InspectedSchemaV2MacroProfile;
   copy.visualConditions.key = { platform, macroId: id };
-  copy.visualConditions.rules = copy.visualConditions.rules.map((rule) => ({ ...rule, id: crypto.randomUUID(), beforeStepId: stepIds.get(rule.beforeStepId)!, onMatch: rule.onMatch.kind === "jump" ? { kind: "jump", stepId: stepIds.get(rule.onMatch.stepId)! } : rule.onMatch, onMismatch: rule.onMismatch.kind === "jump" ? { kind: "jump", stepId: stepIds.get(rule.onMismatch.stepId)! } : rule.onMismatch }));
+  copy.visualConditions.rules = copy.visualConditions.rules.map((rule) => ({ ...mapConditionOutcomes(rule, (outcome) => outcome.kind === "jump" ? { kind: "jump", stepId: stepIds.get(outcome.stepId)! } : outcome), id: crypto.randomUUID(), beforeStepId: stepIds.get(rule.beforeStepId)! }));
   return copy;
 }

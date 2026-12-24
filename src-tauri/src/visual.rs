@@ -1,8 +1,9 @@
 //! Versioned companion behavior: existing macro schemas and raw foreign entries
 //! are never rewritten by visual-condition edits.
 use crate::{
-    detectors::{image::ImageDetector, Detection, Detector},
-    model::TargetSpec,
+    condition_action::{Decision, MatchPosition, Wait},
+    detectors::{image::ImageDetector, Detector},
+    model::{InputStep, PlaybackConfig, TargetSpec},
     schema_v2::{MacroPlatform, SchemaV2TargetSpec},
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -139,15 +140,18 @@ pub(crate) struct Rule {
     pub detector: Detector,
     pub on_match: Outcome,
     pub on_mismatch: Outcome,
-}
-impl Rule {
-    fn outcome_of(&self, detection: Detection) -> Result<Outcome, String> {
-        match detection {
-            Detection::Matched { .. } => Ok(self.on_match.clone()),
-            Detection::NotMatched { .. } => Ok(self.on_mismatch.clone()),
-            Detection::Unreadable { reason } => Err(reason),
-        }
-    }
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub wait: Option<Wait>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub match_position: Option<MatchPosition>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -172,7 +176,7 @@ pub(crate) struct Plan {
 
 /// The saved and exported form. Version 1 is what 1.1.0 reads: every rule is an
 /// image rule with its fields beside `id`. Version 2 puts the fields of each
-/// kind under `detector`. A plan is written as version 1 whenever that can hold it.
+/// kind under `detector`, and can hold `wait` and `matchPosition`. A plan is written as version 1 whenever that can hold it.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct StoredPlan {
@@ -212,6 +216,18 @@ struct StoredRule {
     threshold_percent: Option<u8>,
     on_match: Outcome,
     on_mismatch: Outcome,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    wait: Option<Wait>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    match_position: Option<MatchPosition>,
 }
 /// A field may be left out, but an explicit null is refused.
 pub(crate) fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
@@ -226,6 +242,11 @@ impl TryFrom<StoredPlan> for Plan {
             .rules
             .into_iter()
             .map(|rule| {
+                if stored.schema_version == 1
+                    && (rule.wait.is_some() || rule.match_position.is_some())
+                {
+                    return Err("condition fields do not match their version".to_string());
+                }
                 let detector = match (
                     stored.schema_version,
                     rule.detector,
@@ -250,6 +271,8 @@ impl TryFrom<StoredPlan> for Plan {
                     detector,
                     on_match: rule.on_match,
                     on_mismatch: rule.on_mismatch,
+                    wait: rule.wait,
+                    match_position: rule.match_position,
                 })
             })
             .collect::<Result<_, _>>()?;
@@ -264,10 +287,11 @@ impl TryFrom<StoredPlan> for Plan {
 }
 impl From<Plan> for StoredPlan {
     fn from(plan: Plan) -> Self {
-        let version_1 = plan
-            .rules
-            .iter()
-            .all(|rule| matches!(rule.detector, Detector::Image(_)));
+        let version_1 = plan.rules.iter().all(|rule| {
+            matches!(rule.detector, Detector::Image(_))
+                && rule.wait.is_none()
+                && rule.match_position.is_none()
+        });
         let rules = plan.rules.into_iter().map(|rule| {
             let (detector, image) = match rule.detector {
                 Detector::Image(image) if version_1 => (None, Some(image)),
@@ -291,6 +315,8 @@ impl From<Plan> for StoredPlan {
                 threshold_percent,
                 on_match: rule.on_match,
                 on_mismatch: rule.on_mismatch,
+                wait: rule.wait,
+                match_position: rule.match_position,
             }
         });
         Self {
@@ -324,6 +350,43 @@ impl Plan {
                 );
             }
             rule.detector.validate()?;
+            rule.validate_action()?;
+            if rule.match_position.is_some() && self.key.platform != MacroPlatform::Windows {
+                return Err("using the matched place is available on Windows only".into());
+            }
+        }
+        Ok(())
+    }
+    /// Only an action that starts at its pointer position can move to a match.
+    /// Without this, the setting would be ignored on a key press.
+    pub fn validate_match_positions(&self, steps: &[InputStep]) -> Result<(), String> {
+        for rule in self
+            .rules
+            .iter()
+            .filter(|r| r.enabled && r.match_position.is_some())
+        {
+            let attached = steps.iter().find(|step| step.id() == rule.before_step_id);
+            if attached.is_some_and(|step| !step.can_move_to_match()) {
+                return Err(
+                    "only a pointer move, button press, click or wheel action can use the matched place"
+                        .into(),
+                );
+            }
+        }
+        Ok(())
+    }
+    /// Clicking at the current pointer position would silently ignore the match.
+    pub fn validate_playback(&self, playback: &PlaybackConfig) -> Result<(), String> {
+        if playback.use_current_position
+            && self
+                .rules
+                .iter()
+                .any(|r| r.enabled && r.match_position.is_some())
+        {
+            return Err(
+                "clicking at the current pointer position cannot be combined with a condition that uses the matched place; turn one of them off"
+                    .into(),
+            );
         }
         Ok(())
     }
@@ -332,7 +395,7 @@ impl Plan {
         for rule in self.rules.iter().filter(|r| r.enabled) {
             let index = ids.iter().position(|id| *id == rule.before_step_id)
                 .ok_or("a visual condition refers to a missing or disabled step; edit its attachment before running")?;
-            for outcome in [&rule.on_match, &rule.on_mismatch] {
+            for outcome in rule.outcomes() {
                 if let Outcome::Jump { step_id } = outcome {
                     if !ids.iter().skip(index + 1).any(|id| *id == step_id) {
                         return Err("visual branches must point to a later enabled step".into());
@@ -375,7 +438,7 @@ pub(crate) trait VisualDecider {
         step_id: &str,
         held: bool,
         cancelled: &dyn Fn() -> bool,
-    ) -> Result<Outcome, String>;
+    ) -> Result<Decision, String>;
 }
 impl VisualDecider for VisualExecution {
     fn has_condition(&self, step_id: &str) -> bool {
@@ -392,7 +455,7 @@ impl VisualDecider for VisualExecution {
         step_id: &str,
         held: bool,
         cancelled: &dyn Fn() -> bool,
-    ) -> Result<Outcome, String> {
+    ) -> Result<Decision, String> {
         VisualExecution::outcome(self, step_id, held, cancelled)
     }
 }
@@ -402,25 +465,28 @@ impl VisualExecution {
         step_id: &str,
         held: bool,
         cancelled: &dyn Fn() -> bool,
-    ) -> Result<Outcome, String> {
+    ) -> Result<Decision, String> {
         let Some(rule) = self
             .plan
             .rules
             .iter()
             .find(|r| r.enabled && r.before_step_id == step_id)
         else {
-            return Ok(Outcome::Continue {});
+            return Ok(Outcome::Continue {}.into());
         };
         if held {
             return Err(
                 "visual conditions cannot run while a synthetic key or button is held".into(),
             );
         }
-        let detection = self.capture.evaluate(&rule.detector, cancelled)?;
-        if cancelled() {
-            return Err("visual evaluation cancelled".into());
+        let decision = rule.decide(
+            &|| self.capture.evaluate(&rule.detector, cancelled),
+            cancelled,
+        )?;
+        if let Some(position) = decision.position {
+            crate::visual_capture::ensure_on_display(position)?;
         }
-        rule.outcome_of(detection)
+        Ok(decision)
     }
 }
 
@@ -619,6 +685,8 @@ mod tests {
             on_mismatch: Outcome::Jump {
                 step_id: "b".into(),
             },
+            wait: None,
+            match_position: None,
         });
         plan.validate_steps(&["a", "b"]).unwrap();
         assert!(plan.validate_steps(&["b", "a"]).is_err());
@@ -735,25 +803,65 @@ mod tests {
         }
     }
     #[test]
-    fn an_unreadable_check_is_an_error_and_never_a_mismatch() {
-        let plan: Plan = serde_json::from_str(&chance_plan()).unwrap();
-        let rule = &plan.rules[0];
-        let matched = Detection::Matched {
-            place: None,
-            similarity_percent: None,
-            reading: None,
+    fn waiting_and_the_matched_place_are_written_as_version_2() {
+        let mut plan: Plan = serde_json::from_str(VERSION_1).unwrap();
+        let place = r#"{"offsetX":3,"offsetY":-4}"#;
+        plan.rules[0].match_position = serde_json::from_str(place).unwrap();
+        let stored = serde_json::to_string(&plan).unwrap();
+        assert!(stored.starts_with(r#"{"schemaVersion":2,"#));
+        assert!(stored.contains(&format!(r#""matchPosition":{place}"#)));
+        assert!(!stored.contains("wait"));
+        plan.rules[0].match_position = None;
+        let wait = r#"{"until":"match","timeoutMs":1000,"intervalMs":250,"onTimeout":{"kind":"jump","stepId":"b"}}"#;
+        plan.rules[0].wait = serde_json::from_str(wait).unwrap();
+        plan.rules[0].on_mismatch = Outcome::Stop {};
+        let stored = serde_json::to_string(&plan).unwrap();
+        assert!(stored.contains(&format!(r#""wait":{wait}"#)));
+        let read: Plan = serde_json::from_str(&stored).unwrap();
+        assert_eq!(serde_json::to_string(&read).unwrap(), stored);
+        // The time-out branch must go forward too.
+        read.validate_steps(&["a", "b"]).unwrap();
+        assert!(read.validate_steps(&["b", "a"]).is_err());
+        // Version 1 never had these fields.
+        let field = format!(r#""enabled":true,"wait":{wait}"#);
+        assert!(
+            serde_json::from_str::<Plan>(&VERSION_1.replace(r#""enabled":true"#, &field)).is_err()
+        );
+    }
+    #[test]
+    fn only_a_windows_pointer_action_can_use_the_matched_place() {
+        let mut plan: Plan = serde_json::from_str(VERSION_1).unwrap();
+        plan.rules[0].match_position =
+            serde_json::from_str(r#"{"offsetX":0,"offsetY":0}"#).unwrap();
+        plan.validate().unwrap();
+        let step = |json: &str| {
+            let json = format!(r#"{{"id":"a","enabled":true,"delayMs":0,{json}}}"#);
+            [serde_json::from_str::<InputStep>(&json).unwrap()]
         };
-        assert_eq!(rule.outcome_of(matched), Ok(Outcome::Continue {}));
-        assert_eq!(
-            rule.outcome_of(Detection::NotMatched { reading: None }),
-            Ok(Outcome::Skip {})
-        );
-        assert_eq!(
-            rule.outcome_of(Detection::Unreadable {
-                reason: "no number".into()
-            }),
-            Err("no number".into())
-        );
+        for (json, allowed) in [
+            (r#""type":"mouseMove","x":1,"y":2"#, true),
+            (r#""type":"mouseDown","button":"left","x":1,"y":2"#, true),
+            (
+                r#""type":"click","button":"left","clicks":2,"x":1,"y":2"#,
+                true,
+            ),
+            (r#""type":"typeText","text":"a""#, false),
+            (r#""type":"wheel","delta":120,"x":1,"y":2"#, true),
+            (r#""type":"mouseUp","button":"left","x":1,"y":2"#, false),
+            (r#""type":"wait","durationMs":5"#, false),
+        ] {
+            let result = plan.validate_match_positions(&step(json));
+            assert_eq!(result.is_ok(), allowed, "{json}");
+        }
+        let mut playback = PlaybackConfig::default();
+        plan.validate_playback(&playback).unwrap();
+        playback.use_current_position = true;
+        assert!(plan.validate_playback(&playback).is_err());
+        plan.rules[0].enabled = false;
+        plan.validate_playback(&playback).unwrap();
+        plan.rules[0].enabled = true;
+        plan.key.platform = MacroPlatform::Macos;
+        assert!(plan.validate().unwrap_err().contains("Windows only"));
     }
     #[test]
     fn preserves_other_unknown_entries_and_refuses_overwrite() {
@@ -801,6 +909,8 @@ mod tests {
                 }),
                 on_match: Outcome::Continue {},
                 on_mismatch: Outcome::Stop {},
+                wait: None,
+                match_position: None,
             });
             store.save(plan).unwrap();
         }

@@ -63,10 +63,38 @@ colors must differ, and a pixel within reach of both belongs to the nearer one.
 
 An entry, condition export, bundle entry or unsaved recovery draft that uses only
 image rules is still written as version 1, so 1.1.0 can read it. Anything else is written as version 2,
-which 1.1.0 refuses and keeps unchanged. A recovery snapshot is read as a whole,
+which 1.1.0 refuses and keeps unchanged. The same goes for a rule with one of the
+optional fields below. A recovery snapshot is read as a whole,
 so one version 2 draft makes 1.1.0 refuse, and keep, the entire snapshot. Both versions are read. Mixed fields and
 unknown kinds are refused. A check that cannot tell, such as unreadable text, stops
 the run with an error. It never selects the match or mismatch outcome.
+
+Two optional fields say what a rule does with its answer. They are left out when unset:
+
+| Field | Contents | Meaning |
+| --- | --- | --- |
+| `wait` | `until` (`match` or `noMatch`), `timeoutMs`, `intervalMs`, `onTimeout` | check again until the wanted answer |
+| `matchPosition` | `offsetX`, `offsetY` (−32767 to 32767) | use the centre of the match plus this offset for the attached action |
+
+A wait checks at once, then `intervalMs` (50 or more) after each check ends, and one
+last time when `timeoutMs` (at most 24 hours) is reached. `onTimeout` is an outcome of
+its own. The outcome that a wait never takes, `onMismatch` for `match` and `onMatch` for
+`noMatch`, must be `stop`. A check that cannot tell does not end a wait, because the thing
+to read may not be there yet, but a wait whose last check could not tell stops the run
+with an error. A capture failure, pausing, stopping, the emergency stop and the macro's
+time limit all end a wait and the run.
+
+`matchPosition` needs a kind that reports a place (`image`: the found picture, `pixel`: the
+first qualifying pixel, `bar`: the whole bar area), an attached pointer move, button press,
+click or wheel step, and the Windows platform. It cannot run together with
+`useCurrentPosition`, and `randomRadiusPx` counts from the matched place. Only a match may continue, so any other
+outcome that continues is refused, as is waiting for `noMatch`. After such a button
+press, the rest of the click uses the same place: every pointer action until that button
+is released, and a double-click's next press: the same button within 500 ms by the macro's
+timings, staying within 4 pixels of the recorded position. A place that is not on any display is
+refused. On Windows, when a rule with either field skips a button press, that same rest of the click
+is skipped too; other rules skip only the attached action. The
+target window and the place are checked immediately before each action.
 
 An image rule contains one opaque RGBA reference (base64, at most 262,144 pixels),
 a similarity threshold from 1–100 and a search scope. Every rule has match and
@@ -74,8 +102,11 @@ mismatch outcomes.
 Scopes are a fixed location, bounded region, selected visible window, or visible
 desktop. Outcomes are continue, stop, skip the attached action, or jump forward.
 Similarity is `100 × (1 − mean absolute RGB difference / 255)`, without scaling,
-OCR, or color-invariant recognition. Desktop searches return the first qualifying
-translation, not the highest score. A negative result does not claim a best score.
+OCR, or color-invariant recognition. A search matches when any translation qualifies.
+Its place and similarity are the best among the translations that overlap the first
+qualifying one, row by row, so an equally good or better picture elsewhere is not
+considered. For very large pictures at a low threshold this last step may stop early
+at the best place so far. A negative result does not claim a best score.
 Search work and capture memory are bounded; exhausting a bound is an error.
 
 Native capture uses visible desktop pixels, including occlusion. Mac capture
@@ -212,9 +243,21 @@ between the inputs of one click or key press.
 - Unsupported step types are rejected instead of silently dropped.
 - Unknown target kinds, trigger kinds, and mouse button names are rejected instead of being coerced to Global, Manual, or left-click behavior.
 - Empty or unsupported hotkey and gamepad bindings are rejected instead of being saved as dead triggers.
+- Hotkey and gamepad triggers accept an optional `mode`: `toggle` starts and
+  stops the macro, `hold` runs it while the key or button is held. The field is
+  left out for a trigger that only starts the macro. Any other value, including
+  `null` and `start`, is rejected.
+- A `schedule` trigger carries one `schedule` object: `{ "kind": "every",
+  "intervalMs": 60000 }` from 1,000 to 86,400,000, or `{ "kind": "daily", "time":
+  "09:30" }` with a local 24-hour time. Importing a macro file replaces it with a
+  Manual trigger, because a file must not start sending input by itself.
+- Version 1.1.0 keeps macros with a `mode` or a schedule as unsupported raw
+  entries and does not load them. Schema version 2 does not define either.
 - Supported gamepad button values are trimmed and canonicalized before native registration and dispatch.
 - Schema version 1 supports gamepad buttons from any connected controller and writes `device: null`. Imported or previously stored non-null device selectors remain readable but inactive because gilrs IDs are not durable hardware identities; selecting the Gamepad mode or a button replaces the legacy selector without silently broadening it on load.
 - Native trigger events carry the registration revision that observed them. Playback rejects an event if trigger registration was refreshed, suspended, or failed before the command executes.
+- Toggle, hold and scheduled trigger events also carry a run ID. Playback starts only while that run is still wanted: a release, a second press, or a delay of more than five seconds for a toggle or schedule ends it first.
+- A safety stop pauses schedules and records that in `schedules-paused` next to `macros.json`. Only the user's explicit permission removes the pause.
 - Native recording preview events carry an opaque capture-session ID. The frontend accepts only events for the active session, so delayed events cannot cross recording boundaries.
 - Keyboard steps store the Windows extended-key bit separately from the scan code; legacy keys without this field default to non-extended.
 
@@ -227,7 +270,8 @@ These rules keep exports forward-compatible without letting unknown future data 
 - `processId`, `repeatCount`: `0` to `4294967295`
 - `charDelayMs`: `0` to `Number.MAX_SAFE_INTEGER`
 - mouse `x`, `y`, and wheel `delta`: `-2147483648` to `2147483647`
-- `hwnd`, `delayMs`, `durationMs`, `initialDelayMs`, `repeatDelayMs`, and `fixedStepDelayMs`: `0` to `Number.MAX_SAFE_INTEGER`
+- `randomRadiusPx`: `0` to `1000`
+- `hwnd`, `delayMs`, `durationMs`, `initialDelayMs`, `repeatDelayMs`, `fixedStepDelayMs`, and `randomDelayMs`: `0` to `Number.MAX_SAFE_INTEGER`
 
 ## Timing Rules
 
@@ -237,6 +281,56 @@ These rules keep exports forward-compatible without letting unknown future data 
 - `initialDelayMs` runs once before playback. `repeatDelayMs` runs only between complete runs.
 - `repeatCount` is always an explicit count of at least one. Missing or legacy null/zero values run once.
 - Optional playback `durationMs` is a hard active-time limit after the initial delay. It includes action waits, Wait steps, and repeat delays, but excludes paused time. A missing or zero value means no limit.
+
+## Optional Run Settings
+
+Version-1 `playback` can also hold these fields. The app leaves out each one that
+is off (`false`, zero or missing), so a macro that uses none of them keeps the
+exact form that version 1.1.0 wrote. Version 1.1.0 keeps a macro that does use
+one as an unsupported entry. Schema version 2 does not have these fields and
+refuses them.
+
+- `runUntilStopped`: repeat with no end. `repeatCount` stays in the file but is
+  not used. `durationMs` still ends the run. `repeatDelayMs` must be at least 10.
+  It is a wait between runs, and the checks before each input add time, so short
+  intervals run slower than the number suggests.
+- `useCurrentPosition`: button and wheel steps act where the pointer is, not at
+  their `x` and `y`. They are sent without a position, so without a random
+  distance the app never moves the pointer. As with a real mouse, a release goes
+  where the pointer is, even if the user moved it after the press. The click is
+  then a small drag, which can move or select something in the target. A selected
+  target is checked at the pointer just before each input, and the run stops when
+  the pointer is off it. A button that is down is then released where the pointer
+  is, which can be another window. If the pointer jumps to another window in the
+  instant after a check, or if Windows reports the jump late, one press can go
+  there too, followed by its release.
+  Enabled `mouseMove` steps cannot run together with this setting.
+- `randomDelayMs`: the longest random extra wait, drawn again before each new key
+  or button press. There is none before a release, while any input is held, or
+  before the next press of a double-click. A `typeText`, `keyPress` or `click` step
+  gets at most one, before the step. The extra wait counts as active time.
+- `randomRadiusPx`: the furthest that a click can land from its position, drawn
+  again for each click. A press, its release and any drag between them use the
+  same offset, and so do the presses of a double-click. Other moves and wheel
+  steps stay exact. With `useCurrentPosition` the pointer is still off by the last
+  distance when the user moves it, so the next click can land up to twice the
+  distance from where the user leaves it. This does not add up. Touch, a pen,
+  remote desktop or another program can set an exact position instead of moving
+  the pointer from where it is. The clicks are then centred up to the distance
+  away from that position, until the pointer moves again.
+  The app moves the pointer right before each such press. A jump by touch, pen or
+  another program at that moment can occasionally be undone while clicking goes
+  on at the old place. Moving the pointer off the target again or pressing
+  `Ctrl+Alt+Esc` ends the run.
+
+Presses of the same button count as one double-click when they are in the same
+run, at most 500 ms apart and at most 4 pixels apart. A third press starts a new
+click.
+
+Values outside these limits are refused on save, import and playback. Settings
+that do not fit the enabled steps are refused when playback starts. Target checks
+use the final position, so a random position outside a selected window stops the
+run.
 
 ## Stored Unsupported Versions
 

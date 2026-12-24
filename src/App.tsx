@@ -56,7 +56,14 @@ import { editorConfiguration, recoverableConfiguration, recoverySourceRevision }
 import { TimelineEditingTools } from "./timeline-editing-tools";
 import { WindowedRows } from "./windowed-rows";
 import { MacroDiagnosticsPanel } from "./macro-diagnostics-panel";
+import { ScheduleNotice } from "./schedule-notice";
+import { TriggerSettings } from "./trigger-settings";
 import { MacroPreviewPanel } from "./macro-preview-panel";
+import { withPlayback } from "./run-settings";
+import { RunSettingsFields } from "./run-settings-fields";
+import { applySimpleClicker } from "./simple-clicker";
+import type { SimpleClicker } from "./simple-clicker";
+import { SimpleClickerPanel } from "./simple-clicker-panel";
 import { LibraryControls, LibraryMetadataEditor } from "./library-controls";
 import { libraryEntryKey, organizeLibrary, useLibraryOrganization } from "./library-organization";
 import { createEditorHistory, pushEditorHistory, peekUndo, peekRedo, commitUndo, commitRedo } from "./editor-history";
@@ -64,6 +71,7 @@ import { copySelectedInputSteps, pasteInputSteps, duplicateSelectedInputSteps } 
 import { parseVisualPlan, storedVisualPlan } from "./visual-conditions";
 import { openCapabilitySettingsRemediation } from "./capability-remediation";
 import { NativeStateStrip } from "./native-state-strip";
+import { ScreenPickButton } from "./screen-picker";
 import {
   failClosedPlatformCapabilities,
   parsePlatformCapabilitySnapshot,
@@ -72,7 +80,7 @@ import {
   targetAvailability,
 } from "./capability-policy";
 import { nativeSafetyStates, platformProductLabel } from "./platform-ux";
-import { emergencyStopDisplay, hotkeyBlocksTyping } from "./shortcut";
+import { emergencyStopDisplay } from "./shortcut";
 import {
   createEmptyMacro,
   createInputStep,
@@ -82,7 +90,6 @@ import {
   classifyImportedMacroJson,
   selectedStepIndexes,
   stepMatchesFilter,
-  SUPPORTED_GAMEPAD_BUTTONS,
   stepDetail,
   stepTitle,
   targetLabel,
@@ -815,8 +822,11 @@ function Workbench() {
             id: event.payload.macroId,
             expectedEmergencyGeneration: event.payload.generation,
             expectedTriggerRevision: event.payload.triggerRevision,
+            ...(event.payload.triggerRun === undefined ? {} : { triggerRun: event.payload.triggerRun }),
           });
         } catch (error) {
+          // The schedule notice reports this until a scheduled run starts.
+          if (event.payload.source === "schedule") return;
           showError(error);
         }
       }),
@@ -1020,6 +1030,19 @@ function Workbench() {
     const saved = await persistMacro(createEmptyMacro(`Macro ${macros.length + 1}`));
     setSelectedInactiveKey(null);
     setSelectedId(saved.id);
+  };
+
+  const createClicker = async (clicker: SimpleClicker) => {
+    const saved = await persistMacro(applySimpleClicker(createEmptyMacro(`Clicker ${macros.length + 1}`), clicker));
+    setSelectedInactiveKey(null);
+    setSelectedId(saved.id);
+  };
+
+  const updateClicker = async (clicker: SimpleClicker) => {
+    if (!selected) return;
+    await persistMacro(applySimpleClicker(selected, clicker));
+    // Undo restores only steps. Old steps with new run settings could click the wrong place.
+    setTimelineHistory(createEditorHistory<InputStep[]>());
   };
 
   const deleteSelected = async () => {
@@ -1302,7 +1325,7 @@ function Workbench() {
   const updatePlayback = (patch: Partial<PlaybackConfig>) => {
     patchSelected((macro) => ({
       ...macro,
-      playback: { ...macro.playback, ...patch },
+      playback: withPlayback(macro.playback, patch),
     }));
   };
 
@@ -1602,9 +1625,12 @@ function Workbench() {
     if (imported.kind === "schemaV2") {
       throw new Error("Import classification changed while processing schema v2 JSON.");
     }
+    // A file must not start sending input by itself.
+    const scheduled = imported.profile.trigger.kind === "schedule";
     const saved = await persistMacro(
-      resetTrigger ? { ...imported.profile, trigger: { kind: "manual" } } : imported.profile,
+      resetTrigger || scheduled ? { ...imported.profile, trigger: { kind: "manual" } } : imported.profile,
     );
+    if (scheduled && !resetTrigger) showStatus("Imported without its schedule. Set one under Trigger to turn it on.");
     // Import replaces the whole profile, not just the reversible step editor.
     setTimelineHistory(createEditorHistory<InputStep[]>());
     setSelectedInactiveKey(null);
@@ -1664,7 +1690,6 @@ function Workbench() {
     selected?.target.kind === "window" ? String(selected.target.hwnd) : "global";
   const showWindowsTargetPolicy = platformCapabilities.platform === "windows";
   const targetPolicyDescription = showWindowsTargetPolicy ? "target-playback-policy" : undefined;
-  const triggerKind = selected?.trigger.kind ?? "manual";
   const nextTheme: Theme = theme === "light" ? "dark" : theme === "dark" ? "oled" : "light";
   const nextThemeLabel = nextTheme === "oled" ? "OLED" : nextTheme;
   const capabilityIssues = [...new Set([
@@ -1781,7 +1806,7 @@ function Workbench() {
         <LibraryControls sort={librarySort} onSortChange={setLibrarySort} favoritesOnly={favoritesOnly} onFavoritesOnlyChange={setFavoritesOnly} />
         <SessionRecoveryPanel disabled={macroEditingLocked || playback.state !== "idle" || candidateRecordingBlocked} />
         {library.error && <p className="field-error" role="alert">{library.error}</p>}
-        <div className="macro-list">
+        <div className="macro-list" role="group" aria-label="Macro list" tabIndex={0}>
           {libraryEntries.map((entry) => {
             if (entry.kind === "active") {
               const macro = entry.profile;
@@ -1835,6 +1860,9 @@ function Workbench() {
           metadata={library.getMetadata(selectedLibraryKey)} disabled={macroEditingLocked}
           onFavoriteChange={(favorite) => library.setFavorite(selectedLibraryKey, favorite)}
           onTagsChange={(tags) => library.setTags(selectedLibraryKey, tags)} />}
+
+        <SimpleClickerPanel selected={selected} onCreate={createClicker} onUpdate={updateClicker}
+          disabled={timelineEditingLocked || restorePending || Boolean(stepEditor)} />
 
         <MacroBundlePanel sources={[
           ...macros.map((macro) => { const key = libraryEntryKey({ kind: "active", id: macro.id }); return { key, name: macro.name, selection: { macroId: macro.id }, metadata: library.getMetadata(key) }; }),
@@ -1918,6 +1946,11 @@ function Workbench() {
       </aside>
 
       <main className="workspace">
+        <ScheduleNotice
+          macros={macros}
+          emergencyGeneration={emergencyHotkey.generation}
+          onError={showError}
+        />
         {selectedInactive?.schemaVersion === 1 ? (
           <InactiveSchemaV1Workspace summary={selectedInactive} disabled={bundleBusy} onExport={exportSelected} onError={showError} emergencyGeneration={emergencyHotkey.generation} />
         ) : selectedInactive ? (
@@ -2040,7 +2073,7 @@ function Workbench() {
             <p id="target-playback-policy" className="target-playback-policy">
               <strong>Configured policy — {targetValue === "global" ? "Global" : "Selected window"}:</strong>{" "}
               {targetValue === "global"
-                ? "Keyboard follows the foreground window; pointer actions use recorded screen coordinates. No selected-window protection."
+                ? `Keyboard follows the foreground window; pointer actions use ${selected?.playback.useCurrentPosition ? "the current pointer position" : "recorded screen coordinates"}. No selected-window protection.`
                 : "Brings the target forward at run start (restores minimized windows where Windows permits). Identity and foreground are checked before input; focus loss or identity change stops playback without refocusing."}{" "}
               No background input. Target edits do not retarget an active run.
             </p>
@@ -2214,6 +2247,8 @@ function Workbench() {
                 : undefined}
               recordingAvailable={recordCapability.available || canRequestRecording}
               totalSteps={selected?.steps.length ?? 0}
+              screenPickerAvailable={platformCapabilities.platform === "windows"}
+              emergencyGeneration={emergencyHotkey.generation}
             />
           )}
 
@@ -2285,7 +2320,6 @@ function Workbench() {
         <Inspector
           macro={selected}
           emergencyGeneration={emergencyHotkey.generation}
-          triggerKind={triggerKind}
           readonly={macroEditingLocked || recoveredTargetUnsafe}
           onPatch={patchSelected}
           onPlaybackPatch={updatePlayback}
@@ -2508,6 +2542,8 @@ function StepEditor({
   onRecord,
   recordingAvailable,
   totalSteps,
+  screenPickerAvailable,
+  emergencyGeneration,
 }: {
   context: StepEditorContext;
   step: InputStep;
@@ -2520,6 +2556,8 @@ function StepEditor({
   onRecord?: () => void;
   recordingAvailable: boolean;
   totalSteps: number;
+  screenPickerAvailable: boolean;
+  emergencyGeneration: number;
 }) {
   const patch = (next: Partial<InputStep>) => onChange({ ...step, ...next } as InputStep);
   const integer = (value: string) => {
@@ -2620,6 +2658,15 @@ function StepEditor({
           </>
         )}
 
+        {"x" in step && screenPickerAvailable && (
+          <ScreenPickButton
+            mode="point"
+            disabled={pending}
+            emergencyGeneration={emergencyGeneration}
+            onPick={({ x, y }) => patch({ x, y } as Partial<InputStep>)}
+          />
+        )}
+
         {(step.type === "mouseDown" || step.type === "mouseUp") && (
           <label className="field">
             <span>Mouse button</span>
@@ -2672,7 +2719,6 @@ function StepEditor({
 function Inspector({
   macro,
   emergencyGeneration,
-  triggerKind,
   readonly,
   onPatch,
   onPlaybackPatch,
@@ -2683,7 +2729,6 @@ function Inspector({
 }: {
   macro: MacroProfile | null;
   emergencyGeneration: number;
-  triggerKind: TriggerSpec["kind"];
   readonly: boolean;
   onPatch: (updater: (macro: MacroProfile) => MacroProfile) => void;
   onPlaybackPatch: (patch: Partial<PlaybackConfig>) => void;
@@ -2700,12 +2745,6 @@ function Inspector({
       </aside>
     );
   }
-
-  const hotkeyCombo = macro.trigger.kind === "hotkey" ? macro.trigger.combo : "";
-  const gamepadButton = macro.trigger.kind === "gamepadButton" ? macro.trigger.button : "";
-  const gamepadButtonKnown = SUPPORTED_GAMEPAD_BUTTONS.some(
-    (button) => button.toLowerCase() === gamepadButton.toLowerCase(),
-  );
 
   return (
     <aside className="inspector" tabIndex={0}>
@@ -2730,77 +2769,7 @@ function Inspector({
         />
       </label>
 
-      <div className="section-title">
-        <Keyboard size={16} />
-        Trigger
-      </div>
-      <div className="segmented">
-        {(["manual", "hotkey", "gamepadButton"] as const).map((kind) => (
-          <button
-            key={kind}
-            className={triggerKind === kind ? "active" : ""}
-            disabled={readonly}
-            onClick={() => {
-              if (kind === "manual") onTriggerChange({ kind: "manual" });
-              if (kind === "hotkey") onTriggerChange({ kind: "hotkey", combo: "Ctrl+Alt+P" });
-              if (kind === "gamepadButton") {
-                onTriggerChange({ kind: "gamepadButton", device: null, button: "South" });
-              }
-            }}
-          >
-            {kind === "gamepadButton" ? "Gamepad" : kind}
-          </button>
-        ))}
-      </div>
-
-      {triggerKind === "hotkey" && (
-        <label className="field">
-          <span>Hotkey</span>
-          <input
-            value={hotkeyCombo}
-            disabled={readonly}
-            onChange={(event) => onTriggerChange({ kind: "hotkey", combo: event.target.value })}
-            placeholder="Ctrl+Alt+P"
-            aria-describedby={hotkeyBlocksTyping(hotkeyCombo) ? "hotkey-typing-warning" : undefined}
-          />
-        </label>
-      )}
-      {triggerKind === "hotkey" && hotkeyBlocksTyping(hotkeyCombo) && (
-        <p id="hotkey-typing-warning" className="playback-help" role="status">
-          While this hotkey is bound, {hotkeyCombo.trim()} will run the macro and will not type in any app.
-          Add Ctrl, Alt or Win to avoid that.
-        </p>
-      )}
-
-      {triggerKind === "gamepadButton" && (
-        <div className="stack">
-          <label className="field">
-            <span>Button</span>
-            <select
-              value={gamepadButton}
-              disabled={readonly}
-              onChange={(event) =>
-                onTriggerChange({
-                  kind: "gamepadButton",
-                  device: null,
-                  button: event.target.value,
-                })
-              }
-            >
-              {!gamepadButtonKnown && gamepadButton && (
-                <option value={gamepadButton} disabled>
-                  Unsupported: {gamepadButton}
-                </option>
-              )}
-              {SUPPORTED_GAMEPAD_BUTTONS.map((button) => (
-                <option key={button} value={button}>
-                  {button}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-      )}
+      <TriggerSettings trigger={macro.trigger} readonly={readonly} onChange={onTriggerChange} />
 
       <div className="button-row">
         <button className="secondary-button" onClick={onBindTrigger} disabled={readonly}>
@@ -2828,7 +2797,7 @@ function Inspector({
             type="number"
             min="1"
             value={macro.playback.repeatCount ?? 1}
-            disabled={readonly}
+            disabled={readonly || macro.playback.runUntilStopped}
             onChange={(event) => onPlaybackPatch({ repeatCount: clampRunCount(event.target.value) })}
           />
         </label>
@@ -2868,6 +2837,7 @@ function Inspector({
         Stop after is optional active playback time. It starts after the start delay, includes
         action waits, Wait steps, and between-run waits, and does not count paused time.
       </p>
+      <RunSettingsFields macro={macro} disabled={readonly} onPatch={onPlaybackPatch} />
 
       <label className="field">
         <span>Action timing</span>

@@ -158,6 +158,13 @@ fn profile_info(raw: &str) -> Result<ProfileInfo> {
             if profile.playback.repeat_count == Some(0) || profile.playback.duration_ms == Some(0) {
                 bail!("invalid playback repeat or duration");
             }
+            if profile.playback.random_delay_ms == Some(0)
+                || profile.playback.random_radius_px == Some(0)
+            {
+                bail!("invalid playback random setting");
+            }
+            crate::run_settings::validate_run_settings(&profile.playback)
+                .map_err(anyhow::Error::msg)?;
             let playback = &profile.playback;
             let mut timings = vec![
                 playback.initial_delay_ms,
@@ -178,14 +185,14 @@ fn profile_info(raw: &str) -> Result<ProfileInfo> {
                 bail!("bundle timing exceeds JavaScript safe integer range");
             }
             match &profile.trigger {
-                TriggerSpec::Hotkey { combo } => {
+                TriggerSpec::Hotkey { combo, .. } => {
                     crate::shortcut::parse_shortcut(
                         combo,
                         crate::shortcut::ShortcutPlatform::Windows,
                     )
                     .map_err(anyhow::Error::msg)?;
                 }
-                TriggerSpec::GamepadButton { device, button }
+                TriggerSpec::GamepadButton { device, button, .. }
                     if device
                         .as_ref()
                         .is_some_and(|s| s.trim().is_empty() || s.len() > 512)
@@ -214,6 +221,9 @@ fn profile_info(raw: &str) -> Result<ProfileInfo> {
                         ) =>
                 {
                     bail!("unknown bundle gamepad trigger");
+                }
+                TriggerSpec::Schedule { schedule } => {
+                    crate::schedules::validate_schedule(schedule).map_err(anyhow::Error::msg)?;
                 }
                 _ => {}
             }
@@ -307,6 +317,7 @@ mod tests {
         let mut profile = MacroProfile::empty("Guarded");
         profile.trigger = TriggerSpec::Hotkey {
             combo: "Ctrl+F8".into(),
+            mode: None,
         };
         profile.steps = vec![
             InputStep::Wait {
@@ -346,6 +357,8 @@ mod tests {
             on_mismatch: Outcome::Jump {
                 step_id: "b".into(),
             },
+            wait: None,
+            match_position: None,
         });
         serde_json::to_string(&Bundle {
             format: FORMAT.into(),
@@ -692,6 +705,22 @@ mod tests {
                 "/entries/0/macro/playback/initialDelayMs",
                 (schema_v2::JSON_SAFE_UNSIGNED_INTEGER_MAX + 1).into(),
             ),
+            (
+                "/entries/0/macro/playback",
+                serde_json::json!({
+                    "repeatCount": 1, "durationMs": null, "initialDelayMs": 0,
+                    "repeatDelayMs": 9, "timingMode": "recorded", "fixedStepDelayMs": 40,
+                    "runUntilStopped": true
+                }),
+            ),
+            (
+                "/entries/0/macro/playback",
+                serde_json::json!({
+                    "repeatCount": 1, "durationMs": null, "initialDelayMs": 0,
+                    "repeatDelayMs": 0, "timingMode": "recorded", "fixedStepDelayMs": 40,
+                    "randomRadiusPx": 0
+                }),
+            ),
             ("/entries/0/macro/trigger/kind", "future".into()),
             ("/entries/0/visualConditions/key/macroId", "other".into()),
             (
@@ -731,6 +760,61 @@ mod tests {
                 MAX_STEPS + 1
             ]);
         assert!(validate(&bad.to_string()).is_err());
+    }
+    #[test]
+    fn a_copy_keeps_waiting_and_the_matched_place_on_a_pointer_action_only() {
+        let temp = Temp::new();
+        let store = MacroStore::open(temp.0.join("macros.json")).unwrap();
+        let visual = VisualStore::new(temp.0.join("visual-conditions.json"));
+        let mut original = profile();
+        original.steps[0] = InputStep::MouseMove {
+            id: "a".into(),
+            enabled: true,
+            delay_ms: 0,
+            x: 1,
+            y: 2,
+        };
+        let with_action = |profile: &MacroProfile| {
+            let mut bundle: Value = serde_json::from_str(&bundle_for(profile)).unwrap();
+            let plan = &mut bundle["entries"][0]["visualConditions"];
+            plan["schemaVersion"] = 2.into();
+            let rule = plan["rules"][0].as_object_mut().unwrap();
+            let mut detector = serde_json::json!({"kind": "image"});
+            for field in ["scope", "reference", "thresholdPercent"] {
+                detector[field] = rule.remove(field).unwrap();
+            }
+            rule.insert("detector".into(), detector);
+            rule.insert("onMismatch".into(), serde_json::json!({"kind": "stop"}));
+            rule.insert(
+                "matchPosition".into(),
+                serde_json::json!({"offsetX": 4, "offsetY": 5}),
+            );
+            rule.insert(
+                "wait".into(),
+                serde_json::json!({"until": "match", "timeoutMs": 900, "intervalMs": 100,
+                    "onTimeout": {"kind": "jump", "stepId": "b"}}),
+            );
+            bundle.to_string()
+        };
+        let raw = with_action(&original);
+        let digest = preview(&store, &raw).unwrap().digest;
+        let result = import(&store, &visual, &raw, vec!["one".into()], &digest).unwrap();
+        let exported: Vec<Value> = serde_json::from_str(&store.export_json().unwrap()).unwrap();
+        let plan = visual
+            .get(MacroKey {
+                platform: MacroPlatform::Windows,
+                macro_id: result.imported[0].macro_id.clone(),
+            })
+            .unwrap();
+        assert!(plan.rules[0].match_position.is_some());
+        assert_eq!(
+            plan.rules[0].wait.as_ref().unwrap().on_timeout,
+            Outcome::Jump {
+                step_id: exported[0]["steps"][1]["id"].as_str().unwrap().into()
+            }
+        );
+        // The same condition on a wait step has no pointer position to change.
+        assert!(preview(&store, &with_action(&profile())).is_err());
     }
     #[test]
     fn preview_reports_conflicts_and_each_import_is_a_distinct_copy() {
@@ -865,6 +949,19 @@ fn validate(raw: &str) -> Result<Bundle> {
             .visual_conditions
             .validate()
             .map_err(anyhow::Error::msg)?;
+        if entry
+            .visual_conditions
+            .rules
+            .iter()
+            .any(|rule| rule.match_position.is_some())
+        {
+            let profile: MacroProfile = serde_json::from_str(entry.profile.get())
+                .context("only a Windows version 1 macro can use the matched place")?;
+            entry
+                .visual_conditions
+                .validate_match_positions(&profile.steps)
+                .map_err(anyhow::Error::msg)?;
+        }
         // Disabled conditions are still imported behavior and must have valid attachments.
         for rule in &entry.visual_conditions.rules {
             let index = steps
@@ -874,7 +971,7 @@ fn validate(raw: &str) -> Result<Bundle> {
             if rule.enabled && !steps[index].1 {
                 bail!("enabled condition attaches to disabled step");
             }
-            for outcome in [&rule.on_match, &rule.on_mismatch] {
+            for outcome in rule.outcomes() {
                 if let Outcome::Jump { step_id } = outcome {
                     if !steps
                         .iter()
@@ -1081,7 +1178,7 @@ pub(crate) fn import_guarded<F: FnMut() -> Result<()>>(
         for rule in &mut plan.rules {
             rule.id = Uuid::new_v4().to_string();
             rule.before_step_id = step_ids[&rule.before_step_id].clone();
-            for outcome in [&mut rule.on_match, &mut rule.on_mismatch] {
+            for outcome in rule.outcomes_mut() {
                 if let Outcome::Jump { step_id } = outcome {
                     *step_id = step_ids[step_id].clone();
                 }

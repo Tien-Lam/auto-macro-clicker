@@ -64,9 +64,9 @@ describe("color and bar conditions", () => {
 describe("strict visual-condition companion contract", () => {
   it("allows valid forward branches and rejects missing, disabled and backward destinations", () => {
     const parsed = parseVisualPlan(plan());
-    expect(() => validateVisualAttachments(parsed, [{ id: "a", enabled: true }, { id: "b", enabled: true }])).not.toThrow();
-    expect(() => validateVisualAttachments(parsed, [{ id: "b", enabled: true }, { id: "a", enabled: true }])).toThrow(/later/);
-    expect(() => validateVisualAttachments(parsed, [{ id: "a", enabled: false }, { id: "b", enabled: true }])).toThrow(/missing or disabled/);
+    expect(() => validateVisualAttachments(parsed, [{ id: "a", type: "mouseDown", enabled: true }, { id: "b", type: "mouseDown", enabled: true }])).not.toThrow();
+    expect(() => validateVisualAttachments(parsed, [{ id: "b", type: "mouseDown", enabled: true }, { id: "a", type: "mouseDown", enabled: true }])).toThrow(/later/);
+    expect(() => validateVisualAttachments(parsed, [{ id: "a", type: "mouseDown", enabled: false }, { id: "b", type: "mouseDown", enabled: true }])).toThrow(/missing or disabled/);
   });
   it("rejects unknown versions and behavior, malformed or transparent references, and duplicate attachments", () => {
     expect(() => parseVisualPlan({ ...plan(), schemaVersion: 2 })).toThrow();

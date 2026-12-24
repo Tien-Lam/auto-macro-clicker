@@ -34,11 +34,15 @@ See [Testing](docs/TESTING.md) for focused checks and the interactive native-inp
 - Record keyboard and mouse input with Windows low-level hooks.
 - Replay input through `SendInput`.
 - Focus a selected target window before playback.
-- Run manually, by global hotkey, or by a supported button on any connected gamepad.
+- Run manually, by global hotkey, or by a supported button on any connected gamepad. A hotkey or button can start the macro, start and stop it, or run it while held.
+- Start a macro every day at a set time or at a regular interval while the app is open.
 - Configure explicit runs, an optional stop-after limit, start/between-run delays, and recorded or fixed action timing.
+- Click one place at an interval without a recording: any mouse button, single or double click, at the current pointer position or a fixed point, for a number of clicks or until stopped.
+- Add optional random waits and click distances to any macro as variation.
 - Stop recording or playback globally with `Ctrl+Alt+Esc`.
 - Store macros locally as JSON under the app data directory.
 - Edit every step type, insert manual or newly recorded steps, re-record a selected range, move contiguous ranges, bulk delete, and filter long timelines.
+- Pick a step's position or a visual condition's area, point and colors from the screen, with a magnifier and keyboard control, instead of typing coordinates (Windows).
 - Add single steps that type text in any language, click once or twice, or press a key with modifiers.
 - Undo and redo timeline changes, duplicate or copy/paste input steps within the app, and preview bulk timing adjustments.
 - Duplicate macros with their saved visual conditions and a manual (unbound) trigger.
@@ -48,6 +52,8 @@ See [Testing](docs/TESTING.md) for focused checks and the interactive native-inp
 - Recover unsaved editor and visual-condition drafts explicitly after a restart.
 - Continue, skip, branch or stop at random, with a chance you set, as a condition on a step.
 - Check for a color at a point or anywhere in an area, or how full a health or progress bar is, as a condition on a step.
+- Wait until a condition matches, or no longer matches, with a time limit and its own time-out outcome.
+- Click, move or scroll where a condition found its match, with an optional offset.
 - Transfer macro profiles and their saved visual conditions together in a complete bundle, with an import preview and new-copy identities.
 - Switch between persistent light, dark, and OLED themes.
 - Keep one app instance per desktop user so local macro writes cannot race.
@@ -82,7 +88,7 @@ of native access, target readiness, input delivery, or safe playback.
 
 Macro preview simulates current editor input with either saved visual conditions
 or the explicitly selected current condition draft. Choose hypothetical match,
-mismatch, or capture-failure outcomes; unspecified conditions pause the scenario.
+mismatch, time-out, or capture-failure outcomes; unspecified conditions pause the scenario.
 Step through scheduled waits, pointer/key actions, and held inputs without capture,
 focus, input dispatch, permission prompts, or saves. Runs, events, diagnostics,
 and held-input displays are bounded; truncation is not completion. Changing the
@@ -122,8 +128,11 @@ condition exports remain available.
 - Registered macro hotkeys are capped at 256 so trigger refresh work cannot starve the emergency-stop message loop.
 - If one macro hotkey is occupied, other valid hotkeys remain registered and the failed combo is reported in the UI.
 - Persisted unavailable hotkeys do not block unrelated edits or recording; each failed binding can be corrected incrementally, while a new or changed unavailable combo is rejected before commit.
+- A macro that sends its own hotkey does not start itself again, and keys that a macro sends never work as a start and stop or hold hotkey. A macro can start another one by pressing that macro's plain start hotkey as its last input; the other macro starts once the first has finished, unless the first was stopped or failed. If you press a hotkey within half a second of a macro sending the same key, the press can be ignored. A held run ends early if the macro sends the key you hold.
+- A hotkey counts once for each press. Release its key before it can start a macro again, also after a run or an emergency stop. A start and stop hotkey also works while its macro holds Ctrl, Alt, Shift or Win; if you keep its key down after such a stop, wait about a second before you use it again.
+- A scheduled start that finds the app busy, or that is late because the computer slept, is skipped and shown, not queued. After an emergency stop nothing scheduled runs until you allow it again, also after a restart. A schedule in an imported macro file is not turned on.
 - Supported gamepad button names are trimmed and canonicalized before registration, so imported casing or surrounding whitespace cannot create a binding that validates but never fires.
-- Visual conditions look for a captured picture at its original size and rotation, on visible pixels only. Reading text, scaled or rotated pictures, and clicking on a match are not supported.
+- Visual conditions look for a captured picture at its original size and rotation, on visible pixels only. Reading text and scaled or rotated pictures are not supported. Using the place of a match is Windows only.
 - Elevated-window guarantees, scripting, cloud sync, and virtual gamepad replay are not supported.
 
 ## Documentation

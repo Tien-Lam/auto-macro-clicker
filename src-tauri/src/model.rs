@@ -57,6 +57,9 @@ impl MacroProfile {
             .playback
             .duration_ms
             .filter(|duration_ms| *duration_ms > 0);
+        self.playback.random_delay_ms = self.playback.random_delay_ms.filter(|delay| *delay > 0);
+        self.playback.random_radius_px =
+            self.playback.random_radius_px.filter(|radius| *radius > 0);
         for step in &mut self.steps {
             step.normalize_timing();
         }
@@ -96,11 +99,61 @@ pub enum TriggerSpec {
     Manual,
     Hotkey {
         combo: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "present_value"
+        )]
+        mode: Option<TriggerMode>,
     },
     GamepadButton {
         device: Option<String>,
         button: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "present_value"
+        )]
+        mode: Option<TriggerMode>,
     },
+    Schedule {
+        schedule: TriggerSchedule,
+    },
+}
+
+/// What a hotkey or button does besides starting the macro. A trigger that only
+/// starts it has no mode, which is the form that version 1.1.0 wrote.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum TriggerMode {
+    Toggle,
+    Hold,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum TriggerSchedule {
+    Every {
+        interval_ms: u64,
+    },
+    /// A local 24-hour time such as `09:30`.
+    Daily {
+        time: String,
+    },
+}
+
+/// Refuses `null` for a field that is left out when it is unset.
+fn present_value<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -112,6 +165,20 @@ pub struct PlaybackConfig {
     pub repeat_delay_ms: u64,
     pub timing_mode: TimingMode,
     pub fixed_step_delay_ms: u64,
+    // Left out when unset, so a macro that does not use them keeps the exact
+    // form that version 1.1.0 wrote and can read.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub run_until_stopped: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub use_current_position: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub random_delay_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub random_radius_px: Option<u32>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 impl Default for PlaybackConfig {
@@ -123,6 +190,10 @@ impl Default for PlaybackConfig {
             repeat_delay_ms: 0,
             timing_mode: TimingMode::Recorded,
             fixed_step_delay_ms: 40,
+            run_until_stopped: false,
+            use_current_position: false,
+            random_delay_ms: None,
+            random_radius_px: None,
         }
     }
 }
@@ -376,6 +447,56 @@ impl InputStep {
             | Self::Click { enabled, .. }
             | Self::KeyPress { enabled, .. } => *enabled,
         }
+    }
+
+    /// Whether this step can start at a matched place. A release cannot: it
+    /// belongs where its press was.
+    pub(crate) fn can_move_to_match(&self) -> bool {
+        match self {
+            Self::MouseMove { .. }
+            | Self::MouseDown { .. }
+            | Self::Click { .. }
+            | Self::Wheel { .. } => true,
+            Self::MouseUp { .. }
+            | Self::KeyDown { .. }
+            | Self::KeyUp { .. }
+            | Self::Wait { .. }
+            | Self::TypeText { .. }
+            | Self::KeyPress { .. } => false,
+        }
+    }
+
+    pub(crate) fn position(&self) -> Option<(i32, i32)> {
+        match self {
+            Self::MouseMove { x, y, .. }
+            | Self::MouseDown { x, y, .. }
+            | Self::MouseUp { x, y, .. }
+            | Self::Click { x, y, .. }
+            | Self::Wheel { x, y, .. } => Some((*x, *y)),
+            Self::KeyDown { .. }
+            | Self::KeyUp { .. }
+            | Self::Wait { .. }
+            | Self::TypeText { .. }
+            | Self::KeyPress { .. } => None,
+        }
+    }
+
+    /// The same step at another pointer position. None for a step without one.
+    pub(crate) fn at_position(&self, position: (i32, i32)) -> Option<Self> {
+        let mut step = self.clone();
+        match &mut step {
+            Self::MouseMove { x, y, .. }
+            | Self::MouseDown { x, y, .. }
+            | Self::MouseUp { x, y, .. }
+            | Self::Click { x, y, .. }
+            | Self::Wheel { x, y, .. } => (*x, *y) = position,
+            Self::KeyDown { .. }
+            | Self::KeyUp { .. }
+            | Self::Wait { .. }
+            | Self::TypeText { .. }
+            | Self::KeyPress { .. } => return None,
+        }
+        Some(step)
     }
 
     pub fn with_delay(mut self, new_delay_ms: u64) -> Self {
@@ -786,6 +907,27 @@ pub struct TriggerFired {
     pub source: String,
     pub generation: u64,
     pub trigger_revision: u64,
+    /// Set when the start can still be ended or refused by the trigger itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger_run: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleSkip {
+    pub macro_id: String,
+    pub reason: String,
+    pub skipped_at: UtcTimestamp,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleStatus {
+    pub revision: u64,
+    /// A safety stop happened and the user has not allowed schedules since.
+    pub paused: bool,
+    /// The latest skipped start of each macro that has not started since.
+    pub skips: Vec<ScheduleSkip>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

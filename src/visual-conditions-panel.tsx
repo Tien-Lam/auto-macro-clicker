@@ -1,7 +1,9 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
+import { ConditionActionFields, outcomeLabels } from "./condition-action-fields";
 import { describeDetection, detectorKindList, detectorKinds, type Detection, type Detector, type DetectorKind } from "./detectors";
 import { DetectorEditor } from "./detectors/editor";
 import { invoke } from "./ipc";
+import { ScreenPickButton } from "./screen-picker";
 import { useSessionRecovery } from "./session-recovery-provider";
 import { useVisualConditionsDraft } from "./visual-condition-drafts";
 import { parseVisualPlan, storedVisualPlan, validateVisualAttachments } from "./visual-conditions";
@@ -13,7 +15,7 @@ function download(plan: VisualPlan) {
 }
 
 export function VisualConditionsPanel({ macroKey, steps, target, disabled, emergencyGeneration }: {
-  macroKey: VisualKey; steps: readonly { id: string; enabled: boolean }[]; target: VisualTarget; disabled: boolean; emergencyGeneration: number;
+  macroKey: VisualKey; steps: readonly { id: string; type: string; enabled: boolean }[]; target: VisualTarget; disabled: boolean; emergencyGeneration: number;
 }) {
   const recovery = useSessionRecovery();
   const [{ plan, ruleId, area, busy, error, status, dirty }, updateDraft] = useVisualConditionsDraft(macroKey);
@@ -22,11 +24,13 @@ export function VisualConditionsPanel({ macroKey, steps, target, disabled, emerg
   const rule = plan?.rules.find((item) => item.id === ruleId);
   const kind = rule?.detector.kind ?? newKind;
   const locked = disabled || busy || !plan;
+  const picker = platform === "windows" ? { disabled: locked, emergencyGeneration } : null;
   const stepNumbers = new Map(steps.map((step, index) => [step.id, index + 1]));
   const enabled = steps.filter((step) => step.enabled);
   const forward = enabled.slice(enabled.findIndex((step) => step.id === rule?.beforeStepId) + 1);
-  function patch(change: Partial<VisualRule>) {
-    updateDraft((draft) => ({ ...draft, plan: draft.plan ? { ...draft.plan, rules: draft.plan.rules.map((item) => item.id === ruleId ? { ...item, ...change } : item) } : null, dirty: true, status: "" }));
+  function patch(change: Partial<VisualRule>) { updateRule((item) => ({ ...item, ...change })); }
+  function updateRule(change: (rule: VisualRule) => VisualRule) {
+    updateDraft((draft) => ({ ...draft, plan: draft.plan ? { ...draft.plan, rules: draft.plan.rules.map((item) => item.id === ruleId ? change(item) : item) } : null, dirty: true, status: "" }));
   }
   async function perform(action: () => Promise<void>) {
     updateDraft({ busy: true, error: "", status: "" });
@@ -50,17 +54,18 @@ export function VisualConditionsPanel({ macroKey, steps, target, disabled, emerg
     const next: VisualRule = { id: crypto.randomUUID(), beforeStepId: attached.id, enabled: true, detector, onMatch: { kind: "continue" }, onMismatch: { kind: "stop" } };
     updateDraft({ plan: parseVisualPlan({ ...plan, rules: [...plan.rules, next] }), ruleId: next.id, dirty: true });
   }
-  function outcomeControl(label: string, field: "onMatch" | "onMismatch") {
-    if (!rule) return null;
-    const outcome = rule[field];
+  function outcomeControl(label: string | undefined, field: "onMatch" | "onMismatch" | "onTimeout") {
+    const outcome = field === "onTimeout" ? rule?.wait?.onTimeout : rule?.[field];
+    if (!rule || !label || !outcome) return null;
+    const change = (next: VisualOutcome) => updateRule((item) => field !== "onTimeout" ? { ...item, [field]: next } : item.wait ? { ...item, wait: { ...item.wait, onTimeout: next } } : item);
     return <div className="stack">
       <label className="field"><span>{label}</span><select disabled={locked} value={outcome.kind} onChange={(event) => {
         const kind = event.target.value as VisualOutcome["kind"];
-        patch({ [field]: kind === "jump" ? { kind, stepId: forward[0]?.id ?? "" } : { kind } });
+        change(kind === "jump" ? { kind, stepId: forward[0]?.id ?? "" } : { kind });
       }}>
-        <option value="continue">Continue action</option><option value="stop">Stop macro</option><option value="skip">Skip action</option><option value="jump" disabled={!forward.length}>Branch forward</option>
+        <option value="continue" disabled={Boolean(rule.matchPosition)}>Continue action</option><option value="stop">Stop macro</option><option value="skip">Skip action</option><option value="jump" disabled={!forward.length}>Branch forward</option>
       </select></label>
-      {outcome.kind === "jump" && <label className="field"><span>{label} branch destination</span><select disabled={locked} value={outcome.stepId} onChange={(event) => patch({ [field]: { kind: "jump", stepId: event.target.value } })}>
+      {outcome.kind === "jump" && <label className="field"><span>{label} branch destination</span><select disabled={locked} value={outcome.stepId} onChange={(event) => change({ kind: "jump", stepId: event.target.value })}>
         {!forward.some((step) => step.id === outcome.stepId) && <option value={outcome.stepId}>Missing destination</option>}
         {forward.map((step) => <option key={step.id} value={step.id}>Step {stepNumbers.get(step.id)}</option>)}
       </select></label>}
@@ -83,6 +88,9 @@ export function VisualConditionsPanel({ macroKey, steps, target, disabled, emerg
     {detectorKinds[kind].usesScreen && <fieldset disabled={locked} className="visual-fields">
       <legend>{kind === "image" ? "Reference capture area" : "Capture area"}</legend>
       <div className="two-column">{(["x", "y", "width", "height"] as const).map((field) => <label className="field" key={field}><span>{field === "x" || field === "y" ? `Capture ${field.toUpperCase()}` : `Capture ${field}`}</span><input type="number" min={field === "width" || field === "height" ? 1 : undefined} value={area[field]} onChange={(event) => updateDraft({ area: { ...area, [field]: Number(event.target.value) }, dirty: true })} /></label>)}</div>
+      {picker && <ScreenPickButton mode="area" {...picker} onPick={({ rect }) => updateDraft({ area: rect, dirty: true, status: rect.width * rect.height > 262144
+        ? "Area picked. A reference can have at most 262,144 pixels, so pick a smaller area to capture one, or use this area as search bounds."
+        : "Area picked. Keep it uncovered by this window while you capture or test." })} />}
       {platform === "macos" && <button className="secondary-button" type="button" onClick={() => void perform(async () => {
         const granted = await invoke<boolean>("visual_capture_permission", { request: true }); updateDraft({ status: granted ? "Screen-capture permission granted." : "Screen Recording access is not granted. Enable it in macOS settings and restart if requested." });
       })}>Request screen-capture permission</button>}
@@ -97,9 +105,10 @@ export function VisualConditionsPanel({ macroKey, steps, target, disabled, emerg
         {!enabled.some((step) => step.id === rule.beforeStepId) && <option value={rule.beforeStepId}>Missing or disabled step</option>}
         {enabled.map((step) => <option key={step.id} value={step.id}>Step {stepNumbers.get(step.id)}</option>)}
       </select></label>
-      <DetectorEditor detector={rule.detector} area={area} onChange={(detector) => patch({ detector })} />
+      <DetectorEditor detector={rule.detector} area={area} picker={picker} onChange={(detector) => patch({ detector })} />
       <p className="playback-help">{detectorKinds[rule.detector.kind].usesScreen ? "Search failures stop playback, regardless of mismatch behavior. " : ""}Conditions cannot run while a synthetic input is held.</p>
-      {outcomeControl("On match", "onMatch")}{outcomeControl("On mismatch", "onMismatch")}
+      <ConditionActionFields rule={rule} platform={platform} stepType={enabled.find((step) => step.id === rule.beforeStepId)?.type} onChange={(next) => updateRule(() => next)} />
+      {(["onMatch", "onMismatch", "onTimeout"] as const).map((field) => <Fragment key={field}>{outcomeControl(outcomeLabels(rule)[field], field)}</Fragment>)}
       <div className="button-row"><button type="button" className="secondary-button" onClick={() => void perform(async () => {
         parseVisualPlan(plan); const expectedEmergencyGeneration = emergencyGeneration;
         const result = await invoke<Detection>("test_visual_condition", { rule, target, expectedEmergencyGeneration });
