@@ -71,6 +71,7 @@ import { copySelectedInputSteps, pasteInputSteps, duplicateSelectedInputSteps } 
 import { parseVisualPlan, storedVisualPlan } from "./visual-conditions";
 import { openCapabilitySettingsRemediation } from "./capability-remediation";
 import { NativeStateStrip } from "./native-state-strip";
+import { ScreenPickButton } from "./screen-picker";
 import {
   failClosedPlatformCapabilities,
   parsePlatformCapabilitySnapshot,
@@ -2246,6 +2247,8 @@ function Workbench() {
                 : undefined}
               recordingAvailable={recordCapability.available || canRequestRecording}
               totalSteps={selected?.steps.length ?? 0}
+              screenPickerAvailable={platformCapabilities.platform === "windows"}
+              emergencyGeneration={emergencyHotkey.generation}
             />
           )}
 
@@ -2539,6 +2542,8 @@ function StepEditor({
   onRecord,
   recordingAvailable,
   totalSteps,
+  screenPickerAvailable,
+  emergencyGeneration,
 }: {
   context: StepEditorContext;
   step: InputStep;
@@ -2551,6 +2556,8 @@ function StepEditor({
   onRecord?: () => void;
   recordingAvailable: boolean;
   totalSteps: number;
+  screenPickerAvailable: boolean;
+  emergencyGeneration: number;
 }) {
   const patch = (next: Partial<InputStep>) => onChange({ ...step, ...next } as InputStep);
   const integer = (value: string) => {
@@ -2649,6 +2656,15 @@ function StepEditor({
               <input type="number" value={step.y} disabled={pending} onChange={(event) => patch({ y: integer(event.target.value) } as Partial<InputStep>)} />
             </label>
           </>
+        )}
+
+        {"x" in step && screenPickerAvailable && (
+          <ScreenPickButton
+            mode="point"
+            disabled={pending}
+            emergencyGeneration={emergencyGeneration}
+            onPick={({ x, y }) => patch({ x, y } as Partial<InputStep>)}
+          />
         )}
 
         {(step.type === "mouseDown" || step.type === "mouseUp") && (

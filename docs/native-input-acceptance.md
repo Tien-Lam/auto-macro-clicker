@@ -37,6 +37,20 @@ color covers a large part of it. Without an empty color, an empty bar must stop 
 pause, and emergency stop during capture. Capture errors must never take mismatch
 behavior; a condition reached while input is held must fail and release it.
 
+Open the screen picker from a mouse step on a desktop with several displays, one
+at a negative position and with different scaling. Confirm that the app hides,
+both when it is maximized and when it is not, a double-click on the button does
+not act on the window behind the app,
+the instructions, magnifier and crosshair are readable on every display, and a
+picked point matches where playback then clicks. Pick a capture area for a
+visual condition and confirm the reference shows exactly that area. Pick a color for a color condition
+and for both colors of a bar condition, and confirm that Test finds them there. Repeat with the arrow keys,
+Tab and Enter only. Confirm that Esc, `Ctrl+Alt+Esc`, Alt+Tab and disconnecting a
+display each close the picker without changing the step, that the app window
+comes back in its earlier size (behind the other window after Alt+Tab), and that a held Enter or Esc does
+nothing to the step editor. The picker must refuse to open while a macro records
+or plays, and macro triggers must not start a run while it is open.
+
 These live checks are separate from deterministic matching, storage, scheduler,
 and mocked browser tests. An automated pass does not establish native-capture
 acceptance or change the existing Mac native-input build gate.

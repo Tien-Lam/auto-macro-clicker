@@ -771,6 +771,14 @@ export interface EmergencyStopHotkeyStatus {
   error: string | null;
 }
 
+export type ScreenPickMode = "point" | "area" | "color";
+
+/** Desktop pixels, the same ones that steps and visual conditions use. */
+export type ScreenSelection =
+  | { kind: "point"; x: number; y: number }
+  | { kind: "area"; rect: { x: number; y: number; width: number; height: number } }
+  | { kind: "color"; x: number; y: number; red: number; green: number; blue: number };
+
 export interface SchemaV2UpgradeStatus {
   backupAvailable: boolean;
   storeUsesV2: boolean;

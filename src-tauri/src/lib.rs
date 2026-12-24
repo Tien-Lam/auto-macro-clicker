@@ -13,6 +13,7 @@ mod playback;
 pub mod run_settings;
 mod schedules;
 pub mod schema_v2;
+mod screen_picker;
 mod shortcut;
 mod storage;
 pub mod timestamp;
@@ -2345,7 +2346,7 @@ fn emergency_command_is_current(
 fn ensure_no_visual_operation(state: &AppState) -> Result<(), String> {
     if state.visual_operation.load(Ordering::SeqCst) {
         return Err(
-            "wait for the visual capture or test to finish before starting native work".into(),
+            "wait for the screen picker, visual capture or test to finish before starting native work".into(),
         );
     }
     Ok(())
@@ -2358,7 +2359,7 @@ impl Drop for VisualOperation {
 }
 fn reserve_visual_operation(flag: Arc<AtomicBool>) -> Result<VisualOperation, String> {
     flag.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .map_err(|_| "a visual capture or test is already running")?;
+        .map_err(|_| "a screen picker, visual capture or test is already running")?;
     Ok(VisualOperation(flag))
 }
 struct VisualCancellation {
@@ -2478,6 +2479,21 @@ async fn test_visual_condition(
     .await
     .map_err(|e| e.to_string())?
 }
+#[tauri::command]
+async fn pick_from_screen(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    mode: screen_picker::PickMode,
+    expected_emergency_generation: u64,
+) -> Result<Option<screen_picker::Selection>, String> {
+    let (operation, cancellation) = begin_visual_operation(&state, expected_emergency_generation)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _operation = operation;
+        screen_picker::pick(&window, mode, &|| cancellation.is_cancelled())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
 
 pub fn run() {
     let app = tauri::Builder::default()
@@ -2518,6 +2534,7 @@ pub fn run() {
             visual_capture_permission,
             capture_visual_reference,
             test_visual_condition,
+            pick_from_screen,
             list_macros,
             export_macro_bundle,
             preview_macro_bundle,
