@@ -4,6 +4,7 @@ import { combinedStepFields, isCombinedStep } from "./combined-steps";
 import { parseVisualPlan, storedVisualPlan } from "./visual-conditions";
 import { parseTriggerMode, parseTriggerSchedule } from "./trigger-options";
 import { SUPPORTED_GAMEPAD_BUTTONS, validateInputStep } from "./macro-utils";
+import { RUN_SETTING_FIELDS, parseRunSettings } from "./run-settings";
 import type { VisualPlan, VisualRect } from "./visual-conditions";
 import type { InputStep, InspectedSchemaV2MacroProfile, MacroProfile } from "./types";
 
@@ -41,8 +42,8 @@ export function recoverySourceRevision(value: unknown): string {
   return JSON.stringify(value, (_key, nested) => nested && typeof nested === "object" && !Array.isArray(nested)
     ? Object.fromEntries(Object.entries(nested).sort(([left], [right]) => left.localeCompare(right))) : nested);
 }
-function exact(value: unknown, keys: string[]): asserts value is Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).some((key) => !keys.includes(key)) || keys.some((key) => !Object.prototype.hasOwnProperty.call(value, key))) throw new Error("Unsupported recovery fields");
+function exact(value: unknown, keys: string[], optional: readonly string[] = []): asserts value is Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).some((key) => !keys.includes(key) && !optional.includes(key)) || keys.some((key) => !Object.prototype.hasOwnProperty.call(value, key))) throw new Error("Unsupported recovery fields");
 }
 function text(value: unknown, limit = 512): asserts value is string {
   if (typeof value !== "string" || value.length > limit) throw new Error("Invalid recovery text");
@@ -70,7 +71,9 @@ export function validateConfiguration(value: unknown): asserts value is EditorCo
     if (!SUPPORTED_GAMEPAD_BUTTONS.some((button) => button === trigger.button)) throw new Error("Unsupported recovered gamepad button");
   } else if (trigger.kind === "schedule") parseTriggerSchedule(trigger.schedule);
   else if (trigger.kind !== "manual") throw new Error("Unsupported recovered trigger");
-  exact(value.playback, ["repeatCount", "durationMs", "initialDelayMs", "repeatDelayMs", "timingMode", "fixedStepDelayMs"]);
+  exact(value.playback, ["repeatCount", "durationMs", "initialDelayMs", "repeatDelayMs", "timingMode", "fixedStepDelayMs"], RUN_SETTING_FIELDS);
+  // A draft can hold an interval that is still being typed; saving checks it.
+  parseRunSettings(value.playback);
   integer(value.playback.repeatCount, 1, 4294967295);
   if (value.playback.durationMs !== null) integer(value.playback.durationMs, 1);
   for (const field of ["initialDelayMs", "repeatDelayMs", "fixedStepDelayMs"]) integer(value.playback[field]);

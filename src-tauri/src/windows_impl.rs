@@ -14,7 +14,10 @@ use parking_lot::Mutex;
 use uuid::Uuid;
 use windows_sys::Win32::{
     Foundation::{CloseHandle, BOOL, FILETIME, HWND, LPARAM, LRESULT, POINT, TRUE, WPARAM},
-    Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED},
+    Graphics::{
+        Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED},
+        Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST},
+    },
     System::Threading::{
         GetCurrentThreadId, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW,
         PROCESS_QUERY_LIMITED_INFORMATION,
@@ -29,6 +32,7 @@ use crate::{
         DispatchError, InputBackend, PermissionBackend, PlatformPayloadBackend, RecorderBackend,
         TargetBackend,
     },
+    run_settings::{at_point, follow_pointer, AtPointer},
     schema_v2::{validate_backend_platform_payload, MacroPlatform, SchemaV2PlatformPayload},
 };
 
@@ -1349,6 +1353,79 @@ pub fn play_step(
     }
 }
 
+pub(crate) fn cursor_position() -> Result<(i32, i32), String> {
+    let mut actual = POINT { x: 0, y: 0 };
+    if unsafe { GetCursorPos(&mut actual) } == 0 {
+        return Err(last_os_error("GetCursorPos"));
+    }
+    Ok((actual.x, actual.y))
+}
+
+pub(crate) fn nearest_screen_point((x, y): (i32, i32)) -> (i32, i32) {
+    let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+    let monitor = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) };
+    if unsafe { GetMonitorInfoW(monitor, &mut info) } == 0 {
+        return (x, y);
+    }
+    let area = info.rcMonitor;
+    (
+        x.min(area.right - 1).max(area.left),
+        y.min(area.bottom - 1).max(area.top),
+    )
+}
+
+/// Plays a button or wheel step that belongs to the current pointer position.
+///
+/// The input itself has no position, so it cannot undo a movement by the user.
+/// Only a press with a random offset moves the pointer first. That uses
+/// `SetCursorPos`, right after the pointer was read, because a position sent
+/// with `SendInput` takes effect late enough to undo a jump made meanwhile.
+pub(crate) fn play_step_at_pointer(
+    target: &TargetSpec,
+    step: &InputStep,
+    pointer: &mut AtPointer,
+    is_cancelled: impl Fn() -> bool,
+) -> Result<bool, String> {
+    let input = match step {
+        InputStep::MouseDown { button, .. } => mouse_button_input(*button, true),
+        InputStep::MouseUp { button, .. } => mouse_button_input(*button, false),
+        InputStep::Wheel { delta, .. } => mouse_wheel_input(*delta),
+        _ => return play_step(target, step, is_cancelled),
+    };
+
+    before_play_step(target, step)?;
+    let ensure_target = |point| match target {
+        TargetSpec::Window {
+            hwnd,
+            title,
+            exe_name,
+            ..
+        } => {
+            let step = at_point(step.clone(), point);
+            ensure_mouse_point_targets_window(*hwnd as HWND, title, exe_name, &step)
+        }
+        _ => Ok(()),
+    };
+    let point = follow_pointer(pointer, cursor_position, ensure_target)?;
+    if is_cancelled() {
+        return Ok(false);
+    }
+
+    if point != pointer.seen {
+        if unsafe { SetCursorPos(point.0, point.1) } == 0 {
+            return Err(last_os_error("SetCursorPos"));
+        }
+        // A screen edge or the user can put the pointer elsewhere.
+        let landed = cursor_position()?;
+        if landed != point {
+            ensure_target(landed)?;
+        }
+    }
+    send_input(input)?;
+    Ok(true)
+}
+
 fn pointer_action_is_safe(
     target: &TargetSpec,
     step: &InputStep,
@@ -1582,6 +1659,22 @@ fn mouse_button_flags(button: MouseButton, down: bool) -> (u32, u32) {
         (MouseButton::X1, false) => (MOUSEEVENTF_XUP, XBUTTON1_VALUE),
         (MouseButton::X2, true) => (MOUSEEVENTF_XDOWN, XBUTTON2_VALUE),
         (MouseButton::X2, false) => (MOUSEEVENTF_XUP, XBUTTON2_VALUE),
+    }
+}
+
+fn mouse_wheel_input(delta: i32) -> INPUT {
+    INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx: 0,
+                dy: 0,
+                mouseData: delta as u32,
+                dwFlags: MOUSEEVENTF_WHEEL,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
     }
 }
 

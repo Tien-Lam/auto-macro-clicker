@@ -1,6 +1,7 @@
 import { isModifierKey, pressedInput, waitsInsideStepMs } from "./combined-steps";
 import { parseTriggerSchedule } from "./trigger-options";
 import { SUPPORTED_GAMEPAD_BUTTONS, validateInputStep } from "./macro-utils";
+import { randomDelaysPerRun, runConflict, runSettingsError } from "./run-settings";
 import { validateShortcutRegistration } from "./shortcut";
 import type { InputStep, InspectedSchemaV2MacroProfile, MacroProfile, SchemaV2InputStep } from "./types";
 
@@ -17,8 +18,13 @@ export interface MacroDurationEstimate {
   perRunMs: number | null;
   plannedActiveMs: number | null;
   estimatedTotalMs: number | null;
+  /** Differs from `estimatedTotalMs` only when random waits are on. */
+  longestTotalMs: number | null;
+  /** True when only a stop ends the run, so there are no totals. */
+  endless: boolean;
   stopAfterMs: number | null;
-  repeatCount: number;
+  /** Null when the macro runs until stopped. */
+  repeatCount: number | null;
   notes: string[];
 }
 export interface MacroDiagnostics {
@@ -76,6 +82,12 @@ export function analyzeMacroDiagnostics(macro: DiagnosticMacro): MacroDiagnostic
   if (!timingValid) {
     findings.push({ code: "invalid-configuration", severity: "warning", message: "Playback timing contains an invalid run count, delay, stop-after value, or timing mode. Correct the configuration before running." });
   }
+  if (!schemaV2) {
+    for (const message of [runSettingsError(macro.playback), runConflict(macro)]) {
+      if (message) findings.push({ code: "invalid-configuration", severity: "warning", message });
+    }
+  }
+  const untilStopped = !schemaV2 && Boolean(macro.playback.runUntilStopped);
   if (macro.trigger.kind === "hotkey") {
     try {
       validateShortcutRegistration(macro.trigger.combo, schemaV2 ? macro.platform : "windows");
@@ -145,11 +157,21 @@ export function analyzeMacroDiagnostics(macro: DiagnosticMacro): MacroDiagnostic
 
   let plannedActiveMs: number | null = null;
   let estimatedTotalMs: number | null = null;
-  if (timingValid) {
+  let longestTotalMs: number | null = null;
+  const endless = untilStopped && stopAfterMs === null;
+  const randomDelayMs = schemaV2 ? 0 : macro.playback.randomDelayMs ?? 0;
+  if (timingValid && !validMs(randomDelayMs)) timingValid = false;
+  const randomDelays = !schemaV2 && timingValid ? randomDelaysPerRun(macro) : 0;
+  if (timingValid && untilStopped && stopAfterMs !== null) {
+    estimatedTotalMs = longestTotalMs = safeNumber(BigInt(config.initialDelayMs) + BigInt(stopAfterMs));
+  } else if (timingValid && !untilStopped) {
     const planned = perRun * BigInt(repeatCount) + BigInt(config.repeatDelayMs) * BigInt(repeatCount - 1);
+    const longest = planned + BigInt(randomDelays) * BigInt(randomDelayMs) * BigInt(repeatCount);
+    const total = (active: bigint) => safeNumber(BigInt(config.initialDelayMs) +
+      (stopAfterMs !== null && active > BigInt(stopAfterMs) ? BigInt(stopAfterMs) : active));
     plannedActiveMs = safeNumber(planned);
-    const capped = stopAfterMs !== null && planned > BigInt(stopAfterMs) ? BigInt(stopAfterMs) : planned;
-    estimatedTotalMs = safeNumber(BigInt(config.initialDelayMs) + capped);
+    estimatedTotalMs = total(planned);
+    longestTotalMs = total(longest);
   }
   return {
     findings,
@@ -157,13 +179,17 @@ export function analyzeMacroDiagnostics(macro: DiagnosticMacro): MacroDiagnostic
       perRunMs: timingValid ? safeNumber(perRun) : null,
       plannedActiveMs,
       estimatedTotalMs,
+      longestTotalMs,
+      endless,
       stopAfterMs,
-      repeatCount,
+      repeatCount: untilStopped ? null : repeatCount,
       notes: [
+        ...(endless ? ["This macro has no end. It runs until you stop it."] : []),
+        ...(randomDelays > 0 ? [`The length is random: each run adds up to ${randomDelays} random ${randomDelays === 1 ? "wait" : "waits"} of 0 to ${randomDelayMs} ms. Per run is the shortest length.`] : []),
         "Estimate includes scheduled waits, start delay, and between-run delays; input dispatch, target activation, pauses, and cleanup add time.",
         "Stop after starts after the start delay and counts active playback time, not paused time; it may interrupt a step or run.",
         "Visual conditions are stored separately: matching, skipping, branching, or stopping can change the duration and input sequence. They are not analyzed here.",
-        ...(timingValid && (safeNumber(perRun) === null || plannedActiveMs === null || estimatedTotalMs === null) ? ["Some totals exceed the safe display range; no rounded duration is shown for those totals."] : []),
+        ...(timingValid && (safeNumber(perRun) === null || (!untilStopped && plannedActiveMs === null) || (!endless && (estimatedTotalMs === null || longestTotalMs === null))) ? ["Some totals exceed the safe display range; no rounded duration is shown for those totals."] : []),
       ],
     },
   };
