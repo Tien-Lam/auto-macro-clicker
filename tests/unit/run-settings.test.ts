@@ -96,7 +96,10 @@ describe("optional run settings", () => {
     // The button is down only at the start of the first pass.
     expect(count(down, ...loop(3, up, createInputStep("keyPress")))).toBe(4);
     expect(count(createInputStep("keyDown"), ...loop(3, ...click()))).toBe(1);
-    expect(count(...loop(1_000_000, ...loop(1_000_000, ...loop(1_000_000, ...click()))))).toBe(Number.MAX_SAFE_INTEGER);
+    let deep: InputStep[] = click();
+    for (let depth = 0; depth < 60; depth++) deep = loop(1_000_000, ...deep);
+    expect(count(...deep)).toBe(Number.MAX_SAFE_INTEGER);
+    expect(analyzeMacroDiagnostics(macro({ randomDelayMs: 10 }, ...deep)).duration.longestTotalMs).toBeNull();
     const { duration } = analyzeMacroDiagnostics(macro({ randomDelayMs: 10 }, ...loop(3, ...click())));
     expect(duration).toMatchObject({ estimatedTotalMs: 2, longestTotalMs: 32 });
   });

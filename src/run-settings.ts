@@ -77,8 +77,9 @@ export function randomDelaysPerRun({ playback, steps }: Pick<MacroProfile, "play
   const loops = enabledLoops(steps).filter((loop) => loop.count > 1);
   const starts = new Map(loops.map((loop) => [loop.start, loop]));
   const ends = new Map(loops.map((loop) => [loop.end, loop]));
-  let times = 1;
-  let total = 0;
+  // Nested loops can multiply past what a number holds.
+  let times = 1n;
+  let total = 0n;
   const held = new Set<string>();
   let count = 0;
   let now = 0;
@@ -87,12 +88,12 @@ export function randomDelaysPerRun({ playback, steps }: Pick<MacroProfile, "play
     const counted = count;
     const loop = starts.get(index);
     if (loop) {
-      times *= loop.count;
+      times *= BigInt(loop.count);
       // Every pass places its clicks anew. Input that a pass releases is held in the first pass only.
       lastPress = null;
       for (const inside of enabled.slice(loop.start, loop.end)) for (const input of releasedInputs(inside)) held.delete(input);
     }
-    times /= ends.get(index)?.count ?? 1;
+    times /= BigInt(ends.get(index)?.count ?? 1);
     // A step that is a whole double-click never pairs with an earlier click.
     if (step.type === "click" && step.clicks === 2) lastPress = null;
     now += step.type === "wait" ? step.durationMs : plannedDelayMs(step, playback);
@@ -119,9 +120,9 @@ export function randomDelaysPerRun({ playback, steps }: Pick<MacroProfile, "play
       else held.delete(step.button);
       lastPress = { button: step.button, x: step.x, y: step.y, at: now, count, completesDoubleClick: repeatsClick || (step.type === "click" && step.clicks === 2) };
     }
-    total += (count - counted) * times;
+    total += BigInt(count - counted) * times;
   }
-  return Math.min(total, Number.MAX_SAFE_INTEGER);
+  return total > BigInt(Number.MAX_SAFE_INTEGER) ? Number.MAX_SAFE_INTEGER : Number(total);
 }
 
 function releasedInputs(step: InputStep): string[] {
