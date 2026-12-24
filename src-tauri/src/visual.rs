@@ -495,6 +495,7 @@ impl Plan {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Raster {
     pub rect: Rect,
     pub rgba: Vec<u8>,
