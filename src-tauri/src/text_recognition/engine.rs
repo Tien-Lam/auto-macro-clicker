@@ -1,7 +1,7 @@
 //! Runs Tesseract in a second copy of this program. Tesseract cannot be
 //! interrupted, and some of its internal failures end the process they are in.
 //! Ending the copy stops a read at once and leaves the app unharmed.
-use super::{Enlarged, Word};
+use super::{stopping::stop_reason, Enlarged, Word};
 use parking_lot::Mutex;
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
@@ -12,7 +12,6 @@ use std::{
 };
 use tesseract_rs::{TessPageSegMode, TesseractAPI, TesseractError};
 
-const TIME_LIMIT: Duration = Duration::from_secs(10);
 const MAX_PIXELS: usize = 32_000_000;
 const MAX_REPLY: usize = 16_000_000;
 /// Starts a reply. Anything the program prints before it is skipped.
@@ -80,32 +79,21 @@ fn command() -> io::Result<Command> {
     Ok(command)
 }
 
-/// The time limit counts from `started`, when the picture was first worked on.
 pub fn recognize(
     image: &Enlarged,
-    started: Instant,
+    deadline: Instant,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Vec<Vec<Word>>, String> {
-    let time_limit = TIME_LIMIT.saturating_sub(started.elapsed());
-    let table = request(image, time_limit, cancelled)?;
+    let table = request(image, deadline, cancelled)?;
     parse_table(&table, image).ok_or("text reading returned an unknown result".into())
 }
 
 fn request(
     image: &Enlarged,
-    time_limit: Duration,
+    deadline: Instant,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<String, String> {
-    let deadline = Instant::now() + time_limit;
-    let stop = || {
-        if cancelled() {
-            Some("text reading cancelled")
-        } else if Instant::now() >= deadline {
-            Some("text reading took too long; select a smaller area")
-        } else {
-            None
-        }
-    };
+    let stop = || stop_reason(deadline, cancelled);
     // Only one read runs at a time, and each ends soon after it is cancelled.
     let mut slot = loop {
         if let Some(reason) = stop() {
@@ -334,7 +322,7 @@ fn parse_table(table: &str, image: &Enlarged) -> Option<Vec<Vec<Word>>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::visual::Rect;
+    use crate::{text_recognition::stopping::TIME_LIMIT, visual::Rect};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     pub const WORKER_TEST: &str = "text_recognition::engine::tests::worker_process";
@@ -380,17 +368,20 @@ mod tests {
         let checks = AtomicUsize::new(0);
         let start = Instant::now();
         let cancelled = || checks.fetch_add(1, Ordering::SeqCst) > 40;
-        let error = request(&slow, TIME_LIMIT, &cancelled).unwrap_err();
+        let error = request(&slow, Instant::now() + TIME_LIMIT, &cancelled).unwrap_err();
         assert!(error.contains("cancelled"), "{error}");
-        let error = request(&slow, Duration::from_millis(300), &|| false).unwrap_err();
+        let error = request(&slow, Instant::now() + Duration::from_millis(300), &|| {
+            false
+        })
+        .unwrap_err();
         assert!(error.contains("too long"), "{error}");
-        request(&picture(40, 40), TIME_LIMIT, &|| false).unwrap();
+        request(&picture(40, 40), Instant::now() + TIME_LIMIT, &|| false).unwrap();
         assert!(start.elapsed() < TIME_LIMIT, "{:?}", start.elapsed());
 
         // A kept worker that ended by itself is replaced without an error.
         let ended = |slot: &mut Option<Worker>| slot.as_mut().unwrap().process.kill();
         ended(&mut WORKER.lock()).unwrap();
-        request(&picture(40, 40), TIME_LIMIT, &|| false).unwrap();
+        request(&picture(40, 40), Instant::now() + TIME_LIMIT, &|| false).unwrap();
     }
 
     #[test]

@@ -28,6 +28,7 @@ mod engine {
 }
 
 mod slashed_zero;
+mod stopping;
 
 use crate::visual::{Raster, Rect};
 #[cfg(windows)]
@@ -155,9 +156,15 @@ fn read_at(
     if frame.rgba.len() != frame.rect.validate()? * 4 {
         return Err("capture returned invalid pixel data".into());
     }
-    let started = Instant::now();
-    let image = Enlarged::new(frame, shrink, scales, cancelled)?;
-    let lines = engine::recognize(&image, started, cancelled)?;
+    let deadline = Instant::now() + stopping::TIME_LIMIT;
+    // Preparing a large picture can take seconds on a slow PC.
+    let image = {
+        let (frame, scales) = (frame.clone(), scales.to_vec());
+        let prepare =
+            move |stopped: &dyn Fn() -> bool| Enlarged::new(&frame, shrink, &scales, stopped);
+        stopping::stoppable(prepare, &|| stopping::stop_reason(deadline, cancelled))?
+    };
+    let lines = engine::recognize(&image, deadline, cancelled)?;
     Ok(RecognizedText {
         lines: lines.into_iter().flat_map(split_columns).collect(),
     })
@@ -597,7 +604,8 @@ impl Enlarged {
                 _ => 0, // Gaps between displays hold no pixels.
             })
             .collect();
-        let grey = dark_on_white(&grey, frame.rect.width as usize);
+        let grey = dark_on_white(&grey, frame.rect.width as usize, cancelled)
+            .ok_or("text reading cancelled")?;
         let grey = shrunk(grey, frame.rect.width as usize, shrink as usize);
         if cancelled() {
             return Err("text reading cancelled".into());
@@ -687,12 +695,16 @@ fn shrunk(grey: Vec<u8>, width: usize, by: usize) -> Vec<u8> {
 ///
 /// Panels of even colour are background and turn white. Every other pixel
 /// becomes as dark as it differs from the background beside it.
-fn dark_on_white(grey: &[u8], width: usize) -> Vec<u8> {
+/// None when cancelled.
+fn dark_on_white(grey: &[u8], width: usize, cancelled: &dyn Fn() -> bool) -> Option<Vec<u8>> {
     const EVEN: u8 = 3;
     const MIN_INK: u8 = 16;
     let height = grey.len() / width;
     let mut even = Groups::new(grey.len());
     for at in 0..grey.len() {
+        if at % width == 0 && cancelled() {
+            return None;
+        }
         if at % width > 0 && grey[at].abs_diff(grey[at - 1]) <= EVEN {
             even.join(at, at - 1);
         }
@@ -704,6 +716,9 @@ fn dark_on_white(grey: &[u8], width: usize) -> Vec<u8> {
     let page = background(grey, width);
     let mut ink = vec![0u8; grey.len()];
     for y in 0..height {
+        if cancelled() {
+            return None;
+        }
         let row = y * width..(y + 1) * width;
         let is_background: Vec<bool> = row
             .clone()
@@ -721,7 +736,7 @@ fn dark_on_white(grey: &[u8], width: usize) -> Vec<u8> {
         }
     }
     remove_frames(&mut ink, width, MIN_INK);
-    ink.iter().map(|level| 255 - level).collect()
+    Some(ink.iter().map(|level| 255 - level).collect())
 }
 
 /// Finds the even areas that are panels or the page, not strokes of large text.
@@ -898,6 +913,7 @@ fn samples(size: usize, scale: usize) -> Vec<([usize; 4], [f32; 4])> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     /// One line per string, with each word ten pixels per letter.
     fn read(lines: &[&str]) -> RecognizedText {
@@ -1139,7 +1155,7 @@ mod tests {
         }
         grey[5 * 100 + 50..][..6].fill(0); // Dark mark on the page.
         grey[30 * 100 + 50..][..6].fill(230); // Light mark on the panel.
-        let clean = dark_on_white(&grey, 100);
+        let clean = dark_on_white(&grey, 100, &|| false).unwrap();
         let ink: Vec<usize> = (0..clean.len()).filter(|at| clean[*at] < 200).collect();
         let marks: Vec<usize> = (550..556).chain(3050..3056).collect();
         assert!(ink == marks, "{} dark pixels", ink.len());
@@ -1155,6 +1171,23 @@ mod tests {
         assert_eq!(scale(4000, 4000), Ok(1));
         let cancelled = Enlarged::new(&plain(20, 10, 0), 1, &SCALES, &|| true);
         assert!(cancelled.err().unwrap().contains("cancelled"));
+    }
+
+    #[test]
+    fn preparing_a_whole_screen_can_be_stopped_at_any_moment() {
+        let mut frame = plain(1920, 1080, 230);
+        for (at, pixel) in frame.rgba.chunks_exact_mut(4).enumerate() {
+            if at * 7919 % 11 < 3 {
+                pixel[..3].fill(20);
+            }
+        }
+        for wait in [0, 40, 150, 400, 900] {
+            let stop = Instant::now() + Duration::from_millis(wait);
+            let result = recognize(&frame, &|| Instant::now() >= stop);
+            let late = stop.elapsed();
+            assert!(late < Duration::from_secs(1), "{late:?} after {wait}");
+            assert!(result.is_err());
+        }
     }
 
     #[cfg(not(windows))]
