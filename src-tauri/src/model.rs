@@ -57,6 +57,9 @@ impl MacroProfile {
             .playback
             .duration_ms
             .filter(|duration_ms| *duration_ms > 0);
+        self.playback.random_delay_ms = self.playback.random_delay_ms.filter(|delay| *delay > 0);
+        self.playback.random_radius_px =
+            self.playback.random_radius_px.filter(|radius| *radius > 0);
         for step in &mut self.steps {
             step.normalize_timing();
         }
@@ -162,6 +165,20 @@ pub struct PlaybackConfig {
     pub repeat_delay_ms: u64,
     pub timing_mode: TimingMode,
     pub fixed_step_delay_ms: u64,
+    // Left out when unset, so a macro that does not use them keeps the exact
+    // form that version 1.1.0 wrote and can read.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub run_until_stopped: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub use_current_position: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub random_delay_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub random_radius_px: Option<u32>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 impl Default for PlaybackConfig {
@@ -173,6 +190,10 @@ impl Default for PlaybackConfig {
             repeat_delay_ms: 0,
             timing_mode: TimingMode::Recorded,
             fixed_step_delay_ms: 40,
+            run_until_stopped: false,
+            use_current_position: false,
+            random_delay_ms: None,
+            random_radius_px: None,
         }
     }
 }

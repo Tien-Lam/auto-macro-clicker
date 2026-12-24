@@ -11,6 +11,7 @@ mod macos_recording;
 pub mod model;
 mod platform;
 mod playback;
+pub mod run_settings;
 mod schedules;
 pub mod schema_v2;
 mod screen_picker;
@@ -1567,6 +1568,7 @@ fn start_playback(
             .collect::<Vec<_>>(),
     )?;
     plan.validate_match_positions(&profile.steps)?;
+    plan.validate_playback(&profile.playback)?;
     let visual = visual::VisualExecution {
         plan,
         capture: visual_capture::Capture {
@@ -1845,6 +1847,7 @@ fn validate_macro_profile(
             macro_profile.name, macro_profile.schema_version
         ));
     }
+    run_settings::validate_run_settings(&macro_profile.playback)?;
     state.triggers.validate_profile(macro_profile)
 }
 

@@ -130,6 +130,12 @@ describe("preview of waiting and the matched place", () => {
     expect(typing("abcdefghijkl")).toEqual([true, false, true, false, false]);
   });
 
+  it("cannot be combined with clicking at the current pointer position", () => {
+    const current = { ...profile, playback: { ...profile.playback, useCurrentPosition: true }, steps: profile.steps.filter((item) => item.type !== "mouseMove") };
+    expect(() => simulateMacroPreview(current, plan(waiting), { r: "match" })).toThrow(/matched place/);
+    expect(() => simulateMacroPreview(current, plan({ ...waiting, enabled: false }), {})).not.toThrow();
+  });
+
   it("shows a click step at the matched place", () => {
     const result = simulateMacroPreview(macro(step("click", "a", { x: 11, y: 12 }), step("click", "next", { x: 21, y: 22 })), plan(waiting), { r: "match" });
     const [first, second] = result.events.filter((event) => event.kind === "action").map((event) => event.description);

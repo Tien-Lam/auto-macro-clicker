@@ -59,6 +59,11 @@ import { MacroDiagnosticsPanel } from "./macro-diagnostics-panel";
 import { ScheduleNotice } from "./schedule-notice";
 import { TriggerSettings } from "./trigger-settings";
 import { MacroPreviewPanel } from "./macro-preview-panel";
+import { withPlayback } from "./run-settings";
+import { RunSettingsFields } from "./run-settings-fields";
+import { applySimpleClicker } from "./simple-clicker";
+import type { SimpleClicker } from "./simple-clicker";
+import { SimpleClickerPanel } from "./simple-clicker-panel";
 import { LibraryControls, LibraryMetadataEditor } from "./library-controls";
 import { libraryEntryKey, organizeLibrary, useLibraryOrganization } from "./library-organization";
 import { createEditorHistory, pushEditorHistory, peekUndo, peekRedo, commitUndo, commitRedo } from "./editor-history";
@@ -1027,6 +1032,19 @@ function Workbench() {
     setSelectedId(saved.id);
   };
 
+  const createClicker = async (clicker: SimpleClicker) => {
+    const saved = await persistMacro(applySimpleClicker(createEmptyMacro(`Clicker ${macros.length + 1}`), clicker));
+    setSelectedInactiveKey(null);
+    setSelectedId(saved.id);
+  };
+
+  const updateClicker = async (clicker: SimpleClicker) => {
+    if (!selected) return;
+    await persistMacro(applySimpleClicker(selected, clicker));
+    // Undo restores only steps. Old steps with new run settings could click the wrong place.
+    setTimelineHistory(createEditorHistory<InputStep[]>());
+  };
+
   const deleteSelected = async () => {
     if (!selected || stepMutationPending.current) return;
     if (!window.confirm(`Delete the macro "${selected.name}"? This cannot be undone.`)) return;
@@ -1307,7 +1325,7 @@ function Workbench() {
   const updatePlayback = (patch: Partial<PlaybackConfig>) => {
     patchSelected((macro) => ({
       ...macro,
-      playback: { ...macro.playback, ...patch },
+      playback: withPlayback(macro.playback, patch),
     }));
   };
 
@@ -1788,7 +1806,7 @@ function Workbench() {
         <LibraryControls sort={librarySort} onSortChange={setLibrarySort} favoritesOnly={favoritesOnly} onFavoritesOnlyChange={setFavoritesOnly} />
         <SessionRecoveryPanel disabled={macroEditingLocked || playback.state !== "idle" || candidateRecordingBlocked} />
         {library.error && <p className="field-error" role="alert">{library.error}</p>}
-        <div className="macro-list">
+        <div className="macro-list" role="group" aria-label="Macro list" tabIndex={0}>
           {libraryEntries.map((entry) => {
             if (entry.kind === "active") {
               const macro = entry.profile;
@@ -1842,6 +1860,9 @@ function Workbench() {
           metadata={library.getMetadata(selectedLibraryKey)} disabled={macroEditingLocked}
           onFavoriteChange={(favorite) => library.setFavorite(selectedLibraryKey, favorite)}
           onTagsChange={(tags) => library.setTags(selectedLibraryKey, tags)} />}
+
+        <SimpleClickerPanel selected={selected} onCreate={createClicker} onUpdate={updateClicker}
+          disabled={timelineEditingLocked || restorePending || Boolean(stepEditor)} />
 
         <MacroBundlePanel sources={[
           ...macros.map((macro) => { const key = libraryEntryKey({ kind: "active", id: macro.id }); return { key, name: macro.name, selection: { macroId: macro.id }, metadata: library.getMetadata(key) }; }),
@@ -2052,7 +2073,7 @@ function Workbench() {
             <p id="target-playback-policy" className="target-playback-policy">
               <strong>Configured policy — {targetValue === "global" ? "Global" : "Selected window"}:</strong>{" "}
               {targetValue === "global"
-                ? "Keyboard follows the foreground window; pointer actions use recorded screen coordinates. No selected-window protection."
+                ? `Keyboard follows the foreground window; pointer actions use ${selected?.playback.useCurrentPosition ? "the current pointer position" : "recorded screen coordinates"}. No selected-window protection.`
                 : "Brings the target forward at run start (restores minimized windows where Windows permits). Identity and foreground are checked before input; focus loss or identity change stops playback without refocusing."}{" "}
               No background input. Target edits do not retarget an active run.
             </p>
@@ -2776,7 +2797,7 @@ function Inspector({
             type="number"
             min="1"
             value={macro.playback.repeatCount ?? 1}
-            disabled={readonly}
+            disabled={readonly || macro.playback.runUntilStopped}
             onChange={(event) => onPlaybackPatch({ repeatCount: clampRunCount(event.target.value) })}
           />
         </label>
@@ -2816,6 +2837,7 @@ function Inspector({
         Stop after is optional active playback time. It starts after the start delay, includes
         action waits, Wait steps, and between-run waits, and does not count paused time.
       </p>
+      <RunSettingsFields macro={macro} disabled={readonly} onPatch={onPlaybackPatch} />
 
       <label className="field">
         <span>Action timing</span>

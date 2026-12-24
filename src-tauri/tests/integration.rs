@@ -139,6 +139,7 @@ fn playback_config_round_trips_fixed_timing() {
         repeat_delay_ms: 250,
         timing_mode: TimingMode::Fixed,
         fixed_step_delay_ms: 50,
+        ..PlaybackConfig::default()
     };
 
     let raw = serde_json::to_string(&config).expect("serialize playback config");
@@ -147,6 +148,37 @@ fn playback_config_round_trips_fixed_timing() {
     assert_eq!(parsed.repeat_count, Some(3));
     assert_eq!(parsed.duration_ms, Some(2_000));
     assert_eq!(parsed.timing_mode, TimingMode::Fixed);
+}
+
+#[test]
+fn optional_run_settings_are_written_only_when_set() {
+    let version_1_1_0 = r#"{"repeatCount":1,"durationMs":null,"initialDelayMs":0,"repeatDelayMs":0,"timingMode":"recorded","fixedStepDelayMs":40}"#;
+    let parsed: PlaybackConfig = serde_json::from_str(version_1_1_0).expect("1.1.0 playback");
+    assert!(!parsed.run_until_stopped && !parsed.use_current_position);
+    assert_eq!(serde_json::to_string(&parsed).unwrap(), version_1_1_0);
+
+    let with_settings = version_1_1_0.replace(
+        '}',
+        r#","runUntilStopped":true,"useCurrentPosition":true,"randomDelayMs":200,"randomRadiusPx":5}"#,
+    );
+    let parsed: PlaybackConfig = serde_json::from_str(&with_settings).expect("run settings");
+    assert!(parsed.run_until_stopped && parsed.use_current_position);
+    assert_eq!(parsed.random_delay_ms, Some(200));
+    assert_eq!(parsed.random_radius_px, Some(5));
+    assert_eq!(serde_json::to_string(&parsed).unwrap(), with_settings);
+
+    for unsupported in [
+        r#","runUntilStopped":1}"#,
+        r#","randomDelayMs":-1}"#,
+        r#","randomRadiusPx":1.5}"#,
+        r#","randomSeed":1}"#,
+    ] {
+        let raw = version_1_1_0.replace('}', unsupported);
+        assert!(
+            serde_json::from_str::<PlaybackConfig>(&raw).is_err(),
+            "{raw}"
+        );
+    }
 }
 
 #[test]

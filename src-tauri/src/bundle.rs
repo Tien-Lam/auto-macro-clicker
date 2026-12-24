@@ -158,6 +158,13 @@ fn profile_info(raw: &str) -> Result<ProfileInfo> {
             if profile.playback.repeat_count == Some(0) || profile.playback.duration_ms == Some(0) {
                 bail!("invalid playback repeat or duration");
             }
+            if profile.playback.random_delay_ms == Some(0)
+                || profile.playback.random_radius_px == Some(0)
+            {
+                bail!("invalid playback random setting");
+            }
+            crate::run_settings::validate_run_settings(&profile.playback)
+                .map_err(anyhow::Error::msg)?;
             let playback = &profile.playback;
             let mut timings = vec![
                 playback.initial_delay_ms,
@@ -697,6 +704,22 @@ mod tests {
             (
                 "/entries/0/macro/playback/initialDelayMs",
                 (schema_v2::JSON_SAFE_UNSIGNED_INTEGER_MAX + 1).into(),
+            ),
+            (
+                "/entries/0/macro/playback",
+                serde_json::json!({
+                    "repeatCount": 1, "durationMs": null, "initialDelayMs": 0,
+                    "repeatDelayMs": 9, "timingMode": "recorded", "fixedStepDelayMs": 40,
+                    "runUntilStopped": true
+                }),
+            ),
+            (
+                "/entries/0/macro/playback",
+                serde_json::json!({
+                    "repeatCount": 1, "durationMs": null, "initialDelayMs": 0,
+                    "repeatDelayMs": 0, "timingMode": "recorded", "fixedStepDelayMs": 40,
+                    "randomRadiusPx": 0
+                }),
             ),
             ("/entries/0/macro/trigger/kind", "future".into()),
             ("/entries/0/visualConditions/key/macroId", "other".into()),

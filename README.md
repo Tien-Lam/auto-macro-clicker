@@ -31,6 +31,8 @@ See [Testing](docs/TESTING.md) for focused checks and the interactive native-inp
 - Run manually, by global hotkey, or by a supported button on any connected gamepad. A hotkey or button can start the macro, start and stop it, or run it while held.
 - Start a macro every day at a set time or at a regular interval while the app is open.
 - Configure explicit runs, an optional stop-after limit, start/between-run delays, and recorded or fixed action timing.
+- Click one place at an interval without a recording: any mouse button, single or double click, at the current pointer position or a fixed point, for a number of clicks or until stopped.
+- Add optional random waits and click distances to any macro as variation.
 - Stop recording or playback globally with `Ctrl+Alt+Esc`.
 - Store macros locally as JSON under the app data directory.
 - Edit every step type, insert manual or newly recorded steps, re-record a selected range, move contiguous ranges, bulk delete, and filter long timelines.
