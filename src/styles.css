@@ -1524,6 +1524,12 @@ textarea:focus-visible,
   gap: 10px;
 }
 
+.screen-picker {
+  display: grid;
+  grid-column: span 2;
+  gap: 6px;
+}
+
 .step-editor-wide {
   grid-column: 1 / -1;
 }

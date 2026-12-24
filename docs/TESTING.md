@@ -139,6 +139,12 @@ key press steps.
 
 ## Interactive Windows harness
 
+The normal Windows unit tests briefly open the real screen picker, which covers
+every display and takes focus. They post messages to that window only and send no
+input; leave the desktop alone while they run. Windows can refuse them the
+foreground when a background program starts them. They then print `SKIPPED` and
+pass; in CI, where the `CI` variable is set, they fail instead.
+
 The ignored harness in `src-tauri/tests/windows_native_input.rs` creates disposable Win32 windows and sends real keyboard/mouse input. Run it only in an interactive Windows session where brief focus and pointer changes are acceptable.
 
 Native harness command:
