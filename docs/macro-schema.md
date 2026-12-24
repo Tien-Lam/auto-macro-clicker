@@ -24,7 +24,8 @@ every run, before the attached action, after its configured delay.
 Deleting a macro also deletes its saved conditions, unless the pre-v2 backup could
 restore that macro or the entry cannot be read by this version.
 Pausing during evaluation invalidates the match and aborts that run; it cannot
-be reused after resume. Start a new run to evaluate the current screen again.
+be reused after resume. A `variable` or `chance` rule without `wait` looks at nothing that can
+change, so pausing there only pauses. Start a new run to evaluate the current screen again.
 Unsaved condition drafts and pending capture results stay attached to their
 original platform/macro throughout the app session, including workspace switches.
 They still require an explicit Save conditions action before playback. Device-local
@@ -40,6 +41,7 @@ object instead, whose `kind` decides its other fields:
 | --- | --- | --- |
 | `image` | `scope`, `reference`, `thresholdPercent` | the picture is found in the scope |
 | `chance` | `percent` (1–100) | a new random draw falls within that percentage |
+| `variable` | `name`, `comparison`, `value` | the variable compares that way with the value |
 | `pixel` | `scope`, `color`, `tolerance` | a visible pixel in the scope is within the tolerance of the color |
 | `bar` | `scope`, `direction`, `color`, optional `emptyColor`, `tolerance`, `comparison`, `percent` | the filled percentage is `atLeast` or `atMost` the given one |
 
@@ -69,12 +71,13 @@ so one version 2 draft makes 1.1.0 refuse, and keep, the entire snapshot. Both v
 unknown kinds are refused. A check that cannot tell, such as unreadable text, stops
 the run with an error. It never selects the match or mismatch outcome.
 
-Two optional fields say what a rule does with its answer. They are left out when unset:
+Three optional fields say what a rule does with its answer. They are left out when unset:
 
 | Field | Contents | Meaning |
 | --- | --- | --- |
 | `wait` | `until` (`match` or `noMatch`), `timeoutMs`, `intervalMs`, `onTimeout` | check again until the wanted answer |
 | `matchPosition` | `offsetX`, `offsetY` (−32767 to 32767) | use the centre of the match plus this offset for the attached action |
+| `storeAs` | a variable name | keep what the check read, whatever the outcome |
 
 A wait checks at once, then `intervalMs` (50 or more) after each check ends, and one
 last time when `timeoutMs` (at most 24 hours) is reached. `onTimeout` is an outcome of
@@ -95,6 +98,23 @@ timings, staying within 4 pixels of the recorded position. A place that is not o
 refused. On Windows, when a rule with either field skips a button press, that same rest of the click
 is skipped too; other rules skip only the attached action. The
 target window and the place are checked immediately before each action.
+
+`storeAs` needs a kind that reads something: `pixel` keeps the color as text, and `bar`
+keeps the percentage as a number. When a check ends without a reading, the variable
+loses its value, so a later step cannot act on an old one. A stored value stays through a pause, even
+when the screen has changed since; check the screen again before an action that depends on it.
+
+A `variable` rule has a `comparison` of `equal`, `notEqual`, `above`, `atLeast`, `below`,
+`atMost` or `contains`. Text compares exactly, including upper and lower case. A variable
+without a value, or one that holds text where `value` is a number or the reverse, cannot
+be compared and stops the run with an error. A `variable` rule cannot have `wait`. An
+enabled step or rule must set the variable, or the macro does not start.
+
+The outcome `exitLoop` goes on after the innermost loop around the attached step. On a loop
+end this makes the loop repeat until the condition matches. Skipping a loop start skips the
+whole loop, and skipping a loop end does not go back. A branch may leave loops, but may not
+lead into one from outside; the loop start itself is allowed. `storeAs`, `variable` and
+`exitLoop` are version 2 only and need the Windows platform.
 
 An image rule contains one opaque RGBA reference (base64, at most 262,144 pixels),
 a similarity threshold from 1–100 and a search scope. Every rule has match and
@@ -223,6 +243,34 @@ check, stop check and held-input tracking. A character is pressed and released i
 one call. Pausing and the stop-after limit take effect between characters, not
 between the inputs of one click or key press.
 
+### Loops and variables
+
+These steps were added after 1.1.0 under the same rules as the steps above, and send no input.
+
+```json
+{ "type": "loopStart", "id": "a", "enabled": true, "delayMs": 0, "count": 10 }
+{ "type": "setVariable", "id": "b", "enabled": true, "delayMs": 0, "name": "lives", "change": { "kind": "set", "value": 3 } }
+{ "type": "setVariable", "id": "c", "enabled": true, "delayMs": 0, "name": "lives", "change": { "kind": "add", "amount": -1 } }
+{ "type": "loopEnd", "id": "d", "enabled": true, "delayMs": 0 }
+```
+
+- A `loopEnd` belongs to the nearest open `loopStart` before it, so loops nest and cannot
+  overlap. A macro with a start or end that has no partner is refused, even when it is disabled.
+- `count` is the number of passes, from 1 to 1,000,000. It is also the limit of a loop that a
+  condition can leave. When the limit is reached, playback goes on after the loop.
+- A loop repeats only when its start and end are both enabled. Otherwise its steps run once.
+- The start's `delayMs` runs once and the end's in every pass. Fixed timing does not apply to
+  loop and variable steps. Playback waits at least 1 ms between two passes, so a loop without
+  waits still pauses, stops and answers the emergency stop.
+- A condition on a `loopStart` is checked once, before the first pass.
+- A value is a number or text. Numbers are between -1,000,000,000 and 1,000,000,000 with at most
+  6 decimals; text has at most 10,000 characters. A name has 1 to 40 characters, no spaces
+  around it, and is case-sensitive.
+- `add` to a variable without a value counts from 0. Adding to text, or past the limit, stops
+  the run with an error.
+- Variables start without values each time the macro starts, and carry over between its
+  repeats. They are never saved, run as code or used as a file path.
+
 ## Import Rules
 
 - Missing `schemaVersion` is treated as legacy version 1 and normalized before saving.
@@ -324,7 +372,7 @@ refuses them.
   `Ctrl+Alt+Esc` ends the run.
 
 Presses of the same button count as one double-click when they are in the same
-run, at most 500 ms apart and at most 4 pixels apart. A third press starts a new
+run and the same pass of a loop, at most 500 ms apart and at most 4 pixels apart. A third press starts a new
 click.
 
 Values outside these limits are refused on save, import and playback. Settings

@@ -3,6 +3,7 @@
 use crate::{
     detectors::{Detection, Detector},
     platform,
+    variables::Variables,
     visual::{CaptureTarget, Raster, Rect, Scope},
 };
 use std::sync::Arc;
@@ -30,13 +31,14 @@ impl Capture {
     pub fn evaluate(
         &self,
         detector: &Detector,
+        variables: &Variables,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Detection, String> {
         let frame = match detector.scope() {
             Some(scope) => Some(self.capture(scope, cancelled)?),
             None => None,
         };
-        detector.detect(frame.as_ref(), cancelled)
+        detector.detect(frame.as_ref(), variables, cancelled)
     }
     pub fn capture(&self, scope: &Scope, cancelled: &dyn Fn() -> bool) -> Result<Raster, String> {
         if cancelled() {

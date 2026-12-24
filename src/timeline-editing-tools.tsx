@@ -1,16 +1,16 @@
 import { useMemo, useState } from "react";
-import { Copy, ClipboardPaste, Undo2, Redo2 } from "lucide-react";
+import { Copy, ClipboardPaste, Repeat, Undo2, Redo2 } from "lucide-react";
 import { previewBulkTiming } from "./timeline-editing";
 import type { InputStep } from "./types";
 
 /** Input-only editing controls deliberately do not capture native state or visual references. */
 export function TimelineEditingTools({ steps, selectedIds, disabled, canUndo, canRedo, canPaste,
-  onUndo, onRedo, onCopy, onPaste, onDuplicate, onApplyTiming,
+  onUndo, onRedo, onCopy, onPaste, onDuplicate, onRepeat, onApplyTiming,
 }: {
   steps: InputStep[]; selectedIds: ReadonlySet<string>; disabled: boolean;
   canUndo: boolean; canRedo: boolean; canPaste: boolean;
   onUndo: () => void; onRedo: () => void; onCopy: () => void; onPaste: () => void;
-  onDuplicate: () => void; onApplyTiming: (steps: InputStep[]) => Promise<boolean>;
+  onDuplicate: () => void; onRepeat: () => void; onApplyTiming: (steps: InputStep[]) => Promise<boolean>;
 }) {
   const [timingOpen, setTimingOpen] = useState(false);
   const [kind, setKind] = useState<"scale" | "cap" | "set">("scale");
@@ -33,6 +33,7 @@ export function TimelineEditingTools({ steps, selectedIds, disabled, canUndo, ca
       <button className="secondary-button" disabled={disabled || !selectedIds.size} onClick={onCopy}><Copy size={14} /> Copy input</button>
       <button className="secondary-button" disabled={disabled || !canPaste} onClick={onPaste}><ClipboardPaste size={14} /> Paste input</button>
       <button className="secondary-button" disabled={disabled || !selectedIds.size} onClick={onDuplicate}>Duplicate input</button>
+      <button className="secondary-button" disabled={disabled || !selectedIds.size} onClick={onRepeat}><Repeat size={14} /> Repeat in a loop</button>
       <button className="secondary-button" disabled={disabled || !selectedIds.size} aria-expanded={timingOpen} onClick={() => setTimingOpen(!timingOpen)}>Bulk timing</button>
     </div>
     <p className="inline-help">Input clipboard stays in this app session; visual conditions are not copied. Paste at the insertion cursor, after the selection, or at the end.</p>

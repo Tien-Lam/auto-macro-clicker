@@ -1,9 +1,11 @@
-import { isCombinedStep, pressedInput, waitsInsideStepMs } from "./combined-steps";
 import { clickEnd, conditionOutcomes, describeMatchPosition, type MatchPosition } from "./condition-action";
+import { isCombinedStep, pressedInput, waitsInsideStepMs } from "./combined-steps";
+import { compareVariable, describeVariableCheck } from "./detectors/variable";
+import { changeVariable, describeValue, enabledLoops, flowStepDetail, flowStepTitle, isFlowStep, isInsideLoop, LOOP_PASS_PAUSE_MS, loopProblem, plannedDelayMs, type StepLoop } from "./flow-steps";
 import { heldInputAction, type DiagnosticMacro } from "./macro-diagnostics";
 import { stepDetail, stepTitle, validateInputStep } from "./macro-utils";
 import { runConflict, runSettingsError } from "./run-settings";
-import type { InputStep, SchemaV2InputStep } from "./types";
+import type { InputStep, SchemaV2InputStep, VariableValue } from "./types";
 import { parseVisualPlan, validateVisualAttachments } from "./visual-conditions";
 import type { VisualOutcome, VisualPlan, VisualRule } from "./visual-conditions";
 
@@ -13,8 +15,8 @@ export const PREVIEW_MAX_RUNS = 50;
 export const PREVIEW_MAX_FINDINGS = 100;
 export const PREVIEW_HELD_LABEL_LIMIT = 32;
 export type HypotheticalOutcome = "match" | "mismatch" | "timeout" | "captureFailure";
-export type PreviewStatus = "complete" | "conditionStop" | "awaitingOutcome" | "captureFailure" | "heldGuardRefusal" | "durationLimit" | "truncated";
-export type PreviewEventKind = "startDelay" | "stepDelay" | "condition" | "conditionWait" | "action" | "wait" | "repeatDelay" | "runEnd";
+export type PreviewStatus = "complete" | "conditionStop" | "awaitingOutcome" | "captureFailure" | "heldGuardRefusal" | "variableError" | "durationLimit" | "truncated";
+export type PreviewEventKind = "startDelay" | "stepDelay" | "condition" | "conditionWait" | "action" | "wait" | "loop" | "variable" | "repeatDelay" | "runEnd";
 export interface PreviewEvent {
   kind: PreviewEventKind;
   run: number;
@@ -70,6 +72,7 @@ export function previewStepDescription(step: Step): string {
     if (step.type === "scroll") return `Scroll ${step.scroll.axis} ${step.scroll.delta} ${step.scroll.unit} at ${location}`;
     return `${step.button} button ${step.type === "buttonDown" ? "down" : "up"} at ${location}`;
   }
+  if (isFlowStep(step)) return `${flowStepTitle(step)}: ${flowStepDetail(step)}`;
   if (step.type === "keyPress") return stepTitle(step).slice(0, 128);
   if (step.type === "typeText") return `${stepTitle(step)}: ${stepDetail(step)}`;
   return `${stepTitle(step as InputStep)}: ${stepDetail(step as InputStep)} (Windows desktop pixels)`;
@@ -122,6 +125,8 @@ function validatePreviewInput(macro: DiagnosticMacro, rawPlan: VisualPlan, choic
       if (step.type === "scroll" && (!Number.isFinite(step.scroll.delta) || !["vertical", "horizontal"].includes(step.scroll.axis) || !["line", "pixel"].includes(step.scroll.unit))) throw new Error("Invalid preview scroll.");
     }
   }
+  const problem = loopProblem(allSteps);
+  if (problem) throw new Error(problem);
   const plan = parseVisualPlan(rawPlan);
   if (plan.key.macroId !== macro.id || plan.key.platform !== (v2 ? macro.platform : "windows")) throw new Error("Preview visual plan belongs to another macro or platform.");
   validateVisualAttachments(plan, [...macro.steps]);
@@ -135,8 +140,10 @@ function validatePreviewInput(macro: DiagnosticMacro, rawPlan: VisualPlan, choic
 }
 
 /** Potential graph reachability only: no outcomes, native readiness, or pixels are inferred. */
-function unreachableActions(steps: readonly { step: Step; index: number }[], rules: Map<string, VisualRule>): PreviewFinding[] {
+function unreachableActions(steps: readonly { step: Step; index: number }[], rules: Map<string, VisualRule>, loops: readonly StepLoop[]): PreviewFinding[] {
   const positions = new Map(steps.map(({ step }, index) => [step.id, index]));
+  const starts = new Map(loops.map((loop) => [loop.start, loop]));
+  const ends = new Map(loops.map((loop) => [loop.end, loop]));
   const entered = new Set<number>();
   const actions = new Set<number>();
   const queue = steps.length ? [0] : [];
@@ -145,10 +152,13 @@ function unreachableActions(steps: readonly { step: Step; index: number }[], rul
     if (index >= steps.length || entered.has(index)) continue;
     entered.add(index);
     const rule = rules.get(steps[index].step.id);
-    if (!rule) { actions.add(index); queue.push(index + 1); continue; }
+    const back = ends.get(index);
+    const go = () => { actions.add(index); queue.push(index + 1); if (back && back.count > 1) queue.push(back.start + 1); };
+    if (!rule) { go(); continue; }
     for (const outcome of conditionOutcomes(rule)) {
-      if (outcome.kind === "continue") actions.add(index);
-      if (outcome.kind === "continue" || outcome.kind === "skip") queue.push(index + 1);
+      if (outcome.kind === "continue") go();
+      if (outcome.kind === "skip") queue.push((starts.get(index)?.end ?? index) + 1);
+      if (outcome.kind === "exitLoop") queue.push(loops.find((loop) => isInsideLoop(loop, index))!.end + 1);
       if (outcome.kind === "jump") queue.push(positions.get(outcome.stepId)!);
     }
   }
@@ -167,7 +177,11 @@ export function simulateMacroPreview(macro: DiagnosticMacro, rawPlan: VisualPlan
   const findings: PreviewFinding[] = [];
   let omittedFindings = 0;
   const finding = (item: PreviewFinding) => { if (findings.length < PREVIEW_MAX_FINDINGS) findings.push(item); else omittedFindings++; };
-  unreachableActions(steps, rules).forEach(finding);
+  const loops = enabledLoops(macro.steps);
+  const loopStarts = new Map(loops.map((loop) => [loop.start, loop]));
+  // Null stands for a value that only a real check can read.
+  const variables = new Map<string, VariableValue | null>();
+  unreachableActions(steps, rules, loops).forEach(finding);
   const { useCurrentPosition = false, randomDelayMs = 0, randomRadiusPx = 0 } = "platform" in macro ? {} : macro.playback;
   const notes = [
     ...(count === null ? [`This macro runs until stopped, so the preview shows only its first runs${macro.playback.durationMs ? " or the time up to the stop-after cap" : ""}.`] : []),
@@ -181,9 +195,9 @@ export function simulateMacroPreview(macro: DiagnosticMacro, rawPlan: VisualPlan
   const held = new Map<string, { identity: string; label: string }>();
   const heldLabels = () => { const labels: string[] = []; for (const entry of held.values()) { labels.push(entry.label); if (labels.length === PREVIEW_HELD_LABEL_LIMIT) break; } return labels; };
   // Like native playback, a press that is moved or skipped takes the rest of its click with it.
-  let click: { position: MatchPosition | null; end: number | undefined } | null = null;
+  let click: { press: number; position: MatchPosition | null; end: number | undefined } | null = null;
   const enabledSteps = steps.map(({ step }) => step);
-  const stepTime = (step: Step) => step.type === "wait" ? step.durationMs : Number(waitsInsideStepMs(step)) + (macro.playback.timingMode === "fixed" ? macro.playback.fixedStepDelayMs : step.delayMs);
+  const stepTime = (step: Step) => step.type === "wait" ? step.durationMs : Number(waitsInsideStepMs(step)) + plannedDelayMs(step, macro.playback);
   const visited = new Set<string>();
   const config = macro.playback;
   const limit = config.durationMs ? BigInt(config.durationMs) : null;
@@ -216,13 +230,15 @@ export function simulateMacroPreview(macro: DiagnosticMacro, rawPlan: VisualPlan
   }
   for (run = 1; run <= Math.min(count ?? maxRuns, maxRuns); run++) {
     let cursor = 0;
+    let activeLoops: { loop: StepLoop; pass: number }[] = [];
     if (click?.end !== undefined) click = null;
     while (cursor < steps.length) {
       if (budget()) return finish("truncated", `Preview event budget reached (${PREVIEW_MAX_EVENTS}); this is not the end of the macro.`);
       if (limit !== null && active >= limit) return finish("durationLimit", "Scheduled active-time stop-after cap reached; native processing overhead is not modeled.");
       const at = steps[cursor];
       const step = at.step;
-      const delay = step.type === "wait" ? 0 : config.timingMode === "fixed" ? config.fixedStepDelayMs : step.delayMs;
+      const delay = plannedDelayMs(step, config);
+      activeLoops = activeLoops.filter(({ loop }) => isInsideLoop(loop, cursor));
       if (wait(delay, "stepDelay", `Wait before step ${at.index + 1}: ${delay} ms`, at)) return finish("durationLimit", "Scheduled active-time cap interrupted the wait before this action.");
       if (budget()) return finish("truncated", "Preview event budget reached before the next condition/action; later behavior is unknown.");
       const rule = rules.get(step.id);
@@ -238,7 +254,17 @@ export function simulateMacroPreview(macro: DiagnosticMacro, rawPlan: VisualPlan
           finding({ code: "heldGuardRefusal", run, stepId: step.id, stepIndex: at.index, message: "Native visual evaluation refuses held synthetic input before capture or branching. This scenario stops here." });
           return finish("heldGuardRefusal", "Visual evaluation would be refused while synthetic input is held.");
         }
-        const choice = Object.prototype.hasOwnProperty.call(choices, rule.id) ? choices[rule.id] : undefined;
+        let choice: HypotheticalOutcome | undefined;
+        const compared = rule.detector.kind === "variable" ? rule.detector : null;
+        const current = compared ? variables.get(compared.name) : undefined;
+        if (compared && current !== null) {
+          const matches = compareVariable(compared, current);
+          if (matches === null) {
+            emit("condition", `${describeVariableCheck(compared)}: cannot be compared, because the variable ${current === undefined ? "has no value yet" : `is ${describeValue(current)}`}`, elapsed, at, rule.id);
+            return finish("variableError", "Playback would stop with an error, because a variable cannot be compared.");
+          }
+          choice = matches ? "match" : "mismatch";
+        } else choice = Object.prototype.hasOwnProperty.call(choices, rule.id) ? choices[rule.id] : undefined;
         if (!choice) {
           emit("condition", "Awaiting an explicitly hypothetical visual outcome; nothing was checked", elapsed, at, rule.id);
           return finish("awaitingOutcome", "Choose a hypothetical outcome for this condition and rebuild the scenario.");
@@ -254,13 +280,17 @@ export function simulateMacroPreview(macro: DiagnosticMacro, rawPlan: VisualPlan
         const outcome: VisualOutcome = choice === "match" ? rule.onMatch : choice === "timeout" ? rule.wait!.onTimeout : rule.onMismatch;
         const waited = rule.wait && choice !== "timeout" ? ` after waiting up to ${rule.wait.timeoutMs} ms (waiting time is unknown and not counted)` : "";
         if (choice === "match" && rule.matchPosition) position = rule.matchPosition;
-        emit("condition", `Hypothetical ${choice}${waited}: ${outcome.kind}${outcome.kind === "jump" ? ` to step ${steps[positions.get(outcome.stepId)!].index + 1}` : ""}`, elapsed, at, rule.id);
+        if (rule.storeAs !== undefined) variables.set(rule.storeAs, null);
+        const result = compared && current !== null ? `${describeVariableCheck(compared)}: ${choice}, because it is ${describeValue(current!)}` : `Hypothetical ${choice}${waited}`;
+        emit("condition", `${result}: ${outcome.kind === "exitLoop" ? "leave the loop" : outcome.kind}${outcome.kind === "jump" ? ` to step ${steps[positions.get(outcome.stepId)!].index + 1}` : ""}`, elapsed, at, rule.id);
         if (outcome.kind === "stop") return finish("conditionStop", "Hypothetical visual outcome stops the macro before its attached action.");
         if (outcome.kind === "skip") {
           const end = rule.wait || rule.matchPosition ? clickEnd(enabledSteps, cursor, (id) => rules.has(id), stepTime) : undefined;
-          if (end !== undefined) click = { position: null, end };
-          cursor++; continue;
+          if (end !== undefined) click = { press: cursor, position: null, end };
+          // Skipping a loop start skips its loop.
+          cursor = (loopStarts.get(cursor)?.end ?? cursor) + 1; continue;
         }
+        if (outcome.kind === "exitLoop") { cursor = activeLoops[activeLoops.length - 1].loop.end + 1; continue; }
         if (outcome.kind === "jump") { cursor = positions.get(outcome.stepId)!; continue; }
         if (budget()) return finish("truncated", "Preview event budget reached before the attached action; later behavior is unknown.");
       }
@@ -268,6 +298,31 @@ export function simulateMacroPreview(macro: DiagnosticMacro, rawPlan: VisualPlan
       if (step.type === "wait") {
         if (wait(step.durationMs, "wait", `Explicit wait ${step.durationMs} ms`, at)) return finish("durationLimit", "Scheduled active-time cap interrupted an explicit wait.");
         if (!step.durationMs) emit("wait", "Explicit wait 0 ms", elapsed, at);
+      } else if (step.type === "setVariable") {
+        const before = variables.get(step.name);
+        const unknown = before === null && step.change.kind === "add";
+        const changed = changeVariable(before ?? undefined, step.change);
+        if (!unknown && "problem" in changed) {
+          emit("variable", `${previewStepDescription(step)}: the variable ${changed.problem}`, elapsed, at);
+          return finish("variableError", "Playback would stop with an error, because a variable cannot be changed.");
+        }
+        variables.set(step.name, unknown || "problem" in changed ? null : changed.value);
+        emit("variable", `${previewStepDescription(step)}${unknown ? " (its value depends on the screen)" : ""}`, elapsed, at);
+      } else if (step.type === "loopStart") {
+        const loop = loopStarts.get(cursor);
+        if (loop) activeLoops.push({ loop, pass: 1 });
+        emit("loop", loop ? `Loop starts: pass 1 of at most ${loop.count}` : "This loop is off; its steps run once", elapsed, at);
+      } else if (step.type === "loopEnd") {
+        const inner = activeLoops[activeLoops.length - 1];
+        if (inner?.loop.end === cursor && inner.pass < inner.loop.count) {
+          inner.pass++;
+          if (wait(LOOP_PASS_PAUSE_MS, "loop", `Back to the start of the loop: pass ${inner.pass} of at most ${inner.loop.count}`, at)) return finish("durationLimit", "Scheduled active-time cap interrupted a loop.");
+          // Like native playback, a skipped press is decided again in the next pass, and a moved
+          // one keeps its place until its release. For a press inside the loop, that can now be an earlier step.
+          click = click?.position && [...held.values()].some(({ identity }) => identity.startsWith("button:")) ? { ...click, end: click.press <= inner.loop.start ? click.end : undefined } : null;
+          cursor = inner.loop.start + 1; continue;
+        }
+        emit("loop", "Loop ends", elapsed, at);
       } else {
         const action = heldInputAction(step);
         if (action) {
@@ -300,7 +355,7 @@ export function simulateMacroPreview(macro: DiagnosticMacro, rawPlan: VisualPlan
           }
         }
         emit("action", position && "x" in step ? `${stepTitle(step)} at ${describeMatchPosition(position)}, not at its stored position` : describe(step), elapsed, at);
-        if (step.type === "mouseDown" && rule?.matchPosition) click = { position: rule.matchPosition, end: clickEnd(enabledSteps, cursor, (id) => rules.has(id), stepTime) };
+        if (step.type === "mouseDown" && rule?.matchPosition) click = { press: cursor, position: rule.matchPosition, end: clickEnd(enabledSteps, cursor, (id) => rules.has(id), stepTime) };
         else if (click?.end === undefined && ![...held.values()].some(({ identity }) => identity.startsWith("button:"))) click = null;
         const waits = waitsInsideStepMs(step);
         if (waits > 0n) {

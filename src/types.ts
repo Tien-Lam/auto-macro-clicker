@@ -487,6 +487,10 @@ export interface PlaybackConfig {
 export type MouseButton = "left" | "right" | "middle" | "x1" | "x2";
 export type KeyModifier = "ctrl" | "shift" | "alt" | "win";
 
+/** What a variable of a running macro holds. */
+export type VariableValue = number | string;
+export type VariableChange = { kind: "set"; value: VariableValue } | { kind: "add"; amount: number };
+
 export type InputStep =
   | {
       type: "keyDown" | "keyUp";
@@ -560,6 +564,28 @@ export type InputStep =
       extended: boolean;
       label: string;
       modifiers: KeyModifier[];
+    }
+  | {
+      type: "loopStart";
+      id: string;
+      enabled: boolean;
+      delayMs: number;
+      /** How many times the steps up to the matching loop end run at most. */
+      count: number;
+    }
+  | {
+      type: "loopEnd";
+      id: string;
+      enabled: boolean;
+      delayMs: number;
+    }
+  | {
+      type: "setVariable";
+      id: string;
+      enabled: boolean;
+      delayMs: number;
+      name: string;
+      change: VariableChange;
     };
 
 export interface MacroProfile {

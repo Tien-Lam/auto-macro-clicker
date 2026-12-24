@@ -6,13 +6,18 @@ pub(crate) mod chance;
 pub(crate) mod color;
 pub(crate) mod image;
 pub(crate) mod pixel;
+pub(crate) mod variable;
 
-use crate::visual::{Raster, Rect, Scope};
+use crate::{
+    variables::{ReadingKind, Variables},
+    visual::{Raster, Rect, Scope},
+};
 use bar::BarDetector;
 use chance::ChanceDetector;
 use image::ImageDetector;
 use pixel::PixelDetector;
 use serde::{Deserialize, Serialize};
+use variable::VariableDetector;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -21,6 +26,7 @@ pub(crate) enum Detector {
     Chance(ChanceDetector),
     Pixel(PixelDetector),
     Bar(BarDetector),
+    Variable(VariableDetector),
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -47,6 +53,15 @@ pub(crate) enum Detection {
     },
 }
 
+impl Detection {
+    pub fn into_reading(self) -> Option<String> {
+        match self {
+            Self::Matched { reading, .. } | Self::NotMatched { reading } => reading,
+            Self::Unreadable { .. } => None,
+        }
+    }
+}
+
 impl Detector {
     pub fn validate(&self) -> Result<(), String> {
         match self {
@@ -54,20 +69,29 @@ impl Detector {
             Self::Chance(detector) => detector.validate(),
             Self::Pixel(detector) => detector.validate(),
             Self::Bar(detector) => detector.validate(),
+            Self::Variable(detector) => detector.validate(),
         }
     }
     /// Whether every match has a place, so that a mouse action can use it.
     pub fn reports_place(&self) -> bool {
         match self {
             Self::Image(_) | Self::Pixel(_) | Self::Bar(_) => true,
-            Self::Chance(_) => false,
+            Self::Chance(_) | Self::Variable(_) => false,
+        }
+    }
+    /// What the check reads, for kinds whose reading a variable can keep.
+    pub fn reading_kind(&self) -> Option<ReadingKind> {
+        match self {
+            Self::Pixel(_) => Some(ReadingKind::Text),
+            Self::Bar(_) => Some(ReadingKind::Number),
+            Self::Image(_) | Self::Chance(_) | Self::Variable(_) => None,
         }
     }
     /// The screen area to capture first. None skips the capture.
     pub fn scope(&self) -> Option<&Scope> {
         match self {
             Self::Image(detector) => Some(&detector.scope),
-            Self::Chance(_) => None,
+            Self::Chance(_) | Self::Variable(_) => None,
             Self::Pixel(detector) => Some(&detector.scope),
             Self::Bar(detector) => Some(&detector.scope),
         }
@@ -76,6 +100,7 @@ impl Detector {
     pub fn detect(
         &self,
         frame: Option<&Raster>,
+        variables: &Variables,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Detection, String> {
         let frame = || frame.ok_or("screen capture returned no pixels");
@@ -84,6 +109,7 @@ impl Detector {
             Self::Chance(detector) => Ok(detector.detect()),
             Self::Pixel(detector) => detector.detect(frame()?, cancelled),
             Self::Bar(detector) => detector.detect(frame()?, cancelled),
+            Self::Variable(detector) => Ok(detector.detect(variables)),
         }
     }
 }

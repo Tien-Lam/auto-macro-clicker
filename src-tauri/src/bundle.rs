@@ -359,6 +359,7 @@ mod tests {
             },
             wait: None,
             match_position: None,
+            store_as: None,
         });
         serde_json::to_string(&Bundle {
             format: FORMAT.into(),
@@ -817,6 +818,47 @@ mod tests {
         assert!(preview(&store, &with_action(&profile())).is_err());
     }
     #[test]
+    fn a_copy_keeps_loops_and_variables_and_broken_ones_are_refused() {
+        let temp = Temp::new();
+        let store = MacroStore::open(temp.0.join("macros.json")).unwrap();
+        let visual = VisualStore::new(temp.0.join("visual-conditions.json"));
+        let mut original = profile();
+        original.steps = serde_json::from_value(serde_json::json!([
+            {"type": "loopStart", "id": "a", "enabled": true, "delayMs": 0, "count": 3},
+            {"type": "setVariable", "id": "b", "enabled": true, "delayMs": 0, "name": "n",
+                "change": {"kind": "add", "amount": 0.5}},
+            {"type": "loopEnd", "id": "c", "enabled": true, "delayMs": 0},
+        ]))
+        .unwrap();
+        let mut bundle: Value = serde_json::from_str(&bundle_for(&original)).unwrap();
+        let plan = &mut bundle["entries"][0]["visualConditions"];
+        plan["schemaVersion"] = 2.into();
+        plan["rules"] = serde_json::json!([{"id": "r", "beforeStepId": "c", "enabled": true,
+            "detector": {"kind": "variable", "name": "n", "comparison": "atLeast", "value": 1},
+            "onMatch": {"kind": "exitLoop"}, "onMismatch": {"kind": "continue"}}]);
+        let raw = bundle.to_string();
+        let digest = preview(&store, &raw).unwrap().digest;
+        let result = import(&store, &visual, &raw, vec!["one".into()], &digest).unwrap();
+        let plan = visual
+            .get(MacroKey {
+                platform: MacroPlatform::Windows,
+                macro_id: result.imported[0].macro_id.clone(),
+            })
+            .unwrap();
+        let exported: Vec<MacroProfile> =
+            serde_json::from_str(&store.export_json().unwrap()).unwrap();
+        plan.validate_flow(&exported[0].steps).unwrap();
+        for (from, to) in [
+            // The condition is no longer inside the loop, or nothing sets its variable.
+            (r#""beforeStepId":"c""#, r#""beforeStepId":"a""#),
+            (r#""name":"n","value""#, r#""name":"m","value""#),
+            (r#""type":"loopEnd""#, r#""type":"wait","durationMs":0"#),
+        ] {
+            assert!(raw.contains(from), "{from}");
+            assert!(preview(&store, &raw.replace(from, to)).is_err(), "{to}");
+        }
+    }
+    #[test]
     fn preview_reports_conflicts_and_each_import_is_a_distinct_copy() {
         let temp = Temp::new();
         let original = profile();
@@ -949,17 +991,23 @@ fn validate(raw: &str) -> Result<Bundle> {
             .visual_conditions
             .validate()
             .map_err(anyhow::Error::msg)?;
-        if entry
-            .visual_conditions
-            .rules
-            .iter()
-            .any(|rule| rule.match_position.is_some())
+        let version_1 = serde_json::from_str::<MacroProfile>(entry.profile.get())
+            .ok()
+            .filter(MacroProfile::has_supported_schema_version);
+        if version_1.is_none()
+            && entry
+                .visual_conditions
+                .rules
+                .iter()
+                .any(|rule| rule.match_position.is_some() || rule.uses_loop_or_variable())
         {
-            let profile: MacroProfile = serde_json::from_str(entry.profile.get())
-                .context("only a Windows version 1 macro can use the matched place")?;
+            bail!("only a Windows version 1 macro can use the matched place, loops or variables");
+        }
+        if let Some(profile) = version_1 {
             entry
                 .visual_conditions
                 .validate_match_positions(&profile.steps)
+                .and_then(|()| entry.visual_conditions.validate_flow(&profile.steps))
                 .map_err(anyhow::Error::msg)?;
         }
         // Disabled conditions are still imported behavior and must have valid attachments.

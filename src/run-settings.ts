@@ -1,5 +1,6 @@
 import { waitsInsideStepMs } from "./combined-steps";
-import type { MacroProfile, PlaybackConfig } from "./types";
+import { enabledLoops, loopProblem, plannedDelayMs } from "./flow-steps";
+import type { InputStep, MacroProfile, PlaybackConfig } from "./types";
 
 /** These match `run_settings.rs`, which has the final say. */
 export const MIN_UNTIL_STOPPED_DELAY_MS = 10;
@@ -68,18 +69,34 @@ export function runConflict(macro: Pick<MacroProfile, "playback" | "steps">): st
 /**
  * How many random waits one run can have. Only a new key or button press gets
  * one: not a press while something is held, and not the rest of a double-click.
+ * Loops count with all their passes.
  */
 export function randomDelaysPerRun({ playback, steps }: Pick<MacroProfile, "playback" | "steps">): number {
-  if (!playback.randomDelayMs) return 0;
+  if (!playback.randomDelayMs || loopProblem(steps)) return 0;
+  const enabled = steps.filter((step) => step.enabled);
+  const loops = enabledLoops(steps).filter((loop) => loop.count > 1);
+  const starts = new Map(loops.map((loop) => [loop.start, loop]));
+  const ends = new Map(loops.map((loop) => [loop.end, loop]));
+  // Nested loops can multiply past what a number holds.
+  let times = 1n;
+  let total = 0n;
   const held = new Set<string>();
   let count = 0;
   let now = 0;
   let lastPress: { button: string; x: number; y: number; at: number; count: number; completesDoubleClick: boolean } | null = null;
-  for (const step of steps) {
-    if (!step.enabled) continue;
+  for (const [index, step] of enabled.entries()) {
+    const counted = count;
+    const loop = starts.get(index);
+    if (loop) {
+      times *= BigInt(loop.count);
+      // Every pass places its clicks anew. Input that a pass releases is held in the first pass only.
+      lastPress = null;
+      for (const inside of enabled.slice(loop.start, loop.end)) for (const input of releasedInputs(inside)) held.delete(input);
+    }
+    times /= BigInt(ends.get(index)?.count ?? 1);
     // A step that is a whole double-click never pairs with an earlier click.
     if (step.type === "click" && step.clicks === 2) lastPress = null;
-    now += step.type === "wait" ? step.durationMs : playback.timingMode === "fixed" ? playback.fixedStepDelayMs : step.delayMs;
+    now += step.type === "wait" ? step.durationMs : plannedDelayMs(step, playback);
     if (step.type === "keyDown" || step.type === "keyUp") {
       const key = `${step.vk}:${step.scanCode}:${step.extended}`;
       if (step.type === "keyUp") held.delete(key);
@@ -103,6 +120,12 @@ export function randomDelaysPerRun({ playback, steps }: Pick<MacroProfile, "play
       else held.delete(step.button);
       lastPress = { button: step.button, x: step.x, y: step.y, at: now, count, completesDoubleClick: repeatsClick || (step.type === "click" && step.clicks === 2) };
     }
+    total += BigInt(count - counted) * times;
   }
-  return count;
+  return total > BigInt(Number.MAX_SAFE_INTEGER) ? Number.MAX_SAFE_INTEGER : Number(total);
+}
+
+function releasedInputs(step: InputStep): string[] {
+  if (step.type === "keyUp" || step.type === "keyPress") return [`${step.vk}:${step.scanCode}:${step.extended}`];
+  return step.type === "mouseUp" || step.type === "click" ? [step.button] : [];
 }

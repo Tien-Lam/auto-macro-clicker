@@ -1,4 +1,5 @@
 import { isModifierKey, pressedInput, waitsInsideStepMs } from "./combined-steps";
+import { enabledLoops, isFlowStep, loopPlaces, loopProblem, LOOP_PASS_PAUSE_MS, plannedDelayMs } from "./flow-steps";
 import { parseTriggerSchedule } from "./trigger-options";
 import { SUPPORTED_GAMEPAD_BUTTONS, validateInputStep } from "./macro-utils";
 import { randomDelaysPerRun, runConflict, runSettingsError } from "./run-settings";
@@ -7,7 +8,7 @@ import type { InputStep, InspectedSchemaV2MacroProfile, MacroProfile, SchemaV2In
 
 export type DiagnosticMacro = MacroProfile | InspectedSchemaV2MacroProfile;
 export interface MacroDiagnostic {
-  code: "unmatched-release" | "repeated-hold" | "held-modifier" | "held-at-end" | "invalid-step" | "invalid-configuration" | "empty-macro";
+  code: "unmatched-release" | "repeated-hold" | "held-modifier" | "held-at-end" | "invalid-step" | "invalid-configuration" | "empty-macro" | "loop";
   severity: "warning" | "info";
   message: string;
   /** Zero-based position in the complete timeline, including disabled steps. */
@@ -116,20 +117,44 @@ export function analyzeMacroDiagnostics(macro: DiagnosticMacro): MacroDiagnostic
   const held = new Map<string, { label: string; modifier: boolean; stepId: string; stepIndex: number }>();
   let perRun = 0n;
   let enabledCount = 0;
+  const wholeLoops = !loopProblem(macro.steps);
+  if (!wholeLoops) findings.push({ code: "loop", severity: "warning", message: `${loopProblem(macro.steps)} The macro cannot run like this.` });
+  const loops = wholeLoops ? enabledLoops(macro.steps) : [];
+  const passes = new Map(loops.flatMap(({ start, end, count }) => [[start, count], [end, count]]));
+  const places = loopPlaces(macro.steps);
+  /** How often the step at hand runs in one run of the macro, when no condition leaves a loop. */
+  let times = 1n;
+  const heldAcrossPasses = new Set<string>();
   macro.steps.forEach((step, stepIndex) => {
     if (!step.enabled) return;
+    const count = BigInt(passes.get(enabledCount) ?? 1);
     enabledCount += 1;
     const location = { stepIndex, stepId: step.id };
+    const { partner } = places[stepIndex];
+    if (partner !== undefined && !macro.steps[partner].enabled) findings.push({ ...location, code: "loop", severity: "warning", message: `Step ${partner + 1}, the other end of this loop, is off. The steps in the loop run once.` });
     const validation = !schemaV2 ? validateInputStep(step as InputStep) : null;
     if (validation) findings.push({ ...location, code: "invalid-step", severity: "warning", message: validation });
     // Native scheduling ignores delayMs on Wait steps in both schemas and modes.
-    const wait = step.type === "wait" ? step.durationMs : config.timingMode === "fixed" ? config.fixedStepDelayMs : step.delayMs;
+    const wait = step.type === "wait" ? step.durationMs : plannedDelayMs(step, config);
     if (!validMs(wait)) {
       timingValid = false;
       if (!validation) findings.push({ ...location, code: "invalid-step", severity: "warning", message: "Scheduled wait must be a non-negative safe whole number." });
     } else {
-      perRun += BigInt(wait) + waitsInsideStepMs(step);
+      perRun += (BigInt(wait) + waitsInsideStepMs(step)) * times;
     }
+    if (step.type === "loopStart") times *= count;
+    if (step.type === "loopEnd") {
+      times /= count;
+      if (count > 1n && partner !== undefined) {
+        for (const input of held.values()) {
+          if (input.stepIndex <= partner || heldAcrossPasses.has(input.stepId)) continue;
+          heldAcrossPasses.add(input.stepId);
+          findings.push({ stepId: input.stepId, stepIndex: input.stepIndex, code: "repeated-hold", severity: "warning", message: `${input.label} is still held when the loop goes back. Check that the next pass releases it before it goes down again.` });
+        }
+      }
+      perRun += (count - 1n) * BigInt(LOOP_PASS_PAUSE_MS) * times;
+    }
+    if (isFlowStep(step)) return;
     if (step.type === "typeText") {
       const modifiers = [...held.values()].filter(({ modifier }) => modifier).map(({ label }) => label);
       if (modifiers.length) findings.push({ ...location, code: "held-modifier", severity: "warning", message: `${modifiers.join(" and ")} is held while this step types. The app can treat the text, Enter or Tab as shortcuts. Release it first.` });
@@ -188,6 +213,7 @@ export function analyzeMacroDiagnostics(macro: DiagnosticMacro): MacroDiagnostic
         ...(randomDelays > 0 ? [`The length is random: each run adds up to ${randomDelays} random ${randomDelays === 1 ? "wait" : "waits"} of 0 to ${randomDelayMs} ms. Per run is the shortest length.`] : []),
         "Estimate includes scheduled waits, start delay, and between-run delays; input dispatch, target activation, pauses, and cleanup add time.",
         "Stop after starts after the start delay and counts active playback time, not paused time; it may interrupt a step or run.",
+        ...(loops.length ? ["Loops count with all their passes. A condition can leave a loop earlier."] : []),
         "Visual conditions are stored separately: matching, skipping, branching, or stopping can change the duration and input sequence. They are not analyzed here.",
         ...(timingValid && (safeNumber(perRun) === null || (!untilStopped && plannedActiveMs === null) || (!endless && (estimatedTotalMs === null || longestTotalMs === null))) ? ["Some totals exceed the safe display range; no rounded duration is shown for those totals."] : []),
       ],

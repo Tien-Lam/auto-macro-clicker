@@ -85,6 +85,24 @@ describe("optional run settings", () => {
     expect(randomDelaysPerRun(macro({ randomDelayMs: 501 }, clickStep(1), createInputStep("keyPress"), clickStep(1)))).toBe(3);
     expect(randomDelaysPerRun(macro({}, ...click()))).toBe(0);
   });
+
+  it("counts the random waits of every loop pass", () => {
+    const count = (...steps: InputStep[]) => randomDelaysPerRun(macro({ randomDelayMs: 10 }, ...steps));
+    const loop = (passes: number, ...steps: InputStep[]) => [{ ...createInputStep("loopStart"), count: passes } as InputStep, ...steps, createInputStep("loopEnd")];
+    const [down, up] = click();
+    expect(count(...loop(3, ...click()))).toBe(3);
+    expect(count(...loop(3, ...click(), ...loop(4, ...click(), ...click())), ...click(501))).toBe(16);
+    expect(count(...loop(3, ...click()).map((step) => step.type === "loopEnd" ? { ...step, enabled: false } : step))).toBe(1);
+    // The button is down only at the start of the first pass.
+    expect(count(down, ...loop(3, up, createInputStep("keyPress")))).toBe(4);
+    expect(count(createInputStep("keyDown"), ...loop(3, ...click()))).toBe(1);
+    let deep: InputStep[] = click();
+    for (let depth = 0; depth < 60; depth++) deep = loop(1_000_000, ...deep);
+    expect(count(...deep)).toBe(Number.MAX_SAFE_INTEGER);
+    expect(analyzeMacroDiagnostics(macro({ randomDelayMs: 10 }, ...deep)).duration.longestTotalMs).toBeNull();
+    const { duration } = analyzeMacroDiagnostics(macro({ randomDelayMs: 10 }, ...loop(3, ...click())));
+    expect(duration).toMatchObject({ estimatedTotalMs: 2, longestTotalMs: 32 });
+  });
 });
 
 describe("estimates and previews of endless and random runs", () => {

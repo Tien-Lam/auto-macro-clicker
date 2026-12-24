@@ -6,6 +6,7 @@ mod emergency_keys;
 #[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
 mod final_candidate;
 mod lifecycle;
+mod loops;
 mod macos_playback;
 mod macos_recording;
 pub mod model;
@@ -21,6 +22,7 @@ mod text_recognition;
 pub mod timestamp;
 mod trigger_runs;
 mod triggers;
+mod variables;
 mod visual;
 mod visual_capture;
 mod visual_match;
@@ -1241,7 +1243,7 @@ fn start_recording(
     }
     validate_macro_profile(&state, &macro_profile)?;
     let recording_edit = recording_edit.unwrap_or(RecordingEdit::ReplaceAll);
-    validate_recording_edit(&recording_edit, macro_profile.steps.len())?;
+    validate_recording_edit(&recording_edit, &macro_profile.steps)?;
     let previous_macros = state.store.list();
     let trigger_baseline = state.triggers.recovery_baseline();
     let candidate_macros = macro_list_after_save(&previous_macros, macro_profile.clone());
@@ -1581,6 +1583,7 @@ fn start_playback(
     )?;
     plan.validate_match_positions(&profile.steps)?;
     plan.validate_playback(&profile.playback)?;
+    plan.validate_flow(&profile.steps)?;
     let visual = visual::VisualExecution {
         plan,
         capture: visual_capture::Capture {
@@ -1863,11 +1866,19 @@ fn validate_macro_profile(
     state.triggers.validate_profile(macro_profile)
 }
 
-fn validate_recording_edit(edit: &RecordingEdit, step_count: usize) -> Result<(), String> {
+fn validate_recording_edit(edit: &RecordingEdit, steps: &[model::InputStep]) -> Result<(), String> {
+    let step_count = steps.len();
     match edit {
         RecordingEdit::ReplaceAll => Ok(()),
         RecordingEdit::Insert { index } if *index <= step_count => Ok(()),
-        RecordingEdit::ReplaceRange { start, end } if *start < *end && *end <= step_count => Ok(()),
+        RecordingEdit::ReplaceRange { start, end } if *start < *end && *end <= step_count => {
+            // Checked before recording starts, so that no recording is lost.
+            let kept = [&steps[..*start], &steps[*end..]].concat();
+            loops::validate(&kept).map_err(|_| {
+                "the selected steps contain only one end of a loop; select the whole loop or only steps inside it"
+                    .to_string()
+            })
+        }
         RecordingEdit::Insert { .. } => Err("choose a valid recording insertion point".into()),
         RecordingEdit::ReplaceRange { .. } => {
             Err("choose one valid contiguous range to re-record".into())
@@ -1880,7 +1891,7 @@ fn apply_recording_edit(
     captured: Vec<model::InputStep>,
     edit: &RecordingEdit,
 ) -> Result<Vec<model::InputStep>, String> {
-    validate_recording_edit(edit, original.len())?;
+    validate_recording_edit(edit, &original)?;
     match edit {
         RecordingEdit::ReplaceAll => Ok(captured),
         RecordingEdit::Insert { index } => {
@@ -2489,7 +2500,10 @@ async fn test_visual_condition(
     };
     tauri::async_runtime::spawn_blocking(move || {
         let _operation = operation;
-        capture.evaluate(&rule.detector, &|| cancellation.is_cancelled())
+        // No macro is running, so there are no variables to compare.
+        capture.evaluate(&rule.detector, &Default::default(), &|| {
+            cancellation.is_cancelled()
+        })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -2991,6 +3005,24 @@ mod tests {
             })
             .collect();
         assert_eq!(ids, ["one", "two", "three"]);
+
+        let marker = |kind: &str| -> model::InputStep {
+            let count = if kind == "loopStart" {
+                r#","count":2"#
+            } else {
+                ""
+            };
+            serde_json::from_str(&format!(
+                r#"{{"type":"{kind}","id":"{kind}","enabled":true,"delayMs":0{count}}}"#
+            ))
+            .unwrap()
+        };
+        let looped = vec![marker("loopStart"), wait("in"), marker("loopEnd")];
+        for (start, end, allowed) in [(0, 2, false), (1, 3, false), (1, 2, true), (0, 3, true)] {
+            let edit = RecordingEdit::ReplaceRange { start, end };
+            let result = validate_recording_edit(&edit, &looped);
+            assert_eq!(result.is_ok(), allowed, "{start}..{end}");
+        }
 
         let replaced = apply_recording_edit(
             vec![wait("one"), wait("old-a"), wait("old-b"), wait("four")],
