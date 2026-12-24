@@ -4,6 +4,7 @@ import type {
   MouseButton,
   PlaybackConfig,
   TargetSpec,
+  TriggerMode,
   TriggerSpec,
 } from "./types";
 import {
@@ -16,6 +17,7 @@ import {
 import { parseRunSettings, runSettingsError } from "./run-settings";
 import type { RunSettings } from "./run-settings";
 import { parseShortcut } from "./shortcut";
+import { parseTriggerMode, parseTriggerSchedule, scheduleLabel, triggerModeLabel } from "./trigger-options";
 
 export const CURRENT_MACRO_SCHEMA_VERSION = 1;
 export const UNVERSIONED_LEGACY_SCHEMA_VERSION = 1;
@@ -334,7 +336,7 @@ function normalizeTrigger(value: unknown): TriggerSpec {
     if (!isSupportedHotkeyCombo(combo)) {
       throw new Error(`Import failed: hotkey '${combo}' is not supported.`);
     }
-    return { kind: "hotkey", combo };
+    return { kind: "hotkey", combo, ...importedMode(value) };
   }
 
   if (value.kind === "gamepadButton") {
@@ -356,10 +358,27 @@ function normalizeTrigger(value: unknown): TriggerSpec {
       kind: "gamepadButton",
       device,
       button,
+      ...importedMode(value),
     };
   }
 
+  if (value.kind === "schedule") {
+    try {
+      return { kind: "schedule", schedule: parseTriggerSchedule(value.schedule) };
+    } catch (error) {
+      throw new Error(`Import failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
   throw new Error(`Import failed: trigger kind '${String(value.kind)}' is not supported.`);
+}
+
+function importedMode(trigger: Record<string, unknown>): { mode?: TriggerMode } {
+  try {
+    return parseTriggerMode(trigger);
+  } catch (error) {
+    throw new Error(`Import failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
 }
 
 function normalizePlayback(value: unknown): PlaybackConfig {
@@ -646,9 +665,11 @@ export function triggerLabel(trigger: TriggerSpec): string {
     case "manual":
       return "Manual";
     case "hotkey":
-      return trigger.combo || "Hotkey";
+      return `${trigger.combo || "Hotkey"}${triggerModeLabel(trigger.mode)}`;
     case "gamepadButton":
-      return trigger.button || "Gamepad";
+      return `${trigger.button || "Gamepad"}${triggerModeLabel(trigger.mode)}`;
+    case "schedule":
+      return scheduleLabel(trigger.schedule);
   }
 }
 

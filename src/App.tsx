@@ -56,6 +56,8 @@ import { editorConfiguration, recoverableConfiguration, recoverySourceRevision }
 import { TimelineEditingTools } from "./timeline-editing-tools";
 import { WindowedRows } from "./windowed-rows";
 import { MacroDiagnosticsPanel } from "./macro-diagnostics-panel";
+import { ScheduleNotice } from "./schedule-notice";
+import { TriggerSettings } from "./trigger-settings";
 import { MacroPreviewPanel } from "./macro-preview-panel";
 import { withPlayback } from "./run-settings";
 import { RunSettingsFields } from "./run-settings-fields";
@@ -77,7 +79,7 @@ import {
   targetAvailability,
 } from "./capability-policy";
 import { nativeSafetyStates, platformProductLabel } from "./platform-ux";
-import { emergencyStopDisplay, hotkeyBlocksTyping } from "./shortcut";
+import { emergencyStopDisplay } from "./shortcut";
 import {
   createEmptyMacro,
   createInputStep,
@@ -87,7 +89,6 @@ import {
   classifyImportedMacroJson,
   selectedStepIndexes,
   stepMatchesFilter,
-  SUPPORTED_GAMEPAD_BUTTONS,
   stepDetail,
   stepTitle,
   targetLabel,
@@ -820,8 +821,11 @@ function Workbench() {
             id: event.payload.macroId,
             expectedEmergencyGeneration: event.payload.generation,
             expectedTriggerRevision: event.payload.triggerRevision,
+            ...(event.payload.triggerRun === undefined ? {} : { triggerRun: event.payload.triggerRun }),
           });
         } catch (error) {
+          // The schedule notice reports this until a scheduled run starts.
+          if (event.payload.source === "schedule") return;
           showError(error);
         }
       }),
@@ -1620,9 +1624,12 @@ function Workbench() {
     if (imported.kind === "schemaV2") {
       throw new Error("Import classification changed while processing schema v2 JSON.");
     }
+    // A file must not start sending input by itself.
+    const scheduled = imported.profile.trigger.kind === "schedule";
     const saved = await persistMacro(
-      resetTrigger ? { ...imported.profile, trigger: { kind: "manual" } } : imported.profile,
+      resetTrigger || scheduled ? { ...imported.profile, trigger: { kind: "manual" } } : imported.profile,
     );
+    if (scheduled && !resetTrigger) showStatus("Imported without its schedule. Set one under Trigger to turn it on.");
     // Import replaces the whole profile, not just the reversible step editor.
     setTimelineHistory(createEditorHistory<InputStep[]>());
     setSelectedInactiveKey(null);
@@ -1682,7 +1689,6 @@ function Workbench() {
     selected?.target.kind === "window" ? String(selected.target.hwnd) : "global";
   const showWindowsTargetPolicy = platformCapabilities.platform === "windows";
   const targetPolicyDescription = showWindowsTargetPolicy ? "target-playback-policy" : undefined;
-  const triggerKind = selected?.trigger.kind ?? "manual";
   const nextTheme: Theme = theme === "light" ? "dark" : theme === "dark" ? "oled" : "light";
   const nextThemeLabel = nextTheme === "oled" ? "OLED" : nextTheme;
   const capabilityIssues = [...new Set([
@@ -1939,6 +1945,11 @@ function Workbench() {
       </aside>
 
       <main className="workspace">
+        <ScheduleNotice
+          macros={macros}
+          emergencyGeneration={emergencyHotkey.generation}
+          onError={showError}
+        />
         {selectedInactive?.schemaVersion === 1 ? (
           <InactiveSchemaV1Workspace summary={selectedInactive} disabled={bundleBusy} onExport={exportSelected} onError={showError} emergencyGeneration={emergencyHotkey.generation} />
         ) : selectedInactive ? (
@@ -2306,7 +2317,6 @@ function Workbench() {
         <Inspector
           macro={selected}
           emergencyGeneration={emergencyHotkey.generation}
-          triggerKind={triggerKind}
           readonly={macroEditingLocked || recoveredTargetUnsafe}
           onPatch={patchSelected}
           onPlaybackPatch={updatePlayback}
@@ -2693,7 +2703,6 @@ function StepEditor({
 function Inspector({
   macro,
   emergencyGeneration,
-  triggerKind,
   readonly,
   onPatch,
   onPlaybackPatch,
@@ -2704,7 +2713,6 @@ function Inspector({
 }: {
   macro: MacroProfile | null;
   emergencyGeneration: number;
-  triggerKind: TriggerSpec["kind"];
   readonly: boolean;
   onPatch: (updater: (macro: MacroProfile) => MacroProfile) => void;
   onPlaybackPatch: (patch: Partial<PlaybackConfig>) => void;
@@ -2721,12 +2729,6 @@ function Inspector({
       </aside>
     );
   }
-
-  const hotkeyCombo = macro.trigger.kind === "hotkey" ? macro.trigger.combo : "";
-  const gamepadButton = macro.trigger.kind === "gamepadButton" ? macro.trigger.button : "";
-  const gamepadButtonKnown = SUPPORTED_GAMEPAD_BUTTONS.some(
-    (button) => button.toLowerCase() === gamepadButton.toLowerCase(),
-  );
 
   return (
     <aside className="inspector" tabIndex={0}>
@@ -2751,77 +2753,7 @@ function Inspector({
         />
       </label>
 
-      <div className="section-title">
-        <Keyboard size={16} />
-        Trigger
-      </div>
-      <div className="segmented">
-        {(["manual", "hotkey", "gamepadButton"] as const).map((kind) => (
-          <button
-            key={kind}
-            className={triggerKind === kind ? "active" : ""}
-            disabled={readonly}
-            onClick={() => {
-              if (kind === "manual") onTriggerChange({ kind: "manual" });
-              if (kind === "hotkey") onTriggerChange({ kind: "hotkey", combo: "Ctrl+Alt+P" });
-              if (kind === "gamepadButton") {
-                onTriggerChange({ kind: "gamepadButton", device: null, button: "South" });
-              }
-            }}
-          >
-            {kind === "gamepadButton" ? "Gamepad" : kind}
-          </button>
-        ))}
-      </div>
-
-      {triggerKind === "hotkey" && (
-        <label className="field">
-          <span>Hotkey</span>
-          <input
-            value={hotkeyCombo}
-            disabled={readonly}
-            onChange={(event) => onTriggerChange({ kind: "hotkey", combo: event.target.value })}
-            placeholder="Ctrl+Alt+P"
-            aria-describedby={hotkeyBlocksTyping(hotkeyCombo) ? "hotkey-typing-warning" : undefined}
-          />
-        </label>
-      )}
-      {triggerKind === "hotkey" && hotkeyBlocksTyping(hotkeyCombo) && (
-        <p id="hotkey-typing-warning" className="playback-help" role="status">
-          While this hotkey is bound, {hotkeyCombo.trim()} will run the macro and will not type in any app.
-          Add Ctrl, Alt or Win to avoid that.
-        </p>
-      )}
-
-      {triggerKind === "gamepadButton" && (
-        <div className="stack">
-          <label className="field">
-            <span>Button</span>
-            <select
-              value={gamepadButton}
-              disabled={readonly}
-              onChange={(event) =>
-                onTriggerChange({
-                  kind: "gamepadButton",
-                  device: null,
-                  button: event.target.value,
-                })
-              }
-            >
-              {!gamepadButtonKnown && gamepadButton && (
-                <option value={gamepadButton} disabled>
-                  Unsupported: {gamepadButton}
-                </option>
-              )}
-              {SUPPORTED_GAMEPAD_BUTTONS.map((button) => (
-                <option key={button} value={button}>
-                  {button}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-      )}
+      <TriggerSettings trigger={macro.trigger} readonly={readonly} onChange={onTriggerChange} />
 
       <div className="button-row">
         <button className="secondary-button" onClick={onBindTrigger} disabled={readonly}>

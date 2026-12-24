@@ -251,8 +251,8 @@ describe("macro utilities", () => {
       parseImportedMacroJson(JSON.stringify({ target: { kind: "foreground" } })),
     ).toThrow("target kind 'foreground' is not supported");
     expect(() =>
-      parseImportedMacroJson(JSON.stringify({ trigger: { kind: "schedule" } })),
-    ).toThrow("trigger kind 'schedule' is not supported");
+      parseImportedMacroJson(JSON.stringify({ trigger: { kind: "voice" } })),
+    ).toThrow("trigger kind 'voice' is not supported");
   });
 
   it("rejects unknown timing modes instead of coercing them", () => {
