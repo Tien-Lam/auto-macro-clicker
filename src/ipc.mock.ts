@@ -772,9 +772,9 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
         ...summary,
         schemaVersion: 2,
         storageKey: `mock:${summary.id}`,
-        reason: summary.platform === "windows"
+        reason: summary.platform === mockPlatformCapabilities().platform
           ? "Schema v2 playback and editing are not enabled yet"
-          : "Created for macos; inactive on this windows host",
+          : `Created for ${summary.platform}; inactive on this ${mockPlatformCapabilities().platform} host`,
         raw,
       });
       mockStoreUsesV2 = true;
@@ -820,6 +820,10 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
         throw new Error("failed to persist the timeline update");
       }
       const macroProfile = args?.macroProfile as MacroProfile;
+      // The demo macros stay runnable on the mocked Mac, but new ones are refused as in the native store.
+      if (mockPlatformCapabilities().platform === "macos" && !mockMacros.some((item) => item.id === macroProfile.id)) {
+        throw new Error(`macro '${macroProfile.name}' uses Windows-native schema version 1 and cannot be saved on this platform`);
+      }
       assertMacroProfileAllowed(macroProfile);
       const next = { ...macroProfile, updatedAt: new Date().toISOString() };
       const index = mockMacros.findIndex((item) => item.id === next.id);

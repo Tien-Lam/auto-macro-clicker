@@ -86,6 +86,7 @@ import {
 import { nativeSafetyStates, platformProductLabel } from "./platform-ux";
 import { emergencyStopDisplay } from "./shortcut";
 import {
+  createEmptyMacosMacro,
   createEmptyMacro,
   createInputStep,
   indexesAreContiguous,
@@ -1038,7 +1039,31 @@ function Workbench() {
   );
   const persistMacro = (macro: MacroProfile) => persistProfileCommand("save_macro", macro, "Saved");
 
+  const createMacosMacro = async () => {
+    if (bundleBusyRef.current || stepMutationPending.current) return;
+    stepMutationPending.current = true;
+    setStepSavePending(true);
+    try {
+      const count = inactiveSchemaV2.filter((macro) => macro.platform === "macos").length;
+      const profile = createEmptyMacosMacro(`Macro ${count + 1}`);
+      const { id } = await importSchemaV2(JSON.stringify(profile));
+      const loaded = await load();
+      setSelectedId(null);
+      setSelectedInactiveKey(loaded.inactiveSchemaV2.find((macro) => macro.id === id)?.storageKey ?? null);
+      showStatus(`${profile.name} created. Choose a window, then record.`);
+    } catch (error) {
+      showError(error);
+    } finally {
+      stepMutationPending.current = false;
+      setStepSavePending(false);
+    }
+  };
+
   const createMacro = async () => {
+    if (platformCapabilities.platform === "macos") {
+      await createMacosMacro();
+      return;
+    }
     const saved = await persistMacro(createEmptyMacro(`Macro ${macros.length + 1}`));
     setSelectedInactiveKey(null);
     setSelectedId(saved.id);
@@ -1888,7 +1913,7 @@ function Workbench() {
           onFavoriteChange={(favorite) => library.setFavorite(selectedLibraryKey, favorite)}
           onTagsChange={(tags) => library.setTags(selectedLibraryKey, tags)} />}
 
-        <SimpleClickerPanel selected={selected} onCreate={createClicker} onUpdate={updateClicker}
+        <SimpleClickerPanel macos={platformCapabilities.platform === "macos"} selected={selected} onCreate={createClicker} onUpdate={updateClicker}
           disabled={timelineEditingLocked || restorePending || Boolean(stepEditor)} />
 
         <MacroBundlePanel sources={[

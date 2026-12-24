@@ -442,7 +442,9 @@ floating-point domains understood by the current application.
 A stored entry that passes the complete strict schema-v2 validator is also shown
 in the library through display-only metadata: name, ID, schema, platform, and the
 reason it is inactive. Foreign-platform profiles remain read-only. On a Mac,
-explicit inspection of a known local Mac profile opens a validated export-only
+**Create macro** stores an empty v2 Mac profile through the same strict import
+path, because the store refuses Windows v1 profiles there.
+Explicit inspection of a known local Mac profile opens a validated export-only
 draft with input editing, undo/redo, duplication/copy/paste, and bulk timing
 previews. Draft changes do not save, activate, delete, or rewrite the stored
 profile; editing does not enable ordinary playback, recording, or triggers.
