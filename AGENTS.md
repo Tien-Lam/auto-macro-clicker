@@ -47,6 +47,10 @@ bun run test:e2e
 
 Run the smallest relevant checks while iterating, then all affected tiers before handoff. Changes to native input, targeting, triggers, cancellation, or shutdown also require the opt-in harness and/or manual checklist when an interactive Windows desktop is available. Packaging and release work follows [Windows distribution](docs/WINDOWS_DISTRIBUTION.md). Full test boundaries are in [the testing guide](docs/TESTING.md).
 
+GitHub Actions minutes are limited. Run the affected checks locally before pushing to a pull request, and push finished work once instead of pushing each commit. When jobs fail before their first step, the account has run out of minutes: say so, and do not report the change as having passed CI.
+
+The macOS job runs only on `main`, after a merge. When you merge a change to the renderer, `src-tauri/`, or macOS scripts, check that run and fix a macOS failure before other work.
+
 For broad architectural, native-input, persistence, security-sensitive, or release-candidate changes, use the read-only [adversarial review runbook](docs/reviews/adversarial-review.md) and resolve or disprove credible blocking findings before merge.
 
 ## UI conventions
