@@ -33,6 +33,7 @@ use crate::{
         TargetBackend,
     },
     run_settings::{at_point, follow_pointer, AtPointer},
+    run_watch::Front,
     schema_v2::{validate_backend_platform_payload, MacroPlatform, SchemaV2PlatformPayload},
 };
 
@@ -119,16 +120,19 @@ struct RecordingCapture {
     macro_id: String,
     session_id: String,
     steps: Vec<InputStep>,
+    windows: Vec<isize>,
     interrupted_reason: Option<String>,
 }
 
 impl From<RecordingContext> for RecordingCapture {
     fn from(mut context: RecordingContext) -> Self {
+        context.drop_last_switch();
         context.release_held_inputs();
         Self {
             macro_id: context.macro_id,
             session_id: context.session_id,
             steps: context.steps,
+            windows: context.windows,
             interrupted_reason: context.interrupted_reason,
         }
     }
@@ -156,9 +160,61 @@ struct RecordingContext {
     started_at: Instant,
     recorded_elapsed_ms: u64,
     steps: Vec<InputStep>,
+    /// The windows that got the recorded keys, clicks and scrolls.
+    windows: Vec<isize>,
+    /// Where a switch to another window began, if nothing was recorded since.
+    last_switch: Option<(usize, isize)>,
 }
 
 impl RecordingContext {
+    /// Leaves out what the user does in this app, such as pressing Finish, and
+    /// the switch to the first window that they record. An input that is already
+    /// down is still let go in the recording.
+    fn append_from(&mut self, step: InputStep, window: InputWindow, now: Instant) {
+        let is_release = matches!(step, InputStep::KeyUp { .. } | InputStep::MouseUp { .. });
+        if is_release {
+            // The press can have been left out, or come before the recording.
+            if self
+                .held_releases
+                .iter()
+                .any(|held| releases_same_input(held, &step))
+            {
+                self.append(step, now);
+            }
+            return;
+        }
+        match window {
+            InputWindow::ThisApp => return,
+            InputWindow::WindowSwitcher(_) if self.windows.is_empty() => return,
+            _ if matches!(step, InputStep::MouseMove { .. }) => {}
+            InputWindow::WindowSwitcher(window) => {
+                self.last_switch.get_or_insert((self.steps.len(), window));
+            }
+            InputWindow::Other(window) => {
+                let switch = self.last_switch.take().map(|(_, window)| window);
+                for window in switch.into_iter().chain([window]) {
+                    if !self.windows.contains(&window) {
+                        self.windows.push(window);
+                    }
+                }
+            }
+            InputWindow::None => {}
+        }
+        self.append(step, now);
+    }
+
+    /// Leaves out a switch to another window after the last recorded input. The
+    /// user makes it to come back to this app.
+    fn drop_last_switch(&mut self) {
+        let Some((index, _)) = self.last_switch.take() else {
+            return;
+        };
+        self.steps.truncate(index);
+        self.held_releases.clear();
+        for step in &self.steps {
+            track_held_input(&mut self.held_releases, step);
+        }
+    }
     fn append(&mut self, step: InputStep, now: Instant) {
         if self.interrupted_reason.is_some() {
             return;
@@ -344,6 +400,8 @@ impl Recorder {
             started_at: Instant::now(),
             recorded_elapsed_ms: 0,
             steps: Vec::new(),
+            windows: Vec::new(),
+            last_switch: None,
         });
 
         let startup_cancel = Arc::new(AtomicBool::new(false));
@@ -472,6 +530,35 @@ impl Recorder {
                     .lock()
                     .as_ref()
                     .map(|context| context.session_id.clone())
+            })
+    }
+
+    /// The window that got everything in the captured recording. None if there
+    /// were several, or if it is not a window that a macro can play into.
+    pub fn recorded_window(&self) -> Option<TargetSpec> {
+        let [window] = self.pending_steps.get()?.windows[..] else {
+            return None;
+        };
+        list_targets()
+            .ok()?
+            .into_iter()
+            .find_map(|target| match target {
+                TargetWindow::Windows {
+                    hwnd,
+                    process_id,
+                    exe_name,
+                    exe_path,
+                    process_started_at,
+                    title,
+                } if hwnd == window => Some(TargetSpec::Window {
+                    hwnd,
+                    process_id,
+                    exe_name,
+                    exe_path,
+                    process_started_at,
+                    title,
+                }),
+                _ => None,
             })
     }
 
@@ -841,8 +928,53 @@ fn high_word_signed(value: u32) -> i32 {
 }
 
 fn push_recorded_step(step: InputStep) {
+    let window = input_window(&step);
     if let Some(context) = recording_context().lock().as_mut() {
-        context.append(step, Instant::now());
+        context.append_from(step, window, Instant::now());
+    }
+}
+
+/// Where a recorded input goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InputWindow {
+    ThisApp,
+    /// The taskbar, or the list that Alt+Tab shows.
+    WindowSwitcher(isize),
+    Other(isize),
+    None,
+}
+
+fn is_window_switcher(hwnd: HWND) -> bool {
+    let mut name = [0u16; 64];
+    let length = unsafe { GetClassNameW(hwnd, name.as_mut_ptr(), name.len() as i32) };
+    [
+        "Shell_TrayWnd",
+        "Shell_SecondaryTrayWnd",
+        "TaskListThumbnailWnd",
+        "XamlExplorerHostIslandWindow",
+        "MultitaskingViewFrame",
+        "ForegroundStaging",
+    ]
+    .contains(&String::from_utf16_lossy(&name[..length.max(0) as usize]).as_str())
+}
+
+/// A click goes to the window under the pointer, which comes to the front only
+/// after the hook. A key goes to the window that is in front.
+fn input_window(step: &InputStep) -> InputWindow {
+    let hwnd = unsafe {
+        match pointer_position(step) {
+            Some((x, y)) => GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT),
+            None => GetForegroundWindow(),
+        }
+    };
+    if hwnd.is_null() {
+        InputWindow::None
+    } else if is_own_window(hwnd) && !cfg!(feature = "native-test-harness") {
+        InputWindow::ThisApp
+    } else if is_window_switcher(hwnd) {
+        InputWindow::WindowSwitcher(hwnd as isize)
+    } else {
+        InputWindow::Other(hwnd as isize)
     }
 }
 
@@ -1130,6 +1262,24 @@ pub fn before_play_step(target: &TargetSpec, step: &InputStep) -> Result<(), Str
     }
 
     Ok(())
+}
+
+/// Whether a window belongs to this app.
+fn is_own_window(hwnd: HWND) -> bool {
+    let mut process_id = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, &mut process_id) };
+    process_id != 0 && process_id == std::process::id()
+}
+
+pub(crate) fn front_window(target: &TargetSpec) -> Front {
+    let foreground = unsafe { GetForegroundWindow() };
+    match target {
+        // Windows names no window while it is changing the foreground one.
+        _ if foreground.is_null() => Front::Elsewhere,
+        _ if is_own_window(foreground) => Front::ThisApp,
+        TargetSpec::Window { hwnd, .. } if foreground as isize != *hwnd => Front::Elsewhere,
+        _ => Front::Target,
+    }
 }
 
 /// Confirms, without changing focus, that the target is the foreground window
@@ -2012,10 +2162,75 @@ mod tests {
                 started_at: Instant::now(),
                 recorded_elapsed_ms: 0,
                 steps: Vec::new(),
+                windows: Vec::new(),
+                last_switch: None,
             },
             preview_rx,
             interruption_rx,
         )
+    }
+
+    fn named_key(id: &str, vk: u16, down: bool) -> InputStep {
+        serde_json::from_value(serde_json::json!({
+            "type": if down { "keyDown" } else { "keyUp" }, "id": id, "enabled": true,
+            "delayMs": 0, "vk": vk, "scanCode": vk, "extended": false, "label": id,
+        }))
+        .unwrap()
+    }
+
+    fn recorded_ids(context: &RecordingContext) -> Vec<&str> {
+        context.steps.iter().map(InputStep::id).collect()
+    }
+
+    #[test]
+    fn a_recording_leaves_out_this_app_and_the_switches_around_it() {
+        let (mut context, _preview, _interruption) = owned_recording_context(32);
+        let now = Instant::now();
+        let mut add = |id, vk, down, window| {
+            context.append_from(named_key(id, vk, down), window, now);
+        };
+        // The user's own click in this app, then the taskbar.
+        add("own", 13, true, InputWindow::ThisApp);
+        add("own up", 13, false, InputWindow::Other(7));
+        add("first switch", 9, true, InputWindow::WindowSwitcher(3));
+        add("first switch up", 9, false, InputWindow::Other(7));
+        add("a", 65, true, InputWindow::Other(7));
+        add("a up", 65, false, InputWindow::Other(7));
+        // Back to this app to press Finish.
+        add("last switch", 9, true, InputWindow::WindowSwitcher(3));
+        add("last switch up", 9, false, InputWindow::WindowSwitcher(3));
+        add("finish", 13, true, InputWindow::ThisApp);
+
+        assert_eq!(
+            recorded_ids(&context),
+            ["a", "a up", "last switch", "last switch up"]
+        );
+        let capture = RecordingCapture::from(context);
+        let ids: Vec<_> = capture.steps.iter().map(InputStep::id).collect();
+        assert_eq!(ids, ["a", "a up"]);
+        assert_eq!(capture.windows, [7]);
+    }
+
+    #[test]
+    fn a_switch_between_two_recorded_windows_is_kept() {
+        let (mut context, _preview, _interruption) = owned_recording_context(32);
+        let now = Instant::now();
+        for (id, vk, down, window) in [
+            ("a", 65, true, InputWindow::Other(7)),
+            ("a up", 65, false, InputWindow::Other(7)),
+            ("switch", 9, true, InputWindow::WindowSwitcher(3)),
+            ("switch up", 9, false, InputWindow::WindowSwitcher(3)),
+            ("b", 66, true, InputWindow::Other(8)),
+        ] {
+            context.append_from(named_key(id, vk, down), window, now);
+        }
+        // A key that is still down is let go even if this app came to the front.
+        context.append_from(named_key("b up", 66, false), InputWindow::ThisApp, now);
+
+        let capture = RecordingCapture::from(context);
+        let ids: Vec<_> = capture.steps.iter().map(InputStep::id).collect();
+        assert_eq!(ids, ["a", "a up", "switch", "switch up", "b", "b up"]);
+        assert_eq!(capture.windows, [7, 3, 8], "no single window was recorded");
     }
 
     fn recorded_move() -> InputStep {
@@ -2034,6 +2249,7 @@ mod tests {
 
     fn assert_early_stop_keeps_captured_steps(context: &RecordingContext) {
         let capture = RecordingCapture {
+            windows: Vec::new(),
             macro_id: context.macro_id.clone(),
             session_id: context.session_id.clone(),
             steps: context.steps.clone(),
@@ -2698,6 +2914,7 @@ mod tests {
             macro_id: "macro-1".into(),
             session_id: "session-1".into(),
             steps: steps.clone(),
+            windows: Vec::new(),
             interrupted_reason: None,
         });
         assert!(draft.is_pending());
@@ -2711,6 +2928,7 @@ mod tests {
             macro_id: "macro-1".into(),
             session_id: "session-2".into(),
             steps: Vec::new(),
+            windows: Vec::new(),
             interrupted_reason: None,
         });
         draft.clear();
@@ -2723,6 +2941,7 @@ mod tests {
             macro_id: "macro-1".into(),
             session_id: "session-1".into(),
             steps: Vec::new(),
+            windows: Vec::new(),
             interrupted_reason: None,
         };
 
@@ -2749,6 +2968,7 @@ mod tests {
             macro_id: "macro-1".into(),
             session_id: "session-2".into(),
             steps: Vec::new(),
+            windows: Vec::new(),
             interrupted_reason: None,
         };
 
@@ -2774,6 +2994,7 @@ mod tests {
                 delay_ms: 5,
                 duration_ms: 10,
             }],
+            windows: Vec::new(),
             interrupted_reason: None,
         });
 

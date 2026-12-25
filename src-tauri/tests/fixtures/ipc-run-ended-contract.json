@@ -1,0 +1,21 @@
+{
+  "outcome": "stoppedByCheck",
+  "error": null,
+  "inputsReleased": true,
+  "progress": {
+    "macroId": "macro-1",
+    "runId": 3,
+    "startsInMs": null,
+    "completedRuns": 1,
+    "events": [
+      {
+        "kind": "check",
+        "stepId": "step-1",
+        "passes": [{ "pass": 2, "count": 5 }],
+        "run": 2,
+        "atMs": 1250
+      }
+    ],
+    "stepCounts": { "step-1": 7 }
+  }
+}

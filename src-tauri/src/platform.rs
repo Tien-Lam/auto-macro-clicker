@@ -314,6 +314,17 @@ pub(crate) fn recorder_interrupted_reason<R: RecorderBackend>(recorder: &R) -> O
     recorder.interrupted_reason()
 }
 
+/// The window that a captured recording was made in, if it was only one.
+#[cfg(windows)]
+pub(crate) fn recorded_window(recorder: &Recorder) -> Option<TargetSpec> {
+    recorder.recorded_window()
+}
+
+#[cfg(not(windows))]
+pub(crate) fn recorded_window(_recorder: &Recorder) -> Option<TargetSpec> {
+    None
+}
+
 pub(crate) fn preview_recording<R: RecorderBackend>(
     recorder: &R,
     expected_macro_id: &str,
@@ -496,6 +507,17 @@ pub(crate) fn select_macos_target(
 
 pub fn focus_target(target: &TargetSpec) -> Result<(), String> {
     focus_target_with(&legacy_backend(), target)
+}
+
+/// Which window has the keyboard, as seen from a run into `target`.
+#[cfg(windows)]
+pub(crate) fn front_window(target: &TargetSpec) -> crate::run_watch::Front {
+    selected::front_window(target)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn front_window(_target: &TargetSpec) -> crate::run_watch::Front {
+    crate::run_watch::Front::Target
 }
 
 #[cfg(windows)]
