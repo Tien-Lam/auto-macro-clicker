@@ -143,6 +143,8 @@ mod session {
         pub fn cursor(&self) -> Point {
             self.cursor
         }
+        /// Stays until the next click or Enter, because a hand on the mouse moves
+        /// it before the message can be read.
         pub fn area_refused(&self) -> bool {
             self.area_refused
         }
@@ -183,7 +185,6 @@ mod session {
 
         fn move_to(&mut self, point: Point) {
             self.cursor = nearest_visible(&self.monitors, point);
-            self.area_refused = false;
         }
 
         pub fn next_monitor(&mut self) {
@@ -199,6 +200,7 @@ mod session {
             self.last_mouse = Some(point);
             self.move_to(point);
             self.pressed = true;
+            self.area_refused = false;
             self.placing_anchor = self.mode.picks_area() && self.anchor.is_none();
             if self.placing_anchor {
                 self.anchor = Some(self.cursor);
@@ -219,15 +221,22 @@ mod session {
                     return None;
                 }
             }
-            self.finish()
+            let picked = self.finish();
+            if picked.is_none() {
+                // The next drag marks a new area, not one from the old corner.
+                self.anchor = None;
+            }
+            picked
         }
 
-        /// The keyboard's version of a click.
+        /// The keyboard's version of a click. The first corner of a refused area
+        /// stays, so that the arrow keys can make the area smaller.
         pub fn confirm(&mut self) -> Option<Picked> {
             if self.mode.picks_area() && self.anchor.is_none() {
                 self.anchor = Some(self.cursor);
                 return None;
             }
+            self.area_refused = false;
             self.finish()
         }
 
@@ -410,15 +419,32 @@ mod session {
         }
 
         #[test]
-        fn an_area_over_the_capture_limit_is_refused_and_can_be_corrected() {
+        fn a_drag_after_a_refused_one_marks_a_new_area() {
+            let mut session = session(PickMode::Picture);
+            session.press((0, 0));
+            assert_eq!(session.release((900, 900)), None);
+            session.mouse_moved((700, 500));
+            assert!(session.area_refused(), "the message can still be read");
+            assert_eq!(session.area(), None);
+            session.press((700, 500));
+            assert!(!session.area_refused());
+            assert_eq!(
+                session.release((799, 579)),
+                Some(Picked::Area(rect(700, 500, 100, 80)))
+            );
+        }
+
+        #[test]
+        fn the_keyboard_can_make_a_refused_area_smaller() {
             let mut session =
                 Session::new(PickMode::Area, vec![rect(0, 0, 8000, 4000)], (0, 0)).unwrap();
-            session.press((0, 0));
-            assert_eq!(session.release((7999, 3999)), None);
+            assert_eq!(session.confirm(), None);
+            session.move_by(7999, 3999);
+            assert_eq!(session.confirm(), None);
             assert!(session.area_refused());
-            session.mouse_moved((99, 49));
-            assert!(!session.area_refused());
+            session.move_by(-7900, -3950);
             assert_eq!(session.confirm(), Some(Picked::Area(rect(0, 0, 100, 50))));
+            assert!(!session.area_refused());
         }
 
         #[test]
@@ -1394,9 +1420,11 @@ mod native {
             );
             let detail = match self.mode {
                 PickMode::Point => return,
-                PickMode::Area | PickMode::Picture => session.area().map_or("Set first corner".into(), |area| {
-                    format!("{} × {}", area.width, area.height)
-                }),
+                PickMode::Area | PickMode::Picture => {
+                    session.area().map_or("Set first corner".into(), |area| {
+                        format!("{} × {}", area.width, area.height)
+                    })
+                }
                 PickMode::Color => {
                     let (red, green, blue) = self.desktop.rgb((cursor_x, cursor_y));
                     format!("#{red:02X}{green:02X}{blue:02X}")
