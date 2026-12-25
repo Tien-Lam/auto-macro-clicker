@@ -314,6 +314,17 @@ pub(crate) fn recorder_interrupted_reason<R: RecorderBackend>(recorder: &R) -> O
     recorder.interrupted_reason()
 }
 
+/// The window that a captured recording was made in, if it was only one.
+#[cfg(windows)]
+pub(crate) fn recorded_window(recorder: &Recorder) -> Option<TargetSpec> {
+    recorder.recorded_window()
+}
+
+#[cfg(not(windows))]
+pub(crate) fn recorded_window(_recorder: &Recorder) -> Option<TargetSpec> {
+    None
+}
+
 pub(crate) fn preview_recording<R: RecorderBackend>(
     recorder: &R,
     expected_macro_id: &str,
@@ -498,6 +509,17 @@ pub fn focus_target(target: &TargetSpec) -> Result<(), String> {
     focus_target_with(&legacy_backend(), target)
 }
 
+/// Which window has the keyboard, as seen from a run into `target`.
+#[cfg(windows)]
+pub(crate) fn front_window(target: &TargetSpec) -> crate::run_watch::Front {
+    selected::front_window(target)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn front_window(_target: &TargetSpec) -> crate::run_watch::Front {
+    crate::run_watch::Front::Target
+}
+
 #[cfg(windows)]
 pub(crate) fn verify_target_in_front(target: &TargetSpec) -> Result<(), String> {
     selected::verify_target_in_front(target)
@@ -529,6 +551,18 @@ pub(crate) fn pointer_position() -> Result<(i32, i32), String> {
 #[cfg(not(windows))]
 pub(crate) fn pointer_position() -> Result<(i32, i32), String> {
     Err("clicking at the current pointer position is not available on this platform".into())
+}
+
+/// Whether the pointer is not yet in the chosen window. Without one: whether it is
+/// on this app, the taskbar or another way to switch apps.
+#[cfg(windows)]
+pub(crate) fn pointer_on_the_way(target: &TargetSpec) -> bool {
+    selected::pointer_on_the_way(target)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn pointer_on_the_way(_target: &TargetSpec) -> bool {
+    false
 }
 
 /// Where the pointer stops when it is sent to `point`: on the nearest screen.

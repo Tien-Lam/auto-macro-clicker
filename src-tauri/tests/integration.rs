@@ -384,6 +384,7 @@ fn emergency_stop_status_serializes_for_frontend_events() {
         hotkey: "Ctrl+Alt+Esc".into(),
         generation: 4,
         recording_stopped: true,
+        recording_draft_retained: true,
         trigger_restoration_error: Some("persisted triggers could not be restored".into()),
         playback: PlaybackStatus {
             state: PlaybackState::Stopping,
@@ -619,6 +620,10 @@ fn windows_v1_ipc_status_and_event_shapes_match_the_shared_exact_fixture() {
             macro_id: Some("macro-1".into()),
         },
         PlaybackStatus {
+            state: PlaybackState::Waiting,
+            macro_id: Some("macro-1".into()),
+        },
+        PlaybackStatus {
             state: PlaybackState::Paused,
             macro_id: Some("macro-1".into()),
         },
@@ -661,6 +666,7 @@ fn windows_v1_ipc_status_and_event_shapes_match_the_shared_exact_fixture() {
         hotkey: "Ctrl+Alt+Esc".into(),
         generation: 8,
         recording_stopped: true,
+        recording_draft_retained: true,
         trigger_restoration_error: None,
         playback: PlaybackStatus {
             state: PlaybackState::Stopping,

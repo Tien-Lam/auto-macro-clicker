@@ -29,6 +29,8 @@ export interface PreviewEvent {
   endMs: string;
   held: string[];
   heldCount: number;
+  /** The variables that have a value by now. Null stands for one that only a real check can read. */
+  values?: Record<string, VariableValue | null>;
 }
 export interface PreviewFinding {
   code: "unreachable" | "unmatchedRelease" | "repeatedHold" | "heldAtRunEnd" | "heldAtTerminal" | "heldGuardRefusal";
@@ -207,7 +209,7 @@ export function simulateMacroPreview(macro: DiagnosticMacro, rawPlan: VisualPlan
   let run = 1;
   const emit = (kind: PreviewEventKind, description: string, start: bigint, at?: { step: Step; index: number }, ruleId?: string) => {
     events.push({ kind, description, run, startMs: String(start), endMs: String(elapsed), held: heldLabels(), heldCount: held.size,
-      ...(at ? { stepId: at.step.id, stepIndex: at.index } : {}), ...(ruleId ? { ruleId } : {}) });
+      ...(at ? { stepId: at.step.id, stepIndex: at.index } : {}), ...(ruleId ? { ruleId } : {}), ...(variables.size ? { values: Object.fromEntries(variables) } : {}) });
   };
   const finish = (status: PreviewStatus, reason: string): MacroPreview => {
     if (held.size) finding({ code: "heldAtTerminal", run, message: `${held.size} hypothetical held input(s) remain at this preview boundary. Native cleanup would be required; no release was sent or verified.` });

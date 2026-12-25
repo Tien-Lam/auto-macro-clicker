@@ -41,15 +41,17 @@ See [Testing](docs/TESTING.md) for focused checks and the interactive native-inp
 - Add optional random waits and click distances to any macro as variation.
 - Stop recording or playback globally with `Ctrl+Alt+Esc`.
 - Store macros locally as JSON under the app data directory.
-- Edit every step type, insert manual or newly recorded steps, re-record a selected range, move contiguous ranges, bulk delete, and filter long timelines.
+- Read and edit a macro as steps from top to bottom: add, change, drag, turn off or delete steps, change several at once, record more steps at a place or in place of others, and find a step in a long macro.
+- Save every change at once, with undo and redo, the last 20 earlier versions of a macro's steps from before a recording replaced them, and deleted macros and thrown-away recordings kept for 30 days.
+- See which macro runs, the step it is on and the values it read, and pause or stop it, from every screen. A run in a chosen window waits while you look at the app and goes on when you return to that window (Windows).
 - Pick a step's position or a visual condition's area, point and colors from the screen, with a magnifier and keyboard control, instead of typing coordinates (Windows).
 - Add single steps that type text in any language, click once or twice, or press a key with modifiers.
-- Undo and redo timeline changes, duplicate or copy/paste input steps within the app, and preview bulk timing adjustments.
+- Duplicate steps, copy them to another macro, and change the timing of many steps with a preview.
 - Duplicate macros with their saved visual conditions and a manual (unbound) trigger.
-- Inspect advisory pre-run diagnostics and scheduled duration estimates without sending input.
-- Step through input-free macro previews with hypothetical visual branches and branch/held-input diagnostics.
+- See what stops a macro from starting and how long it takes, before anything is clicked.
+- Walk through a macro without clicking: choose what each check finds and see what the macro would do.
 - Organize the local library with tags, favorites, multi-word search, and sorting.
-- Recover unsaved editor and visual-condition drafts explicitly after a restart.
+- Bring back changes that were not saved when the app was shut down in the middle.
 - Continue, skip, branch or stop at random, with a chance you set, as a condition on a step.
 - Check for a color at a point or anywhere in an area, or how full a health or progress bar is, as a condition on a step.
 - Read words or a number from the screen, on this PC and in English, as a condition on a step (Windows only).
@@ -64,17 +66,16 @@ See [Testing](docs/TESTING.md) for focused checks and the interactive native-inp
 
 ### Editing tools
 
-Undo/redo uses `Ctrl/Cmd+Z` and `Ctrl/Cmd+Shift+Z` outside text fields. History is
-session-only, capped at 50 changes and 8 MiB of encoded snapshots; it resets on
-macro selection changes, store reloads, and replacement imports. A failed save
-does not consume history. Undo restores input steps, not targets, triggers,
-permissions, or native recording/playback state.
+Every change is saved a moment after it is made. A change that cannot be saved, such
+as a loop without an end, stays on screen with the reason, and the last good version
+stays on disk. Undo/redo uses `Ctrl/Cmd+Z` and `Ctrl/Cmd+Shift+Z` outside text fields.
+Each macro keeps its own last 100 changes until the app closes. Undo restores the
+name, window, start keys, run settings, steps and checks. It does not restore notes,
+tags or favorites. It leaves the start keys off when another macro uses them by then.
 
-The input clipboard is app-local and includes only input steps, not visual
-conditions. Pasted steps get fresh identifiers. Paste uses the insertion cursor,
-then the end of the selection, then the end of the timeline. Whole-macro
-duplication keeps saved visual conditions; unsaved condition drafts are not
-copied. Review the target and coordinates before running a duplicate.
+Copied steps stay inside the app and do not include their checks. Pasted steps get
+fresh identifiers. Duplicating a whole macro keeps its checks. Review the window and
+the places before running a duplicate.
 
 A **Type text** step types its characters whatever the keyboard layout is, with an
 wait after each one: 50 ms unless you set another. Shorter waits are faster, but
@@ -89,28 +90,24 @@ including disabled steps. Wait actions use their duration only; recorded input
 delays do not affect fixed-timing playback. Diagnostics are advisory, not proof
 of native access, target readiness, input delivery, or safe playback.
 
-Macro preview simulates current editor input with either saved visual conditions
-or the explicitly selected current condition draft. Choose hypothetical match,
-mismatch, time-out, or capture-failure outcomes; unspecified conditions pause the scenario.
-Step through scheduled waits, pointer/key actions, and held inputs without capture,
-focus, input dispatch, permission prompts, or saves. Runs, events, diagnostics,
-and held-input displays are bounded; truncation is not completion. Changing the
-source, scenario, editor input, or emergency-stop generation clears stale previews.
-This advisory model does not validate desktop coordinates, native readiness,
-input delivery, or cleanup. Foreign and inactive profiles remain inactive.
+Walking through a macro shows what it would do with the steps and checks on screen.
+You choose what each check finds: a match, no match, or that time runs out. Nothing is captured,
+focused, clicked, typed or saved. Runs and events are bounded; a cut-off walk is not a
+finished one. It does not prove that a place is right, that the window accepts input,
+or that held input is released. Macros that cannot be used on this computer stay inactive.
 
 Tags and favorites stay in this device's renderer storage. Ordinary macro JSON
 exports do not include them; complete bundles can optionally include organization.
 Invalid or newer organization data is preserved; the UI warns
-when organization changes are session-only. On a Mac, recordings and
-edits stay in a draft until you choose Save; foreign-platform profiles remain
-read-only.
+when organization changes are session-only. The editor for Mac macros keeps
+recordings and edits in a draft until you choose Save; foreign-platform profiles
+remain read-only.
 
-Session recovery is device-local and requires an explicit Restore or Discard.
-Restoring a draft does not save macro data or visual conditions, restore trigger
-registrations, grant native access, or resume recording/playback. Changed or
-missing source data is reported instead of silently overwritten. Already saved
-timeline edits remain in the ordinary macro store independently of recovery.
+If the app is shut down before a change is saved, Home offers to bring the change back
+or throw it away. Nothing happens until you choose. Bringing it back puts it in the
+macro and saves it like any other change. It never starts a recording or a run, and a
+recovered window must be chosen again. If the macro has changed or is gone, the
+change can only be exported.
 
 Complete bundles include saved profiles and visual references, not unsaved
 drafts. Review the import preview and select the entries to import as new copies;

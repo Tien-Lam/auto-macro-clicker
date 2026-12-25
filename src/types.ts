@@ -716,11 +716,70 @@ export interface HotkeyRegistrationStatus {
   error: string | null;
 }
 
-export type PlaybackState = "idle" | "running" | "paused" | "stopping";
+/** Waiting means that a window of this app is in front, so no input can be sent. */
+export type PlaybackState = "idle" | "running" | "waiting" | "paused" | "stopping";
 
 export interface PlaybackStatus {
   state: PlaybackState;
   macroId: string | null;
+}
+
+export interface RunEvent {
+  /** A check is made before its step. The step itself may then be skipped. */
+  kind: "step" | "check";
+  stepId: string;
+  /** The repeats around the step, outermost first. */
+  passes: Array<{ pass: number; count: number }>;
+  /** Which time the whole macro runs, from 1. */
+  run: number;
+  /** Time since the start of the run, without the start delay. */
+  atMs: number;
+}
+
+export interface RunProgress {
+  macroId: string | null;
+  runId: number;
+  /** Set while the start delay counts down. */
+  startsInMs: number | null;
+  completedRuns: number;
+  /** The latest events, oldest first. The last one is where the run is. */
+  events: RunEvent[];
+  stepCounts: Record<string, number>;
+}
+
+export type RunOutcome = "finished" | "stopped" | "stoppedByCheck" | "failed";
+
+/** Sent once when a run is over. */
+export interface RunEnded {
+  outcome: RunOutcome;
+  error: string | null;
+  /** False when a key or button could not be let go. */
+  inputsReleased: boolean;
+  progress: RunProgress;
+}
+
+/** A deleted macro or a thrown-away recording that can still be brought back. */
+export interface RemovedMacro {
+  id: string;
+  kind: "macro" | "recording";
+  platform: MacroPlatform;
+  name: string;
+  stepCount: number;
+  removedAtMs: number;
+}
+
+export interface RestoredMacro {
+  platform: MacroPlatform;
+  id: string;
+  /** Its shortcut, button or schedule belongs to another macro by now. */
+  triggerRemoved: boolean;
+}
+
+/** The steps a macro had before a recording replaced them. */
+export interface MacroVersion {
+  id: string;
+  savedAtMs: number;
+  stepCount: number;
 }
 
 export interface FinalCandidateGateState {
@@ -782,6 +841,8 @@ export interface EmergencyStopStatus {
   hotkey: string;
   generation: number;
   recordingStopped: boolean;
+  /** The recording ended but waits to be finished or thrown away. */
+  recordingDraftRetained: boolean;
   triggerRestorationError: string | null;
   playback: PlaybackStatus;
 }
@@ -802,12 +863,14 @@ export interface EmergencyStopHotkeyStatus {
   error: string | null;
 }
 
-export type ScreenPickMode = "point" | "area" | "color";
+export type ScreenPickMode = "point" | "area" | "picture" | "color";
 
 /** Desktop pixels, the same ones that steps and visual conditions use. */
 export type ScreenSelection =
   | { kind: "point"; x: number; y: number }
   | { kind: "area"; rect: { x: number; y: number; width: number; height: number } }
+  /** The pixels that were on the screen when the picker opened, without this app. */
+  | { kind: "picture"; rect: { x: number; y: number; width: number; height: number }; reference: { width: number; height: number; rgbaBase64: string } }
   | { kind: "color"; x: number; y: number; red: number; green: number; blue: number };
 
 export interface SchemaV2UpgradeStatus {

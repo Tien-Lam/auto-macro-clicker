@@ -11,6 +11,11 @@ import type {
   InactiveSchemaV2MacroSummary,
   InspectedSchemaV2MacroProfile,
   MacroImportInspection,
+  MacroProfile,
+  MacroVersion,
+  RemovedMacro,
+  RestoredMacro,
+  RunProgress,
   SavedMacosMacro,
   PlaybackStatus,
   PlatformCapabilitySnapshot,
@@ -113,6 +118,36 @@ export interface MacroImportEntry {
 export interface DeleteMacroResult {
   removed: boolean;
   warning: string | null;
+}
+
+/** Saves steps and their checks as one change. */
+export function saveMacroWithConditions(macroProfile: MacroProfile, plan: unknown): Promise<MacroProfile> {
+  return invoke("save_macro_with_conditions", { macroProfile, plan });
+}
+
+export function listRemovedMacros(): Promise<RemovedMacro[]> {
+  return invoke("list_removed_macros");
+}
+
+export function restoreRemovedMacro(id: string): Promise<RestoredMacro> {
+  return invoke("restore_removed_macro", { id });
+}
+
+export function listMacroVersions(macroId: string): Promise<MacroVersion[]> {
+  return invoke("list_macro_versions", { macroId });
+}
+
+export function restoreMacroVersion(macroId: string, versionId: string): Promise<MacroProfile> {
+  return invoke("restore_macro_version", { macroId, versionId });
+}
+
+export function getPlaybackProgress(): Promise<RunProgress> {
+  return invoke("playback_progress");
+}
+
+/** Brings the chosen window to the front, so that a waiting run goes on. */
+export function carryOnMacro(): Promise<PlaybackStatus> {
+  return invoke("carry_on_macro");
 }
 
 /** Split an "Export all" list into its entries without re-encoding them. */

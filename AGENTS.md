@@ -19,7 +19,7 @@ See [the macro schema](docs/macro-schema.md) for compatibility rules and [native
 
 ## Repository map
 
-- `src/`: React renderer. `App.tsx` coordinates UI state; `ipc.ts` is the Tauri boundary; `ipc.mock.ts` supports browser tests; `macro-utils.ts` contains pure helpers; `styles.css` owns shared tokens and layout.
+- `src/`: React renderer. `App.tsx` picks the screen; `app/workspace.ts` holds everything the app knows and does, without React; the other files in `app/` are the screens and their wording; `ipc.ts` is the Tauri boundary; `ipc.mock.ts` supports browser tests; `macro-utils.ts` contains pure helpers; `styles.css` owns shared tokens and layout.
 - `src-tauri/src/`: Rust application. `lib.rs` exposes commands and lifecycle policy, `model.rs` defines contracts, `storage.rs` persists macros, `playback.rs` schedules replay, and `platform.rs`/`windows_impl.rs` isolate native behavior.
 - `tests/unit/`: TypeScript policy and helper tests.
 - `tests/e2e/`: Playwright workflows against mocked Tauri IPC, including accessibility.
@@ -55,7 +55,7 @@ For broad architectural, native-input, persistence, security-sensitive, or relea
 
 ## UI conventions
 
-Keep the three-pane desktop workbench: library, timeline, and inspector. Reuse semantic variables and shared controls from `src/styles.css`; do not introduce one-off colors when an existing token fits. Light, dark, and OLED themes must preserve the same hierarchy and visible focus/disabled/error states. At the 1040x680 minimum window size, controls may wrap but must not overflow or obscure Record, Run, Stop, or timeline actions.
+Keep one way through the app: Home lists the macros, and a macro page shows its steps from top to bottom, with one side panel for the selected step, the start keys, or the settings. Changes save by themselves and can be undone, so do not add Save buttons or ask before something that can be brought back. While a macro runs or records, one strip with labelled Pause, Stop, Throw away and Finish buttons stays on every screen. A control that is off must say why, next to it. The editor for Mac macros still has its own layout inside this frame. Write what people read in plain words, and keep shared wording in `src/app/words.ts`. Reuse semantic variables and shared controls from `src/styles.css`; do not introduce one-off colors when an existing token fits. Light, dark, and OLED themes must preserve the same hierarchy and visible focus/disabled/error states. At the 1040x680 minimum window size, controls may wrap but must not overflow or obscure Record, Start, Stop, or the steps.
 
 UI changes must preserve keyboard operation and WCAG 2.2 AA checks. Run `bun run test:a11y` for focused accessibility work and consult [the accessibility guide](docs/ACCESSIBILITY.md) for manual-review boundaries.
 

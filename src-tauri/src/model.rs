@@ -426,6 +426,12 @@ pub enum RecordingEdit {
     ReplaceRange { start: usize, end: usize },
 }
 
+impl RecordingEdit {
+    pub(crate) fn replaces_steps(&self) -> bool {
+        !matches!(self, Self::Insert { .. })
+    }
+}
+
 impl InputStep {
     pub(crate) fn id(&self) -> &str {
         match self {
@@ -959,6 +965,8 @@ pub struct PlaybackStatus {
 pub enum PlaybackState {
     Idle,
     Running,
+    /// This app is in front, so the run waits before its next step.
+    Waiting,
     Paused,
     Stopping,
 }
@@ -999,6 +1007,8 @@ pub struct EmergencyStopStatus {
     pub hotkey: String,
     pub generation: u64,
     pub recording_stopped: bool,
+    /// The stop keys finished a recording, which waits to be saved.
+    pub recording_draft_retained: bool,
     pub trigger_restoration_error: Option<String>,
     pub playback: PlaybackStatus,
 }

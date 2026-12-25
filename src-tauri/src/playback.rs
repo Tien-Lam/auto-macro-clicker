@@ -19,6 +19,7 @@ use crate::{
     },
     platform::{self, DispatchError},
     run_settings::{ensure_runnable, random_up_to, AtPointer, RunVariation},
+    run_watch::{Front, LoopPass, RunEnded, RunEventKind, RunOutcome, RunProgress, RunWatch},
     trigger_runs::PlaybackAtPress,
     variables::Variables,
 };
@@ -27,6 +28,7 @@ use crate::{
 pub struct PlaybackRuntime {
     inner: Arc<Mutex<PlaybackInner>>,
     cleanup_gate: Arc<Mutex<()>>,
+    watch: RunWatch,
 }
 
 const NOT_LAST_INPUT: &str = "a macro sent the hotkey of another macro, which did not start because the first macro had not finished";
@@ -173,6 +175,7 @@ impl Default for PlaybackRuntime {
                 pending_releases: Vec::new(),
             })),
             cleanup_gate: Arc::new(Mutex::new(())),
+            watch: RunWatch::default(),
         }
     }
 }
@@ -184,6 +187,11 @@ impl PlaybackRuntime {
 
     pub fn status(&self) -> PlaybackStatus {
         self.inner.lock().status.clone()
+    }
+
+    /// Where the current run is, or where the last one ended.
+    pub fn progress(&self) -> RunProgress {
+        self.watch.progress()
     }
 
     pub fn cleanup_is_verified(&self) -> bool {
@@ -218,13 +226,10 @@ impl PlaybackRuntime {
 
         let status = self.try_transition_with_emitter(
             |inner| {
-                if matches!(
-                    inner.status.state,
-                    PlaybackState::Running | PlaybackState::Paused | PlaybackState::Stopping
-                ) || !inner.pending_releases.is_empty()
-                {
+                if inner.status.state != PlaybackState::Idle || !inner.pending_releases.is_empty() {
                     return Err("another macro is already running".into());
                 }
+                self.watch.begin(&profile.id);
 
                 inner.status = status.clone();
                 inner.last_macro_id = status.macro_id.clone();
@@ -250,25 +255,48 @@ impl PlaybackRuntime {
             }) {
                 Ok(watch) => watch,
                 Err(error) => {
-                    let _ = app.emit("error", format!("playback did not start: {error}"));
                     runtime.finish_execution(&app, false, None, Default::default());
+                    let _ = app.emit(
+                        "playback:ended",
+                        RunEnded {
+                            outcome: RunOutcome::Failed,
+                            error: Some(format!("playback did not start: {error}")),
+                            inputs_released: true,
+                            progress: runtime.progress(),
+                        },
+                    );
                     completion.mark_complete();
                     return;
                 }
             };
-            #[cfg(windows)]
             let stop = cancel.clone();
             let target = profile.target.clone();
+            let waiting_runtime = runtime.clone();
+            let waiting_app = app.clone();
             let execution = run_profile_with_mechanics_detailed(
                 profile,
                 cancel,
                 paused,
-                &VisualPlaybackMechanics(visual),
+                &VisualPlaybackMechanics {
+                    visual,
+                    watch: runtime.watch.clone(),
+                    show_waiting: Box::new(move |waiting| {
+                        waiting_runtime.set_waiting(&waiting_app, waiting);
+                    }),
+                },
                 move |step| platform::before_play_step(&target, step),
             );
-            if let Err(error) = &execution.result {
-                let _ = app.emit("error", error);
-            }
+            let ended = RunEnded {
+                outcome: match &execution.result {
+                    Err(_) => RunOutcome::Failed,
+                    Ok(()) if stop.is_cancelled() => RunOutcome::Stopped,
+                    Ok(()) if runtime.watch.was_stopped_by_check() => RunOutcome::StoppedByCheck,
+                    Ok(()) => RunOutcome::Finished,
+                },
+                error: execution.result.as_ref().err().cloned(),
+                inputs_released: execution.pending_releases.is_empty(),
+                progress: runtime.progress(),
+            };
             // Another macro can start as soon as this one is finished.
             #[cfg(windows)]
             let last_sent_press = {
@@ -283,6 +311,7 @@ impl PlaybackRuntime {
                 last_sent_press,
                 execution.pending_releases,
             );
+            let _ = app.emit("playback:ended", ended);
             completion.mark_complete();
             match follow_up {
                 Some(AfterRun::Start(start)) => start(),
@@ -302,11 +331,38 @@ impl PlaybackRuntime {
         })
     }
 
+    /// Shows that the run waits because this app is in front, or that it goes on.
+    fn set_waiting(&self, app: &AppHandle, waiting: bool) {
+        self.set_waiting_with_emitter(waiting, |status| {
+            let _ = app.emit("playback:state", status);
+        });
+    }
+
+    fn set_waiting_with_emitter(&self, waiting: bool, mut emit: impl FnMut(PlaybackStatus)) {
+        let mut inner = self.inner.lock();
+        let next = match inner.status.state {
+            PlaybackState::Running if waiting => PlaybackState::Waiting,
+            PlaybackState::Waiting if !waiting => PlaybackState::Running,
+            _ => return,
+        };
+        inner.status.state = next;
+        emit(inner.status.clone());
+    }
+
+    /// Goes back to the chosen window while the run waits for it.
+    pub fn carry_on(&self) -> PlaybackStatus {
+        let inner = self.inner.lock();
+        if inner.status.state == PlaybackState::Waiting {
+            self.watch.ask_to_carry_on();
+        }
+        inner.status.clone()
+    }
+
     fn toggle_pause_with_emitter(&self, emit: impl FnMut(PlaybackStatus)) -> PlaybackStatus {
         self.transition_with_emitter(
             |inner| {
                 match inner.status.state {
-                    PlaybackState::Running => {
+                    PlaybackState::Running | PlaybackState::Waiting => {
                         if let Some(cancel) = &inner.cancel {
                             cancel.pause_epoch.fetch_add(1, Ordering::SeqCst);
                         }
@@ -319,6 +375,9 @@ impl PlaybackRuntime {
                         if let Some(cancel) = &inner.cancel {
                             cancel.pause_epoch.fetch_add(1, Ordering::SeqCst);
                         }
+                        // This app has the button that carries on, so the chosen
+                        // window has to come back to the front first.
+                        self.watch.ask_to_carry_on();
                         if let Some(paused) = &inner.paused {
                             paused.store(false, Ordering::SeqCst);
                         }
@@ -366,7 +425,7 @@ impl PlaybackRuntime {
             return Ok(());
         }
         match inner.status.state {
-            PlaybackState::Running | PlaybackState::Paused => {
+            PlaybackState::Running | PlaybackState::Waiting | PlaybackState::Paused => {
                 inner.follow_up = Some(FollowUp { vk, start });
             }
             PlaybackState::Idle if inner.last_run_finished => {
@@ -417,7 +476,7 @@ impl PlaybackRuntime {
         }
         match inner.status.state {
             PlaybackState::Stopping => PlaybackAtPress::Stopping,
-            PlaybackState::Running | PlaybackState::Paused
+            PlaybackState::Running | PlaybackState::Waiting | PlaybackState::Paused
                 if stop && inner.status.macro_id.as_deref() == Some(macro_id) =>
             {
                 if let Some(cancel) = &inner.cancel {
@@ -453,7 +512,7 @@ impl PlaybackRuntime {
                 }
                 if matches!(
                     inner.status.state,
-                    PlaybackState::Running | PlaybackState::Paused
+                    PlaybackState::Running | PlaybackState::Waiting | PlaybackState::Paused
                 ) {
                     inner.status.state = PlaybackState::Stopping;
                 }
@@ -671,6 +730,15 @@ trait PlaybackMechanics {
     ) -> Result<crate::condition_action::Decision, String> {
         Ok(crate::visual::Outcome::Continue {}.into())
     }
+    /// Which window has the keyboard. A run waits while it is this app.
+    fn front(&self, _target: &crate::model::TargetSpec) -> Front {
+        Front::Target
+    }
+    /// What the run is doing, for the user to see.
+    fn watch(&self) -> Option<&RunWatch> {
+        None
+    }
+    fn show_waiting(&self, _waiting: bool) {}
     fn focus(&self, target: &crate::model::TargetSpec) -> Result<(), String>;
     fn dispatch(
         &self,
@@ -681,6 +749,11 @@ trait PlaybackMechanics {
     fn release(&self, step: &InputStep) -> Result<(), String>;
     fn pointer_position(&self) -> Result<(i32, i32), String> {
         platform::pointer_position()
+    }
+    /// Whether the pointer is not yet in the chosen window. Without a chosen
+    /// window: whether it is still on this app or on a way to switch apps.
+    fn pointer_on_the_way(&self, target: &crate::model::TargetSpec) -> bool {
+        platform::pointer_on_the_way(target)
     }
     /// The nearest point that is on a screen.
     fn on_screen(&self, point: (i32, i32)) -> (i32, i32) {
@@ -701,13 +774,18 @@ trait PlaybackMechanics {
 
 struct PlatformPlaybackMechanics;
 
-struct VisualPlaybackMechanics(crate::visual::VisualExecution);
+/// The mechanics of a run that the user started, with its conditions.
+struct VisualPlaybackMechanics {
+    visual: crate::visual::VisualExecution,
+    watch: RunWatch,
+    show_waiting: Box<dyn Fn(bool)>,
+}
 impl PlaybackMechanics for VisualPlaybackMechanics {
     fn has_visual_condition(&self, step: &InputStep) -> bool {
-        self.0.plan.rule_before(step.id()).is_some()
+        self.visual.plan.rule_before(step.id()).is_some()
     }
     fn condition_goes_stale(&self, step: &InputStep) -> bool {
-        self.0
+        self.visual
             .plan
             .rule_before(step.id())
             .is_some_and(|rule| rule.goes_stale())
@@ -719,7 +797,16 @@ impl PlaybackMechanics for VisualPlaybackMechanics {
         variables: &mut Variables,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<crate::condition_action::Decision, String> {
-        self.0.outcome(step.id(), held, variables, cancelled)
+        self.visual.outcome(step.id(), held, variables, cancelled)
+    }
+    fn front(&self, target: &crate::model::TargetSpec) -> Front {
+        platform::front_window(target)
+    }
+    fn watch(&self) -> Option<&RunWatch> {
+        Some(&self.watch)
+    }
+    fn show_waiting(&self, waiting: bool) {
+        (self.show_waiting)(waiting);
     }
     fn focus(&self, target: &crate::model::TargetSpec) -> Result<(), String> {
         PlatformPlaybackMechanics.focus(target)
@@ -809,6 +896,10 @@ fn run_profile_inner<M: PlaybackMechanics>(
         return Ok(());
     }
 
+    let watch = mechanics.watch();
+    if let Some(watch) = watch.filter(|_| profile.playback.initial_delay_ms > 0) {
+        watch.starts_in(Duration::from_millis(profile.playback.initial_delay_ms));
+    }
     let mut initial_delay_clock = ActiveClock::new(paused.load(Ordering::SeqCst));
     if !wait_with_controls(
         profile.playback.initial_delay_ms,
@@ -818,6 +909,10 @@ fn run_profile_inner<M: PlaybackMechanics>(
         None,
     ) {
         return Ok(());
+    }
+
+    if let Some(watch) = watch {
+        watch.started();
     }
 
     let duration_limit = profile
@@ -855,6 +950,7 @@ fn run_profile_inner<M: PlaybackMechanics>(
     let mut click: Option<ActiveClick> = None;
 
     let mut finished_runs = 0;
+    let mut starting = true;
     loop {
         if cancel.is_cancelled() || duration_expired(&mut clock, &paused, duration_limit) {
             break;
@@ -865,7 +961,7 @@ fn run_profile_inner<M: PlaybackMechanics>(
         variation.begin_run();
         let mut active_loops = ActiveLoops::default();
         let mut cursor = 0;
-        while cursor < enabled_steps.len() {
+        'steps: while cursor < enabled_steps.len() {
             let step = enabled_steps[cursor];
             active_loops.arrive(cursor);
             if cancel.is_cancelled() || duration_expired(&mut clock, &paused, duration_limit) {
@@ -889,7 +985,17 @@ fn run_profile_inner<M: PlaybackMechanics>(
                 clock.tick(paused.load(Ordering::SeqCst)),
                 skipped || !held_inputs.is_empty(),
             ));
-            if !wait_with_controls(delay_ms, cancel.flag(), &paused, &mut clock, duration_limit) {
+            let holds = !held_inputs.is_empty();
+            if !wait_in_run(
+                mechanics,
+                &profile.target,
+                holds,
+                delay_ms,
+                &cancel,
+                &paused,
+                &mut clock,
+                duration_limit,
+            )? {
                 return Ok(());
             }
 
@@ -898,29 +1004,71 @@ fn run_profile_inner<M: PlaybackMechanics>(
                 continue;
             }
 
-            let step_cancel = if mechanics.condition_goes_stale(step) {
-                cancel.with_visual_pause(paused.clone())
-            } else {
-                cancel.clone()
+            // A held key or button cannot wait, so then the input itself is refused.
+            let may_wait = held_inputs.is_empty();
+            let arrived = |kind| {
+                if let Some(watch) = watch {
+                    let passes = active_loops
+                        .passes()
+                        .map(|(pass, count)| LoopPass { pass, count })
+                        .collect();
+                    watch.arrived(kind, step.id(), passes);
+                }
             };
-            // A pause ends the check, so active time runs like the wall clock.
-            let deadline = clock.deadline(paused.load(Ordering::SeqCst), duration_limit);
-            // Only an error that the time limit caused is an ordinary end.
-            let out_of_time = std::cell::Cell::new(false);
-            let decision =
-                mechanics.visual_outcome(step, !held_inputs.is_empty(), &mut variables, &|| {
-                    if deadline.is_some_and(|end| Instant::now() >= end) {
-                        out_of_time.set(true);
-                    }
-                    step_cancel.is_cancelled() || out_of_time.get()
-                });
-            // Stopping during a capture is not a capture failure.
-            if cancel.is_cancelled() {
-                return Ok(());
-            }
-            if decision.is_err() && !step_cancel.is_cancelled() && out_of_time.get() {
-                return Ok(());
-            }
+            let (step_cancel, decision) = loop {
+                if may_wait
+                    && !wait_while_in_app(
+                        mechanics,
+                        &profile,
+                        &mut starting,
+                        &cancel,
+                        &paused,
+                        &mut clock,
+                    )?
+                {
+                    return Ok(());
+                }
+                if has_condition(step) {
+                    arrived(RunEventKind::Check);
+                }
+                let step_cancel = if mechanics.condition_goes_stale(step) {
+                    cancel.with_visual_pause(paused.clone())
+                } else {
+                    cancel.clone()
+                };
+                // A pause ends the check, so active time runs like the wall clock.
+                let deadline = clock.deadline(paused.load(Ordering::SeqCst), duration_limit);
+                // Only an error that the time limit caused is an ordinary end.
+                let out_of_time = std::cell::Cell::new(false);
+                let decision = mechanics.visual_outcome(
+                    step,
+                    !held_inputs.is_empty(),
+                    &mut variables,
+                    &|| {
+                        if deadline.is_some_and(|end| Instant::now() >= end) {
+                            out_of_time.set(true);
+                        }
+                        step_cancel.is_cancelled() || out_of_time.get()
+                    },
+                );
+                // Stopping during a capture is not a capture failure.
+                if cancel.is_cancelled() {
+                    return Ok(());
+                }
+                // The user came to look at this app during the check, perhaps to
+                // pause. Nothing was sent, so the check is made again afterwards.
+                if may_wait
+                    && (decision.is_err() || step_cancel.is_cancelled())
+                    && user_came_to_app(mechanics, &profile.target)
+                    && !duration_expired(&mut clock, &paused, duration_limit)
+                {
+                    continue;
+                }
+                if decision.is_err() && !step_cancel.is_cancelled() && out_of_time.get() {
+                    return Ok(());
+                }
+                break (step_cancel, decision);
+            };
             let decision = decision.map_err(|error| {
                 if step_cancel.is_cancelled() {
                     "playback stopped because it was paused while a visual condition was being checked; run the macro again".to_string()
@@ -933,7 +1081,12 @@ fn run_profile_inner<M: PlaybackMechanics>(
             }
             match decision.outcome {
                 crate::visual::Outcome::Continue {} => {}
-                crate::visual::Outcome::Stop {} => return Ok(()),
+                crate::visual::Outcome::Stop {} => {
+                    if let Some(watch) = watch {
+                        watch.stopped_by_check();
+                    }
+                    return Ok(());
+                }
                 crate::visual::Outcome::Skip {} => {
                     if decision.skip_whole_click {
                         let end = click_end(&enabled_steps, cursor, &has_condition, &step_time);
@@ -983,14 +1136,18 @@ fn run_profile_inner<M: PlaybackMechanics>(
                 return Ok(());
             }
 
+            arrived(RunEventKind::Step);
             if let InputStep::Wait { duration_ms, .. } = step {
-                if !wait_with_controls(
+                if !wait_in_run(
+                    mechanics,
+                    &profile.target,
+                    !held_inputs.is_empty(),
                     *duration_ms,
-                    cancel.flag(),
+                    &cancel,
                     &paused,
                     &mut clock,
                     duration_limit,
-                ) {
+                )? {
                     return Ok(());
                 }
             } else if let InputStep::SetVariable { name, change, .. } = step {
@@ -1001,13 +1158,16 @@ fn run_profile_inner<M: PlaybackMechanics>(
                 }
             } else if let InputStep::LoopEnd { .. } = step {
                 if let Some(first) = active_loops.next_pass(cursor) {
-                    if !wait_with_controls(
+                    if !wait_in_run(
+                        mechanics,
+                        &profile.target,
+                        !held_inputs.is_empty(),
                         PASS_PAUSE_MS,
-                        cancel.flag(),
+                        &cancel,
                         &paused,
                         &mut clock,
                         duration_limit,
-                    ) {
+                    )? {
                         return Ok(());
                     }
                     // A skipped press is decided again in the next pass. A moved
@@ -1041,19 +1201,48 @@ fn run_profile_inner<M: PlaybackMechanics>(
                 let mut input_cancel = &step_cancel;
                 for inputs in presses(step, held_inputs) {
                     for input in &inputs {
-                        let now = clock.tick(paused.load(Ordering::SeqCst));
-                        let placed =
-                            variation.place(input, now, || mechanics.pointer_position())?;
-                        let mut pointer = variation.at_pointer();
-                        let dispatched = dispatch_input_step_if_not_cancelled(
-                            input_cancel,
-                            &profile.target,
-                            placed.as_ref().unwrap_or(input),
-                            pointer.as_mut(),
-                            mechanics,
-                            held_inputs,
-                            before_input,
-                        )
+                        let mut pointer;
+                        let dispatched = loop {
+                            if held_inputs.is_empty()
+                                && mechanics.front(&profile.target) == Front::ThisApp
+                            {
+                                if !wait_while_in_app(
+                                    mechanics,
+                                    &profile,
+                                    &mut starting,
+                                    &cancel,
+                                    &paused,
+                                    &mut clock,
+                                )? {
+                                    return Ok(());
+                                }
+                                // What a condition saw may be gone by now.
+                                if input_cancel.visual_pause.is_some() {
+                                    continue 'steps;
+                                }
+                            }
+                            // Read after any wait, because the pointer was in this app.
+                            let now = clock.tick(paused.load(Ordering::SeqCst));
+                            let placed =
+                                variation.place(input, now, || mechanics.pointer_position())?;
+                            pointer = variation.at_pointer();
+                            let dispatched = dispatch_input_step_if_not_cancelled(
+                                input_cancel,
+                                &profile.target,
+                                placed.as_ref().unwrap_or(input),
+                                pointer.as_mut(),
+                                mechanics,
+                                held_inputs,
+                                before_input,
+                            );
+                            // Nothing was sent if nothing has to be let go.
+                            let try_again = dispatched.is_err()
+                                && held_inputs.is_empty()
+                                && user_came_to_app(mechanics, &profile.target);
+                            if !try_again {
+                                break dispatched;
+                            }
+                        }
                         .map_err(|error| match position.filter(|_| moved.is_some()) {
                             Some((x, y)) => format!(
                                 "{error} This action used the matched place at {x}, {y}, not its recorded position."
@@ -1073,13 +1262,16 @@ fn run_profile_inner<M: PlaybackMechanics>(
                     // The wait also follows the last character, because the next
                     // step could replace it.
                     if let InputStep::TypeText { char_delay_ms, .. } = step {
-                        if !wait_with_controls(
+                        if !wait_in_run(
+                            mechanics,
+                            &profile.target,
+                            !held_inputs.is_empty(),
                             char_delay_ms.unwrap_or(DEFAULT_CHAR_DELAY_MS),
-                            cancel.flag(),
+                            &cancel,
                             &paused,
                             &mut clock,
                             duration_limit,
-                        ) {
+                        )? {
                             return Ok(());
                         }
                     }
@@ -1101,6 +1293,9 @@ fn run_profile_inner<M: PlaybackMechanics>(
             cursor += 1;
         }
 
+        if let Some(watch) = watch {
+            watch.completed_run();
+        }
         if let Some(max_repeats) = max_repeats {
             finished_runs += 1;
             if finished_runs >= max_repeats {
@@ -1108,19 +1303,174 @@ fn run_profile_inner<M: PlaybackMechanics>(
             }
         }
         if profile.playback.repeat_delay_ms > 0
-            && !wait_with_controls(
+            && !wait_in_run(
+                mechanics,
+                &profile.target,
+                !held_inputs.is_empty(),
                 profile.playback.repeat_delay_ms,
-                cancel.flag(),
+                &cancel,
                 &paused,
                 &mut clock,
                 duration_limit,
-            )
+            )?
         {
             return Ok(());
         }
     }
 
     Ok(())
+}
+
+/// Whether a refusal has a harmless cause: the user opened this app. Windows
+/// names no foreground window for a moment while it changes to another one.
+fn user_came_to_app<M: PlaybackMechanics>(
+    mechanics: &M,
+    target: &crate::model::TargetSpec,
+) -> bool {
+    for _ in 0..20 {
+        match mechanics.front(target) {
+            Front::ThisApp => return true,
+            Front::Target => return false,
+            Front::Elsewhere => thread::sleep(Duration::from_millis(10)),
+        }
+    }
+    false
+}
+
+/// Windows can name another window for a moment while it changes the foreground
+/// one, so a held input is let go only after this time.
+const LEFT_TIME: Duration = Duration::from_millis(200);
+
+/// A wait between the inputs of a run. A key or button that is down keeps acting
+/// on whatever the user does next, so it cannot stay down when they leave: then
+/// this is an error, and the run ends and lets go of everything.
+#[allow(clippy::too_many_arguments)]
+fn wait_in_run<M: PlaybackMechanics>(
+    mechanics: &M,
+    target: &crate::model::TargetSpec,
+    holds_input: bool,
+    ms: u64,
+    cancel: &PlaybackCancel,
+    paused: &AtomicBool,
+    clock: &mut ActiveClock,
+    duration_limit: Option<Duration>,
+) -> Result<bool, String> {
+    if !holds_input {
+        return Ok(wait_with_controls(
+            ms,
+            cancel.flag(),
+            paused,
+            clock,
+            duration_limit,
+        ));
+    }
+    let has_window = matches!(target, crate::model::TargetSpec::Window { .. });
+    let left_at = std::cell::Cell::new(None);
+    let problem = std::cell::Cell::new(None);
+    let left = || {
+        match mechanics.front(target) {
+            Front::ThisApp => problem.set(Some(
+                "you opened this app while the macro held a key or button down",
+            )),
+            Front::Elsewhere if has_window => {
+                let since = left_at.get().unwrap_or_else(Instant::now);
+                left_at.set(Some(since));
+                if since.elapsed() >= LEFT_TIME {
+                    problem.set(Some(
+                        "the chosen window is no longer in front, and the macro held a key or button down",
+                    ));
+                }
+            }
+            _ => left_at.set(None),
+        }
+        problem.get().is_some()
+    };
+    let finished = wait_with_control_probe(
+        ms,
+        &|| cancel.is_cancelled() || left(),
+        paused,
+        clock,
+        duration_limit,
+    );
+    match problem.get() {
+        Some(problem) if !cancel.is_cancelled() => Err(problem.into()),
+        _ => Ok(finished),
+    }
+}
+
+/// How long another app has to stay in front before a run without a chosen window
+/// goes on. The user may only be passing through it.
+const SETTLE_TIME: Duration = Duration::from_millis(300);
+
+/// Waits while a window of this app is in front, so that the user can look
+/// around during a run. Goes on when the chosen window is back in front, or when
+/// the user asks to carry on. Without a chosen window, any other app will do. A run
+/// that clicks where the pointer is also waits until the pointer is there.
+/// Returns false when the run was cancelled.
+fn wait_while_in_app<M: PlaybackMechanics>(
+    mechanics: &M,
+    profile: &MacroProfile,
+    starting: &mut bool,
+    cancel: &PlaybackCancel,
+    paused: &AtomicBool,
+    clock: &mut ActiveClock,
+) -> Result<bool, String> {
+    let target = &profile.target;
+    let has_window = matches!(target, crate::model::TargetSpec::Window { .. });
+    // A click where the pointer is would land on the button that the user has just
+    // used to start the run, or to switch apps.
+    let clicks_at_pointer = profile.playback.use_current_position
+        && profile
+            .steps
+            .iter()
+            .any(|step| step.is_enabled() && step.position().is_some());
+    let on_the_way = || clicks_at_pointer && mechanics.pointer_on_the_way(target);
+    let front = mechanics.front(target);
+    // The chosen window comes to the front at the start, but the pointer stays.
+    // Later, a pointer that leaves that window ends the run.
+    let starts_elsewhere =
+        std::mem::take(starting) && has_window && front == Front::Target && on_the_way();
+    if front != Front::ThisApp && !starts_elsewhere {
+        // An old request must not take the user away from this app later.
+        if let Some(watch) = mechanics.watch() {
+            watch.take_carry_on();
+        }
+        return Ok(true);
+    }
+
+    // Like a pause, this does not count as running time.
+    clock.tick(true);
+    let mut in_front_since = None;
+    let goes_on = loop {
+        if cancel.is_cancelled() {
+            break false;
+        }
+        if !paused.load(Ordering::SeqCst) {
+            if mechanics.front(target) == Front::Target && !on_the_way() {
+                let since = *in_front_since.get_or_insert_with(Instant::now);
+                if has_window || since.elapsed() >= SETTLE_TIME {
+                    break true;
+                }
+            } else {
+                in_front_since = None;
+            }
+            if has_window && mechanics.watch().is_some_and(RunWatch::take_carry_on) {
+                let focused = cancel.run_if_not_cancelled(|| mechanics.focus(target))?;
+                if !focused || !on_the_way() {
+                    break focused;
+                }
+            }
+            mechanics.show_waiting(true);
+        } else {
+            in_front_since = None;
+        }
+        thread::sleep(Duration::from_millis(15));
+    };
+    clock.tick(paused.load(Ordering::SeqCst));
+    if goes_on {
+        mechanics.show_waiting(false);
+    }
+    Ok(goes_on)
 }
 
 /// The click that a condition moved or skipped.
@@ -1808,6 +2158,9 @@ pub(crate) fn repeat_limit(config: &PlaybackConfig) -> Option<u32> {
 
 #[cfg(test)]
 mod loop_tests;
+
+#[cfg(test)]
+mod waiting_tests;
 
 #[cfg(test)]
 mod tests {

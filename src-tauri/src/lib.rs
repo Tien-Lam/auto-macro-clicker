@@ -5,6 +5,7 @@ mod detectors;
 mod emergency_keys;
 #[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
 mod final_candidate;
+mod kept_macros;
 mod lifecycle;
 mod loops;
 mod macos_playback;
@@ -12,7 +13,9 @@ mod macos_recording;
 pub mod model;
 mod platform;
 mod playback;
+mod recording_tail;
 pub mod run_settings;
+mod run_watch;
 mod schedules;
 pub mod schema_v2;
 mod screen_picker;
@@ -320,6 +323,7 @@ use final_candidate::{FinalCandidateRecordingStatus, FinalCandidateRuntime};
 pub struct AppState {
     store: MacroStore,
     visual_store: visual::VisualStore,
+    kept: kept_macros::KeptMacros,
     visual_operation: Arc<AtomicBool>,
     recorder: Recorder,
     recording_previews: RecordingPreviewRuntime,
@@ -333,6 +337,8 @@ pub struct AppState {
     recording_profile: Arc<Mutex<Option<MacroProfile>>>,
     recording_edit: Arc<Mutex<Option<RecordingEdit>>>,
     recording_trigger_baseline: Arc<Mutex<Option<TriggerRecoveryBaseline>>>,
+    /// The stop keys ended the recording, so they are in it.
+    recording_ended_by_stop_keys: Arc<AtomicBool>,
     macro_transaction_gate: Arc<Mutex<()>>,
     record_play_gate: Arc<Mutex<()>>,
     emergency_signal_epoch: Arc<AtomicU64>,
@@ -355,6 +361,7 @@ struct RecordingRuntime {
     profile: Arc<Mutex<Option<MacroProfile>>>,
     edit: Arc<Mutex<Option<RecordingEdit>>>,
     trigger_baseline: Arc<Mutex<Option<TriggerRecoveryBaseline>>>,
+    ended_by_stop_keys: Arc<AtomicBool>,
     transaction_gate: Arc<Mutex<()>>,
     #[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
     final_candidate: FinalCandidateRuntime,
@@ -462,6 +469,7 @@ impl AppState {
     fn new(
         store: MacroStore,
         visual_store: visual::VisualStore,
+        kept: kept_macros::KeptMacros,
         schedule_pause_marker: PathBuf,
         app: AppHandle,
     ) -> Result<Self, String> {
@@ -479,6 +487,7 @@ impl AppState {
         let recording_profile = Arc::new(Mutex::new(None));
         let recording_edit = Arc::new(Mutex::new(None));
         let recording_trigger_baseline = Arc::new(Mutex::new(None));
+        let recording_ended_by_stop_keys = Arc::new(AtomicBool::new(false));
         let capability_events = CapabilityEventRuntime::new(app.clone())?;
         let (safety_stop_tx, safety_stop_rx) = mpsc::channel();
         let safety_stop = SafetyStopSignal::new(
@@ -532,6 +541,7 @@ impl AppState {
             profile: recording_profile.clone(),
             edit: recording_edit.clone(),
             trigger_baseline: recording_trigger_baseline.clone(),
+            ended_by_stop_keys: recording_ended_by_stop_keys.clone(),
             transaction_gate: macro_transaction_gate.clone(),
             #[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
             final_candidate: final_candidate.clone(),
@@ -554,6 +564,7 @@ impl AppState {
         Ok(Self {
             store,
             visual_store,
+            kept,
             visual_operation: Arc::new(AtomicBool::new(false)),
             recorder,
             recording_previews,
@@ -567,6 +578,7 @@ impl AppState {
             recording_profile,
             recording_edit,
             recording_trigger_baseline,
+            recording_ended_by_stop_keys,
             macro_transaction_gate,
             record_play_gate,
             emergency_signal_epoch,
@@ -1141,6 +1153,31 @@ fn delete_macos_macro(
     let _record_play = state.record_play_gate.lock();
     let _transaction = state.macro_transaction_gate.lock();
     ensure_macos_macros_idle(&state)?;
+    let profile = state
+        .store
+        .inspect_inactive_schema_v2(&storage_key)
+        .map_err(|error| error.to_string())?;
+    if !profile.steps.is_empty() {
+        let conditions = state.visual_store.get(visual::MacroKey {
+            platform: MacroPlatform::Macos,
+            macro_id: profile.id.clone(),
+        })?;
+        let profile_json = state
+            .store
+            .export_inactive_schema_v2(&storage_key)
+            .map_err(|error| error.to_string())?;
+        state
+            .kept
+            .keep_removed_macos(
+                profile.name.clone(),
+                profile.steps.len(),
+                profile_json,
+                conditions,
+            )
+            .map_err(|error| {
+                format!("the macro was not deleted, because no copy could be kept: {error}")
+            })?;
+    }
     let id = state
         .store
         .delete_macos_macro(&storage_key)
@@ -1210,6 +1247,21 @@ fn restore_pre_v2_backup(state: State<'_, AppState>) -> Result<SchemaV2RestoreRe
         return Err("stop playback before restoring the pre-v2 backup".into());
     }
 
+    // Restoring replaces every macro, so keep the ones that are there now.
+    for profile in state.store.list() {
+        if profile.steps.is_empty() {
+            continue;
+        }
+        let conditions = windows_conditions(&state, &profile.id)?;
+        state
+            .kept
+            .keep_removed(kept_macros::RemovedKind::Macro, profile, conditions)
+            .map_err(|error| {
+                format!(
+                    "the backup was not restored, because your macros could not be kept: {error}"
+                )
+            })?;
+    }
     let mut result = state
         .store
         .restore_pre_v2_backup()
@@ -1245,6 +1297,18 @@ fn delete_macro(state: State<'_, AppState>, id: String) -> Result<DeleteMacroRes
     if platform::recorder_is_active(&state.recorder) {
         return Err("stop or discard the active recording before changing macros".into());
     }
+    if state.playback.status().macro_id.as_deref() == Some(id.as_str()) {
+        return Err("this macro is running; stop it before you delete it".into());
+    }
+    if let Some(profile) = state.store.get(&id).filter(|item| !item.steps.is_empty()) {
+        let conditions = windows_conditions(&state, &id)?;
+        state
+            .kept
+            .keep_removed(kept_macros::RemovedKind::Macro, profile, conditions)
+            .map_err(|error| {
+                format!("the macro was not deleted, because no copy could be kept: {error}")
+            })?;
+    }
     let removed = state.store.delete(&id).map_err(|error| error.to_string())?;
     let mut warning = None;
     if removed {
@@ -1264,6 +1328,189 @@ fn delete_macro(state: State<'_, AppState>, id: String) -> Result<DeleteMacroRes
         }
     }
     Ok(DeleteMacroResult { removed, warning })
+}
+
+fn windows_key(macro_id: &str) -> visual::MacroKey {
+    visual::MacroKey {
+        platform: MacroPlatform::Windows,
+        macro_id: macro_id.to_string(),
+    }
+}
+
+/// Fails when the conditions cannot be read, so that they are never lost.
+fn windows_conditions(state: &AppState, macro_id: &str) -> Result<visual::Plan, String> {
+    state.visual_store.get(windows_key(macro_id))
+}
+
+/// Saves steps and their conditions as one change. Playback takes the same
+/// lock, so no run can start with the one but without the other.
+#[tauri::command]
+fn save_macro_with_conditions(
+    state: State<'_, AppState>,
+    macro_profile: MacroProfile,
+    plan: visual::Plan,
+) -> Result<MacroProfile, String> {
+    let _gate = state.record_play_gate.lock();
+    let _transaction = state.macro_transaction_gate.lock();
+    ensure_visual_idle(&state)?;
+    save_with_conditions_locked(&state, macro_profile, plan)
+}
+
+fn save_with_conditions_locked(
+    state: &State<'_, AppState>,
+    macro_profile: MacroProfile,
+    plan: visual::Plan,
+) -> Result<MacroProfile, String> {
+    if plan.key != windows_key(&macro_profile.id) {
+        return Err("the conditions belong to another macro".into());
+    }
+    let before = windows_conditions(state, &macro_profile.id)?;
+    state.visual_store.save(plan)?;
+    save_macro_and_refresh_triggers_locked(state, macro_profile).map_err(|error| {
+        match state.visual_store.save(before) {
+            Ok(()) => error,
+            Err(undo) => format!("{error}; the earlier conditions could not be put back: {undo}"),
+        }
+    })
+}
+
+#[tauri::command]
+fn list_removed_macros(
+    state: State<'_, AppState>,
+) -> Result<Vec<kept_macros::RemovedSummary>, String> {
+    state.kept.removed()
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RestoredMacro {
+    platform: MacroPlatform,
+    id: String,
+    /// The shortcut, button or schedule belongs to another macro by now.
+    trigger_removed: bool,
+}
+
+#[tauri::command]
+fn restore_removed_macro(state: State<'_, AppState>, id: String) -> Result<RestoredMacro, String> {
+    let _gate = state.record_play_gate.lock();
+    let _transaction = state.macro_transaction_gate.lock();
+    ensure_visual_idle(&state)?;
+    let restored = match state.kept.find_removed(&id)? {
+        kept_macros::Restored::Windows(profile, conditions) => {
+            let mut profile = *profile;
+            let mut conditions =
+                conditions.map_or_else(|| visual::Plan::empty(windows_key("")), |plan| *plan);
+            if state.store.get(&profile.id).is_some() {
+                profile.id = uuid::Uuid::new_v4().to_string();
+            }
+            conditions.key = windows_key(&profile.id);
+            let trigger_removed = state
+                .store
+                .list()
+                .iter()
+                .any(|other| same_trigger(&other.trigger, &profile.trigger));
+            if trigger_removed {
+                profile.trigger = TriggerSpec::Manual;
+            }
+            let saved = save_with_conditions_locked(&state, profile, conditions)?;
+            RestoredMacro {
+                platform: MacroPlatform::Windows,
+                id: saved.id,
+                trigger_removed,
+            }
+        }
+        kept_macros::Restored::Macos(profile_json, conditions) => {
+            let imported = state
+                .store
+                .import_schema_v2(&profile_json)
+                .map_err(|error| error.to_string())?;
+            if let Some(mut conditions) = conditions {
+                conditions.key = visual::MacroKey {
+                    platform: MacroPlatform::Macos,
+                    macro_id: imported.id.clone(),
+                };
+                state.visual_store.save(*conditions)?;
+            }
+            RestoredMacro {
+                platform: MacroPlatform::Macos,
+                id: imported.id,
+                trigger_removed: false,
+            }
+        }
+    };
+    // Only a copy is left behind if this fails.
+    let _ = state.kept.forget_removed(&id);
+    Ok(restored)
+}
+
+/// Whether two macros would answer to the same shortcut or gamepad button.
+fn same_trigger(left: &TriggerSpec, right: &TriggerSpec) -> bool {
+    match (left, right) {
+        (TriggerSpec::Hotkey { combo: left, .. }, TriggerSpec::Hotkey { combo, .. }) => {
+            left.eq_ignore_ascii_case(combo)
+        }
+        (
+            TriggerSpec::GamepadButton { button: left, .. },
+            TriggerSpec::GamepadButton { button, .. },
+        ) => left.eq_ignore_ascii_case(button),
+        _ => false,
+    }
+}
+
+#[tauri::command]
+fn list_macro_versions(
+    state: State<'_, AppState>,
+    macro_id: String,
+) -> Result<Vec<kept_macros::VersionSummary>, String> {
+    state.kept.versions(&macro_id)
+}
+
+/// Brings earlier steps back. The current ones become another version first.
+#[tauri::command]
+fn restore_macro_version(
+    state: State<'_, AppState>,
+    macro_id: String,
+    version_id: String,
+) -> Result<MacroProfile, String> {
+    let _gate = state.record_play_gate.lock();
+    let _transaction = state.macro_transaction_gate.lock();
+    ensure_visual_idle(&state)?;
+    let mut profile = state
+        .store
+        .get(&macro_id)
+        .ok_or_else(|| format!("macro '{macro_id}' was not found"))?;
+    let version = state.kept.find_version(&macro_id, &version_id)?;
+    keep_version(&state, &profile)?;
+    profile.steps = version.steps;
+    let conditions = version
+        .conditions
+        .map_or_else(|| visual::Plan::empty(windows_key(&macro_id)), |plan| *plan);
+    save_with_conditions_locked(&state, profile, conditions)
+}
+
+fn drop_conditions_of_removed_steps(state: &AppState, saved: &MacroProfile) -> Result<(), String> {
+    let mut plan = windows_conditions(state, &saved.id)?;
+    let before = plan.rules.len();
+    plan.rules.retain(|rule| {
+        saved
+            .steps
+            .iter()
+            .any(|step| step.id() == rule.before_step_id)
+    });
+    if plan.rules.len() == before {
+        return Ok(());
+    }
+    state.visual_store.save(plan)
+}
+
+fn keep_version(state: &AppState, profile: &MacroProfile) -> Result<(), String> {
+    if profile.steps.is_empty() {
+        return Ok(());
+    }
+    let conditions = windows_conditions(state, &profile.id)?;
+    state
+        .kept
+        .keep_version(&profile.id, profile.steps.clone(), conditions)
 }
 
 #[tauri::command]
@@ -1373,6 +1620,9 @@ fn start_recording(
             error,
         ));
     }
+    state
+        .recording_ended_by_stop_keys
+        .store(false, Ordering::SeqCst);
     *state.recording_profile.lock() = Some(macro_profile.clone());
     *state.recording_edit.lock() = Some(recording_edit.clone());
     *state.recording_trigger_baseline.lock() = Some(trigger_baseline.clone());
@@ -1487,8 +1737,29 @@ fn finish_recording(
     let recording_edit = state.recording_edit.lock().clone().ok_or_else(|| {
         "recording edit context is unavailable; discard the recording".to_string()
     })?;
-    macro_profile.steps =
-        apply_recording_edit(macro_profile.steps, captured_steps, &recording_edit)?;
+    let captured_steps = if state.recording_ended_by_stop_keys.load(Ordering::SeqCst) {
+        recording_tail::without_stop_keys(captured_steps)
+    } else {
+        captured_steps
+    };
+    // An empty recording must not replace anything.
+    if !captured_steps.is_empty() {
+        if recording_edit.replaces_steps() {
+            keep_version(&state, &macro_profile).map_err(|error| {
+                format!("the recording was not saved yet, because the steps it replaces could not be kept: {error}")
+            })?;
+        }
+        // The first recording of a macro plays in the window it was made in.
+        if macro_profile.steps.is_empty()
+            && matches!(macro_profile.target, model::TargetSpec::Global)
+        {
+            if let Some(target) = platform::recorded_window(&state.recorder) {
+                macro_profile.target = target;
+            }
+        }
+        macro_profile.steps =
+            apply_recording_edit(macro_profile.steps, captured_steps, &recording_edit)?;
+    }
 
     let emergency_commit = state.emergency_commit_gate.lock();
     if let Err(error) = ensure_emergency_command_current(expected_emergency_generation, &state) {
@@ -1496,6 +1767,12 @@ fn finish_recording(
         return Err(error);
     }
     let save_result = state.store.save(macro_profile);
+    let conditions_result = match &save_result {
+        Ok(saved) if recording_edit.replaces_steps() => {
+            drop_conditions_of_removed_steps(&state, saved)
+        }
+        _ => Ok(()),
+    };
     let activation_result = match &save_result {
         Ok(_) => state.triggers.activate_preflighted(),
         Err(_) => Ok(()),
@@ -1508,7 +1785,10 @@ fn finish_recording(
             *state.recording_profile.lock() = None;
             *state.recording_edit.lock() = None;
             *state.recording_trigger_baseline.lock() = None;
-            Ok(saved)
+            // Playback refuses conditions without their step, so this is safe.
+            conditions_result.map(|()| saved).map_err(|error| {
+                format!("recording was saved, but the checks of the replaced steps could not be removed: {error}")
+            })
         }
         (Ok(_), Err(error)) => Err(format!(
             "recording was saved, but macro triggers could not be activated: {error}"
@@ -1526,6 +1806,7 @@ fn discard_recording(state: State<'_, AppState>) -> Result<RecordingStatus, Stri
         .lock()
         .clone()
         .ok_or_else(|| "recording trigger baseline is unavailable".to_string())?;
+    let keep_result = keep_thrown_away_recording(&state);
     platform::discard_recording(&state.recorder)?;
     let preview_result = state.recording_previews.stop_and_wait();
     let interruption_result = state.recording_interruptions.stop_and_wait();
@@ -1544,7 +1825,12 @@ fn discard_recording(state: State<'_, AppState>) -> Result<RecordingStatus, Stri
     let restoration_result = restoration_result.map_err(|error| {
         format!("recording was discarded, but persisted triggers could not be restored: {error}")
     });
-    combine_cleanup_results([preview_result, interruption_result, restoration_result])?;
+    combine_cleanup_results([
+        keep_result,
+        preview_result,
+        interruption_result,
+        restoration_result,
+    ])?;
     Ok(RecordingStatus {
         active: false,
         macro_id: None,
@@ -1554,6 +1840,39 @@ fn discard_recording(state: State<'_, AppState>) -> Result<RecordingStatus, Stri
         edit: None,
         interrupted_reason: None,
     })
+}
+
+fn keep_thrown_away_recording(state: &AppState) -> Result<(), String> {
+    let Some(profile) = state.recording_profile.lock().clone() else {
+        return Ok(());
+    };
+    // Throwing away also has to work when the recording cannot be read.
+    let Ok(steps) = platform::recorder_session_id(&state.recorder)
+        .ok_or_else(|| "recording is not active".to_string())
+        .and_then(|session| platform::capture_recording(&state.recorder, &profile.id, &session))
+    else {
+        return Ok(());
+    };
+    if steps.is_empty() {
+        return Ok(());
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    let conditions = visual::Plan::empty(windows_key(&id));
+    let recording = MacroProfile {
+        id,
+        name: "Thrown-away recording".into(),
+        target: platform::recorded_window(&state.recorder).unwrap_or(model::TargetSpec::Global),
+        trigger: TriggerSpec::Manual,
+        playback: model::PlaybackConfig::default(),
+        notes: String::new(),
+        steps,
+        ..profile
+    };
+    state
+        .kept
+        .keep_removed(kept_macros::RemovedKind::Recording, recording, conditions)
+        .map(|_| ())
+        .map_err(|error| format!("recording was discarded, but no copy could be kept: {error}"))
 }
 
 #[tauri::command]
@@ -1680,6 +1999,17 @@ fn pause_macro(app: AppHandle, state: State<'_, AppState>) -> Result<PlaybackSta
         return state.final_candidate.toggle_pause();
     }
     Ok(state.playback.toggle_pause(&app))
+}
+
+/// Brings the chosen window back to the front, so that a waiting run goes on.
+#[tauri::command]
+fn carry_on_macro(state: State<'_, AppState>) -> Result<PlaybackStatus, String> {
+    Ok(state.playback.carry_on())
+}
+
+#[tauri::command]
+fn playback_progress(state: State<'_, AppState>) -> Result<run_watch::RunProgress, String> {
+    Ok(state.playback.progress())
 }
 
 #[tauri::command]
@@ -2014,7 +2344,9 @@ fn classify_recording_safety_capture(
         SafetyStopCause::RecordingDiscontinuity(_) => {
             RecordingSafetyCaptureDisposition::CleanupFailed
         }
-        SafetyStopCause::PermissionLoss(_) if capture_succeeded && backend_has_retained_draft => {
+        SafetyStopCause::PermissionLoss(_) | SafetyStopCause::EmergencyHotkey
+            if capture_succeeded && backend_has_retained_draft =>
+        {
             RecordingSafetyCaptureDisposition::Retained
         }
         _ => RecordingSafetyCaptureDisposition::Discard,
@@ -2061,10 +2393,17 @@ fn spawn_safety_stop_thread(
             }
             let recording_profile = recording.profile.lock().clone();
             let shared_recording_owned = recording_profile.is_some();
+            // The stop keys finish a recording and keep it, like the other causes.
             let retain_draft = matches!(
                 &request.cause,
-                SafetyStopCause::PermissionLoss(_) | SafetyStopCause::RecordingDiscontinuity(_)
+                SafetyStopCause::EmergencyHotkey
+                    | SafetyStopCause::PermissionLoss(_)
+                    | SafetyStopCause::RecordingDiscontinuity(_)
             ) && shared_recording_owned;
+            // They are not in a recording that had already ended.
+            let ends_capture = retain_draft
+                && matches!(request.cause, SafetyStopCause::EmergencyHotkey)
+                && !platform::recorder_has_retained_draft(&recording.recorder);
             let (
                 shared_recording_stopped,
                 shared_recording_draft_retained,
@@ -2089,6 +2428,9 @@ fn spawn_safety_stop_thread(
                 );
                 match disposition {
                     RecordingSafetyCaptureDisposition::Retained => {
+                        if ends_capture {
+                            recording.ended_by_stop_keys.store(true, Ordering::SeqCst);
+                        }
                         if let Err(capture_error) = capture_result {
                             let _ = app.emit(
                                 "error",
@@ -2126,9 +2468,7 @@ fn spawn_safety_stop_thread(
                         });
                         let _ = app.emit(
                             "error",
-                            format!(
-                                "permission loss could not retain the recording draft: {capture_error}"
-                            ),
+                            format!("the recording could not be kept: {capture_error}"),
                         );
                         match platform::discard_recording(&recording.recorder) {
                             Ok(backend_stopped) => (
@@ -2141,9 +2481,7 @@ fn spawn_safety_stop_thread(
                             Err(discard_error) => {
                                 let _ = app.emit(
                                     "error",
-                                    format!(
-                                        "permission-loss recording cleanup failed: {discard_error}"
-                                    ),
+                                    format!("recording cleanup failed: {discard_error}"),
                                 );
                                 (false, false, preview_error, interruption_error, None)
                             }
@@ -2237,6 +2575,7 @@ fn spawn_safety_stop_thread(
                             hotkey: DEFAULT_EMERGENCY_STOP_HOTKEY.to_string(),
                             generation: request.generation,
                             recording_stopped,
+                            recording_draft_retained,
                             trigger_restoration_error,
                             playback: playback_status,
                         },
@@ -2614,6 +2953,7 @@ pub fn run() {
             let state = AppState::new(
                 store,
                 visual_store,
+                kept_macros::KeptMacros::new(data_dir.join("kept-macros.json")),
                 data_dir.join("schedules-paused"),
                 app.handle().clone(),
             )
@@ -2650,12 +2990,19 @@ pub fn run() {
             schema_v2_upgrade_status,
             restore_pre_v2_backup,
             save_macro,
+            save_macro_with_conditions,
             delete_macro,
+            list_removed_macros,
+            restore_removed_macro,
+            list_macro_versions,
+            restore_macro_version,
             start_recording,
             finish_recording,
             discard_recording,
             play_macro,
             pause_macro,
+            carry_on_macro,
+            playback_progress,
             stop_macro,
             retry_input_cleanup,
             report_renderer_ready,
@@ -2994,6 +3341,17 @@ mod tests {
         assert_eq!(
             classify_recording_safety_capture(&permission_loss, true, true),
             RecordingSafetyCaptureDisposition::Retained
+        );
+
+        // The stop keys end a recording and keep it.
+        let stop_keys = SafetyStopCause::EmergencyHotkey;
+        assert_eq!(
+            classify_recording_safety_capture(&stop_keys, true, true),
+            RecordingSafetyCaptureDisposition::Retained
+        );
+        assert_eq!(
+            classify_recording_safety_capture(&stop_keys, false, true),
+            RecordingSafetyCaptureDisposition::Discard
         );
     }
 

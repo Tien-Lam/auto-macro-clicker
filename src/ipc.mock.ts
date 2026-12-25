@@ -14,6 +14,8 @@ import {
   validateSchemaV2ImportForMock,
 } from "./schema-v2-import-validation";
 import { playbackAvailability, recordingAvailability } from "./capability-policy";
+import { reportedEvents } from "./app/walk";
+import { hypotheticalOutcomes, simulateMacroPreview, type HypotheticalOutcome } from "./macro-preview";
 import { runConflict, runSettingsError } from "./run-settings";
 import { parseShortcut, shortcutIdentity } from "./shortcut";
 import { schemaV2U32 } from "./types";
@@ -33,12 +35,19 @@ import type {
   InputStep,
   MacroImportInspection,
   MacroProfile,
+  MacroVersion,
   PlaybackStatus,
   PlatformCapabilitySnapshot,
   PlatformSafetyStopStatus,
   RecordingEvent,
   RecordingEdit,
   RecordingStatus,
+  RemovedMacro,
+  RestoredMacro,
+  RunEnded,
+  RunEvent,
+  RunOutcome,
+  RunProgress,
   SchemaV2RestoreResult,
   SchemaV2UpgradeStatus,
   ScreenPickMode,
@@ -258,6 +267,14 @@ let mockRecordingProfile: MacroProfile | null = null;
 let mockRecordingSessionId: string | null = null;
 let mockRecordingPreview: InputStep[] = [];
 let mockRecordingEdit: RecordingEdit | null = null;
+/** Set once a stop ended the recording but kept what it holds. */
+let mockRecordingInterrupted: string | null = null;
+/** Deleted macros and thrown-away recordings, newest first. */
+let mockRemoved: Array<{ summary: RemovedMacro; profile: MacroProfile | null; raw: string | null; plan: unknown }> = [];
+const mockVersions = new Map<string, Array<{ summary: MacroVersion; steps: InputStep[]; plan: unknown }>>();
+let mockProgress: RunProgress = {
+  macroId: null, runId: 0, startsInMs: null, completedRuns: 0, events: [], stepCounts: {},
+};
 let mockFinalCandidateRecording: FinalCandidateRecordingStatus = {
   active: false,
   draftRetained: false,
@@ -285,6 +302,7 @@ if (mockPersistRecordingAcrossReloadEnabled()) {
 }
 let mockEmergencyGeneration = 0;
 let mockEmergencyStopPending = false;
+let mockEmergencyStopFired = false;
 let mockTriggerRevision = 1;
 let mockTriggerHealth: TriggerHealthStatus = {
   revision: mockTriggerRevision,
@@ -306,9 +324,8 @@ let mockStoreUsesV2 =
   new URLSearchParams(window.location.search).has("mockSchemaV2NoBackup") ||
   mockInactiveSchemaV2.length > 0;
 let mockBackupAvailable = mockSchemaV2UpgradeEnabled;
-let mockPlaybackRunId = 0;
 let mockPlatformSafetyStopTriggered = false;
-let mockPlaybackIdleTimer: number | null = null;
+let mockPlaybackTimer: number | null = null;
 let mockCapabilityRevision = 0;
 let mockCleanupVerified = !new URLSearchParams(window.location.search).has(
   "mockCleanupUnverified",
@@ -434,32 +451,20 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
   const emergencyStopDuringStartRecording =
     command === "start_recording" && mockEmergencyStopDuringStartRecordingEnabled();
   const emergencyStopDuringRecordingFinalization =
-    command === "finish_recording" &&
+    !mockEmergencyStopFired && command === "finish_recording" &&
     (mockEmergencyStopDuringStopRecordingErrorFirstEnabled() ||
       mockEmergencyStopDuringPlaybackSaveEnabled());
   const emergencyStopDuringPlaybackSave =
-    command === "save_macro" && mockEmergencyStopDuringPlaybackSaveEnabled();
+    !mockEmergencyStopFired && command === "save_macro" && mockEmergencyStopDuringPlaybackSaveEnabled();
 
   if (
     emergencyStopDuringStartRecording ||
     emergencyStopDuringRecordingFinalization ||
     emergencyStopDuringPlaybackSave
   ) {
+    mockEmergencyStopFired = true;
     window.setTimeout(() => {
-      const recordingWasActive = mockRecording;
-      mockRecording = false;
-      mockRecordingMacroId = null;
-      mockRecordingProfile = null;
-      mockRecordingSessionId = null;
-      mockRecordingPreview = [];
-      mockRecordingEdit = null;
-      persistMockRecordingProfile();
-      emitMockEmergencyStop(
-        emergencyStopDuringStartRecording ||
-          emergencyStopDuringRecordingFinalization ||
-          recordingWasActive,
-        mockPlayback,
-      );
+      emitMockEmergencyStop(emergencyStopDuringStartRecording || mockRecording, mockPlayback);
     }, mockEmergencyStopDuringStopRecordingErrorFirstEnabled() ? 160 : 40);
   }
 
@@ -568,9 +573,7 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       if(mockQuery.has("mockScreenCaptureDenied")) throw new Error("Screen Recording permission is required");
       const rect=args?.rect as {width:number;height:number};
       if(!Number.isInteger(rect.width)||!Number.isInteger(rect.height)||rect.width<1||rect.height<1||rect.width*rect.height>262144)throw new Error("Reference area exceeds limits");
-      const bytes=new Uint8Array(rect.width*rect.height*4);for(let i=0;i<bytes.length;i+=4){bytes[i]=100;bytes[i+1]=100;bytes[i+2]=100;bytes[i+3]=255;}
-      let binary="";for(const byte of bytes)binary+=String.fromCharCode(byte);
-      return {width:rect.width,height:rect.height,rgbaBase64:btoa(binary)} as VisualReference as T;
+      return mockPicture(rect.width, rect.height) as T;
     }
     case "test_visual_condition": {
       assertCurrentEmergencyGeneration(args);
@@ -595,6 +598,7 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       const selections: Record<ScreenPickMode, ScreenSelection> = {
         point: { kind: "point", x: -1200, y: 340 },
         area: { kind: "area", rect: { x: -1200, y: 340, width: 80, height: 40 } },
+        picture: { kind: "picture", rect: { x: -1200, y: 340, width: 80, height: 40 }, reference: mockPicture(80, 40) },
         color: { kind: "color", x: -1200, y: 340, red: 12, green: 200, blue: 90 },
       };
       const selection = selections[args?.mode as ScreenPickMode];
@@ -795,6 +799,10 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
         mockFinalCandidateRecording = { ...mockFinalCandidateRecording, macroProfile: null, steps: [] };
       }
       if (command === "delete_macos_macro") {
+        const { steps } = JSON.parse(stored.raw) as InspectedSchemaV2MacroProfile;
+        if (steps.length) {
+          mockRemoved.unshift({ profile: null, raw: stored.raw, plan: null, summary: { id: crypto.randomUUID(), kind: "macro", platform: "macos", name: stored.name, stepCount: steps.length, removedAtMs: Date.now() } });
+        }
         mockInactiveSchemaV2.splice(index, 1);
         return { removed: true, warning: null } as T;
       }
@@ -834,6 +842,7 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       if (!mockPreV2Macros) {
         throw new Error("protected pre-v2 backup is unavailable; the active store is unchanged");
       }
+      for (const macro of mockMacros) if (macro.steps.length) keepMockRemoved("macro", macro);
       mockMacros = structuredClone(mockPreV2Macros);
       mockInactiveSchemaV2 = [];
       mockStoreUsesV2 = false;
@@ -844,6 +853,54 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
         triggerWarning: null,
       } satisfies SchemaV2RestoreResult as T;
     }
+    case "save_macro_with_conditions": {
+      if (mockPlayback.state !== "idle" || mockRecording) throw new Error("Stop recording and playback first");
+      const macroProfile = args?.macroProfile as MacroProfile;
+      const plan = parseVisualPlan(args?.plan);
+      if (plan.key.platform !== "windows" || plan.key.macroId !== macroProfile.id) throw new Error("the conditions belong to another macro");
+      const saved = await mockInvoke<MacroProfile>("save_macro", { macroProfile });
+      writeMockPlan(saved.id, storedVisualPlan(plan));
+      return saved as T;
+    }
+    case "list_removed_macros":
+      return structuredClone(mockRemoved.map(({ summary }) => summary)) as T;
+    case "restore_removed_macro": {
+      if (mockPlayback.state !== "idle" || mockRecording) throw new Error("Stop recording and playback first");
+      const kept = mockRemoved.find(({ summary }) => summary.id === args?.id);
+      if (!kept) throw new Error("this macro can no longer be brought back");
+      mockRemoved = mockRemoved.filter((item) => item !== kept);
+      if (!kept.profile) {
+        const imported = await mockInvoke<{ id: string }>("import_schema_v2", { raw: kept.raw });
+        return { platform: "macos", id: imported.id, triggerRemoved: false } satisfies RestoredMacro as T;
+      }
+      const profile = structuredClone(kept.profile);
+      if (mockMacros.some((macro) => macro.id === profile.id)) profile.id = crypto.randomUUID();
+      const triggerRemoved = profile.trigger.kind !== "manual" && mockMacros.some((macro) => JSON.stringify(macro.trigger) === JSON.stringify(profile.trigger));
+      if (triggerRemoved) profile.trigger = { kind: "manual" };
+      mockMacros.unshift(profile);
+      persistMockMacros();
+      if (kept.plan) writeMockPlan(profile.id, { ...(kept.plan as object), key: { platform: "windows", macroId: profile.id } });
+      emitMockTriggerStatuses();
+      return { platform: "windows", id: profile.id, triggerRemoved } satisfies RestoredMacro as T;
+    }
+    case "list_macro_versions":
+      return structuredClone((mockVersions.get(args?.macroId as string) ?? []).map(({ summary }) => summary)) as T;
+    case "restore_macro_version": {
+      const macro = mockMacros.find((item) => item.id === args?.macroId);
+      const version = mockVersions.get(args?.macroId as string)?.find(({ summary }) => summary.id === args?.versionId);
+      if (!macro || !version) throw new Error("these earlier steps are no longer kept");
+      keepMockVersion(macro);
+      macro.steps = structuredClone(version.steps);
+      macro.updatedAt = new Date().toISOString();
+      writeMockPlan(macro.id, version.plan);
+      persistMockMacros();
+      return structuredClone(macro) as T;
+    }
+    case "playback_progress":
+      return structuredClone(mockProgress) as T;
+    case "carry_on_macro":
+      if (mockPlayback.state === "waiting" && mockMacros.find(({ id }) => id === mockPlayback.macroId)?.target.kind === "window") setMockPlayback("running");
+      return mockPlayback as T;
     case "save_macro": {
       if (mockRecording) {
         throw new Error("stop or discard the active recording before changing macros");
@@ -873,7 +930,10 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
         throw new Error("stop or discard the active recording before changing macros");
       }
       const id = args?.id as string;
+      if (mockPlayback.macroId === id) throw new Error("this macro is running; stop it before you delete it");
       const before = mockMacros.length;
+      const deleted = mockMacros.find((item) => item.id === id);
+      if (deleted?.steps.length) keepMockRemoved("macro", deleted);
       mockMacros = mockMacros.filter((item) => item.id !== id);
       const removed = mockMacros.length !== before;
       persistMockMacros();
@@ -946,11 +1006,21 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       if (!mockRecording || !macroProfile || macroProfile.id !== mockRecordingMacroId) {
         throw new Error("recording profile is unavailable; discard the recording");
       }
-      const next = {
+      const captured = mockQuery.has("mockEmptyRecording") ? [] : mockRecordedSteps();
+      if (captured.length && mockRecordingEdit?.kind !== "insert") keepMockVersion(macroProfile);
+      const next: MacroProfile = {
         ...macroProfile,
-        steps: applyMockRecordingEdit(macroProfile.steps, mockRecordedSteps(), mockRecordingEdit),
+        steps: captured.length
+          ? applyMockRecordingEdit(macroProfile.steps, captured, mockRecordingEdit)
+          : macroProfile.steps,
         updatedAt: new Date().toISOString(),
       };
+      if (captured.length && !macroProfile.steps.length && macroProfile.target.kind === "global") {
+        next.target = { kind: "window", hwnd: 1001, processId: 4242, exeName: "notepad.exe", exePath: "C:\\Windows\\System32\\notepad.exe", processStartedAt: "133700000000000001", title: "Untitled - Notepad" };
+      }
+      const plan = readMockPlan(next.id);
+      const kept = plan.rules.filter((rule) => next.steps.some((step) => step.id === rule.beforeStepId));
+      if (kept.length < plan.rules.length) writeMockPlan(next.id, storedVisualPlan({ ...plan, rules: kept }));
       const index = mockMacros.findIndex((item) => item.id === next.id);
       if (index >= 0) {
         mockMacros[index] = next;
@@ -964,11 +1034,19 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       mockRecordingSessionId = null;
       mockRecordingPreview = [];
       mockRecordingEdit = null;
+      mockRecordingInterrupted = null;
       persistMockRecordingProfile();
       emitMockTriggerStatuses();
       return structuredClone(next) as T;
     }
     case "discard_recording":
+      if (mockRecordingProfile && mockRecordingPreview.length) {
+        keepMockRemoved("recording", {
+          ...mockRecordingProfile, id: crypto.randomUUID(), name: "Thrown-away recording",
+          steps: structuredClone(mockRecordingPreview), trigger: { kind: "manual" },
+        });
+      }
+      mockRecordingInterrupted = null;
       mockRecording = false;
       mockRecordingMacroId = null;
       mockRecordingProfile = null;
@@ -1000,6 +1078,7 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
           (mockRecordingActiveHydrationEnabled() ? "mock-hydrated-recording" : null),
         steps: structuredClone(mockRecordingPreview),
         ...(mockRecordingEdit === null ? {} : { edit: mockRecordingEdit }),
+        ...(mockRecordingInterrupted === null ? {} : { interruptedReason: mockRecordingInterrupted }),
       } satisfies RecordingStatus;
       return status as T;
     }
@@ -1018,89 +1097,39 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       if (mockRecording) {
         throw new Error("stop or discard the active recording before playback");
       }
-      clearMockPlaybackIdleTimer();
-      mockPlaybackRunId += 1;
-      const runId = mockPlaybackRunId;
-      mockPlayback = { state: "running", macroId: args?.id as string };
-      emitMock("playback:state", mockPlayback);
+      const id = args?.id as string;
+      startMockRun(profile, id);
 
       if (
         mockPlatformSafetyStopDuringPlaybackEnabled() &&
         !mockPlatformSafetyStopTriggered
       ) {
         mockPlatformSafetyStopTriggered = true;
-        window.setTimeout(() => {
-          if (runId !== mockPlaybackRunId) return;
-          emitMockPlatformSafetyStop();
-        }, 200);
-        return mockPlayback as T;
-      }
-
-      if (mockEmergencyStopDuringPlaybackRunEnabled()) {
-        window.setTimeout(() => {
-          if (runId !== mockPlaybackRunId) return;
-          mockPlayback = { state: "stopping", macroId: args?.id as string };
-          emitMock("playback:state", mockPlayback);
-          emitMockEmergencyStop(false, mockPlayback);
-        }, 40);
-        mockPlaybackIdleTimer = window.setTimeout(() => {
-          if (runId !== mockPlaybackRunId) return;
-          mockPlayback = { state: "idle", macroId: null };
-          emitMock("playback:state", mockPlayback);
-          mockPlaybackIdleTimer = null;
-        }, 80);
-        return mockPlayback as T;
-      }
-
-      if (mockShouldFailPlayback(args?.id as string)) {
-        emitMock(
-          "error",
+        window.setTimeout(emitMockPlatformSafetyStop, 200);
+      } else if (mockEmergencyStopDuringPlaybackRunEnabled()) {
+        window.setTimeout(pressMockStopKeys, 40);
+      } else if (mockShouldFailPlayback(id)) {
+        window.setTimeout(() => endMockRun(
+          "failed",
           "Target focus failed for Elevated Admin Tool (admin-tool.exe): Windows did not allow focus transfer. Windows may block focus changes for elevated, secure-desktop, or inactive apps. Bring the target to the foreground manually, use matching privileges with a normal target, and run again. Background input is not supported.",
-        );
-        mockPlaybackIdleTimer = window.setTimeout(() => {
-          if (runId !== mockPlaybackRunId) return;
-          mockPlayback = { state: "idle", macroId: null };
-          emitMock("playback:state", mockPlayback);
-          mockPlaybackIdleTimer = null;
-        }, 80);
-        return mockPlayback as T;
+        ), 80);
       }
-
-      // Only a stop ends this run.
-      if (profile?.playback.runUntilStopped && !profile.playback.durationMs) return mockPlayback as T;
-
-      mockPlaybackIdleTimer = window.setTimeout(() => {
-        if (runId !== mockPlaybackRunId) return;
-        mockPlayback = { state: "idle", macroId: null };
-        emitMock("playback:state", mockPlayback);
-        mockPlaybackIdleTimer = null;
-      }, 900);
       return mockPlayback as T;
     }
     case "pause_macro":
-      mockPlayback = {
-        ...mockPlayback,
-        state: mockPlayback.state === "paused" ? "running" : "paused",
-      };
-      emitMock("playback:state", mockPlayback);
+      if (mockPlayback.state !== "idle") setMockPlayback(mockPlayback.state === "paused" ? "running" : "paused");
       return mockPlayback as T;
     case "stop_macro":
       {
-        clearMockPlaybackIdleTimer();
-        mockPlaybackRunId += 1;
+        const { macroId } = mockPlayback;
         if (new URLSearchParams(window.location.search).has("mockCleanupFailsOnStop")) {
+          clearMockPlaybackTimer();
           mockCleanupVerified = false;
-          mockPlayback = { state: "stopping", macroId: mockPlayback.macroId };
-          emitMock("playback:state", mockPlayback);
+          setMockPlayback("stopping");
           return mockPlayback as T;
         }
-        const staleStoppingResponse: PlaybackStatus = {
-          state: "stopping",
-          macroId: mockPlayback.macroId,
-        };
-        mockPlayback = { state: "idle", macroId: null };
-        emitMock("playback:state", mockPlayback);
-        return staleStoppingResponse as T;
+        endMockRun("stopped");
+        return { state: "stopping", macroId } satisfies PlaybackStatus as T;
       }
     case "playback_status":
       if (mockStalePlaybackHydrationEnabled()) {
@@ -1623,14 +1652,108 @@ function requestMockTriggerRun(macroId: string, source: string): void {
 
 function endMockTriggerRun(): void {
   mockTriggerRun = null;
-  if (mockPlayback.state === "idle") return;
-  clearMockPlaybackIdleTimer();
-  mockPlaybackRunId += 1;
-  mockPlayback = { state: "idle", macroId: null };
+  endMockRun("stopped");
+}
+
+function readMockPlan(macroId: string) {
+  const raw = localStorage.getItem(`amc-visual:windows:${macroId}`);
+  return parseVisualPlan(raw ? JSON.parse(raw) : { schemaVersion: 2, key: { platform: "windows", macroId }, rules: [] });
+}
+
+function writeMockPlan(macroId: string, plan: unknown): void {
+  localStorage.setItem(`amc-visual:windows:${macroId}`, JSON.stringify(plan));
+}
+
+function keepMockRemoved(kind: RemovedMacro["kind"], profile: MacroProfile): void {
+  mockRemoved.unshift({
+    profile: structuredClone(profile), raw: null, plan: storedVisualPlan(readMockPlan(profile.id)),
+    summary: { id: crypto.randomUUID(), kind, platform: "windows", name: profile.name, stepCount: profile.steps.length, removedAtMs: Date.now() },
+  });
+}
+
+function keepMockVersion(profile: MacroProfile): void {
+  if (!profile.steps.length) return;
+  mockVersions.set(profile.id, [{
+    steps: structuredClone(profile.steps), plan: storedVisualPlan(readMockPlan(profile.id)),
+    summary: { id: crypto.randomUUID(), savedAtMs: Date.now(), stepCount: profile.steps.length },
+  }, ...(mockVersions.get(profile.id) ?? [])]);
+}
+
+function setMockPlayback(state: PlaybackStatus["state"]): void {
+  mockPlayback = { state, macroId: state === "idle" ? null : mockPlayback.macroId };
   emitMock("playback:state", mockPlayback);
 }
 
-/** Browser tests call these three in place of native keys and timers. */
+/** The steps in the order a run reaches them, with every check found. */
+function mockRunEvents(profile: MacroProfile): RunEvent[] {
+  const plan = readMockPlan(profile.id);
+  const choices: Record<string, HypotheticalOutcome> = {};
+  for (const rule of plan.rules) {
+    if (rule.enabled && rule.detector.kind !== "variable") choices[rule.id] = hypotheticalOutcomes(rule)[0];
+  }
+  return reportedEvents(simulateMacroPreview(profile, plan, choices).events, profile.steps).map(({ event: _, ...reported }) => reported);
+}
+
+/** A pretend run: one event at a time, so that tests and people can follow it. */
+function startMockRun(profile: MacroProfile | undefined, macroId: string): void {
+  clearMockPlaybackTimer();
+  const events = profile ? mockRunEvents(profile) : [];
+  const stepMs = Number(mockQuery.get("mockRunStepMs") ?? 60);
+  const startsAt = Date.now() + (profile?.playback.initialDelayMs ?? 0);
+  mockPlayback = { state: "running", macroId };
+  mockProgress = { macroId, runId: mockProgress.runId + 1, startsInMs: startsAt - Date.now(), completedRuns: 0, events: [], stepCounts: {} };
+  emitMock("playback:state", mockPlayback);
+  let next = 0;
+  mockPlaybackTimer = window.setInterval(() => {
+    if (mockPlayback.state !== "running") return;
+    const left = startsAt - Date.now();
+    mockProgress = { ...mockProgress, startsInMs: left > 0 ? left : null };
+    if (left > 0) return;
+    const event = events[next++];
+    if (!event) {
+      if (!profile?.playback.runUntilStopped || !events.length) return endMockRun("finished");
+      next = 0;
+      mockProgress = { ...mockProgress, completedRuns: mockProgress.completedRuns + 1 };
+      return;
+    }
+    const { stepCounts } = mockProgress;
+    mockProgress = {
+      ...mockProgress,
+      completedRuns: Math.max(mockProgress.completedRuns, event.run - 1),
+      events: [...mockProgress.events, event].slice(-60),
+      stepCounts: event.kind === "check" ? stepCounts : { ...stepCounts, [event.stepId]: (stepCounts[event.stepId] ?? 0) + 1 },
+    };
+  }, stepMs);
+}
+
+function endMockRun(outcome: RunOutcome, error: string | null = null): void {
+  if (mockPlayback.state === "idle") return;
+  clearMockPlaybackTimer();
+  const macro = mockMacros.find(({ id }) => id === mockPlayback.macroId);
+  if (outcome === "finished") mockProgress = { ...mockProgress, completedRuns: Math.max(1, macro?.playback.repeatCount ?? 1) };
+  emitMock("playback:ended", { outcome, error, inputsReleased: true, progress: structuredClone(mockProgress) } satisfies RunEnded);
+  setMockPlayback("idle");
+}
+
+/** A gray picture, as if it were on the screen. */
+function mockPicture(width: number, height: number): VisualReference {
+  return { width, height, rgbaBase64: btoa(String.fromCharCode(100, 100, 100, 255).repeat(width * height)) };
+}
+
+/** The user looks at this app during a run. */
+export function lookAtAppDuringMockRun(): void {
+  if (mockPlayback.state === "running") setMockPlayback("waiting");
+}
+
+/** The emergency stop keys, which work from any app. */
+export function pressMockStopKeys(): void {
+  const { state } = mockPlayback;
+  if (state !== "idle") setMockPlayback("stopping");
+  emitMockEmergencyStop(mockRecording, mockPlayback);
+  if (state !== "idle") window.setTimeout(() => endMockRun("stopped"), 40);
+}
+
+/** Browser tests call these in place of native keys and timers. */
 export function pressMockTrigger(macroId: string): void {
   const trigger = mockMacros.find((macro) => macro.id === macroId)?.trigger;
   if (trigger?.kind !== "hotkey" && trigger?.kind !== "gamepadButton") return;
@@ -1730,6 +1853,11 @@ function emitMockEmergencyStop(
 ): void {
   mockEmergencyStopPending = true;
   mockEmergencyGeneration += 1;
+  // What was recorded so far is kept, and the app then finishes it.
+  const recordingDraftRetained = mockRecording;
+  if (recordingDraftRetained) {
+    mockRecordingInterrupted = "you pressed the stop keys";
+  }
   const triggerRestorationError =
     recordingStopped && mockEmergencyTriggerRestoreFailureEnabled()
       ? "recording was discarded by emergency stop, but persisted triggers could not be restored: mock refresh failure"
@@ -1743,6 +1871,7 @@ function emitMockEmergencyStop(
     hotkey: emergencyStopHotkey,
     generation: mockEmergencyGeneration,
     recordingStopped,
+    recordingDraftRetained,
     triggerRestorationError,
     playback,
   } satisfies EmergencyStopStatus);
@@ -1754,10 +1883,7 @@ function emitMockPlatformSafetyStop(): void {
   const recordingStopped = mockRecording;
   mockEmergencyStopPending = true;
   mockEmergencyGeneration += 1;
-  clearMockPlaybackIdleTimer();
-  mockPlaybackRunId += 1;
-  mockPlayback = { state: "idle", macroId: null };
-  emitMock("playback:state", mockPlayback);
+  endMockRun("stopped");
   mockRecording = false;
   mockRecordingMacroId = null;
   mockRecordingProfile = null;
@@ -1789,10 +1915,7 @@ function emitMockPlatformSafetyStop(): void {
 function emitMockPermissionLoss(): void {
   mockEmergencyStopPending = true;
   mockEmergencyGeneration += 1;
-  clearMockPlaybackIdleTimer();
-  mockPlaybackRunId += 1;
-  mockPlayback = { state: "idle", macroId: null };
-  emitMock("playback:state", mockPlayback);
+  endMockRun("stopped");
   emitMock("platform-safety-stop:fired", {
     reason: "macOS permission became unavailable: Input Monitoring permission is not granted",
     generation: mockEmergencyGeneration,
@@ -1825,6 +1948,7 @@ function schedulePostSignalTriggerDuringEmergencyStop(): void {
         hotkey: emergencyStopHotkey,
         generation: mockEmergencyGeneration,
         recordingStopped: false,
+        recordingDraftRetained: false,
         triggerRestorationError: null,
         playback: mockPlayback,
       } satisfies EmergencyStopStatus);
@@ -1864,10 +1988,10 @@ function queueMockStaleTrigger(source: string): void {
   publishMockTriggerHealth(true, null);
 }
 
-function clearMockPlaybackIdleTimer() {
-  if (mockPlaybackIdleTimer !== null) {
-    window.clearTimeout(mockPlaybackIdleTimer);
-    mockPlaybackIdleTimer = null;
+function clearMockPlaybackTimer() {
+  if (mockPlaybackTimer !== null) {
+    window.clearInterval(mockPlaybackTimer);
+    mockPlaybackTimer = null;
   }
 }
 
@@ -2000,19 +2124,12 @@ function mockRecordedSteps(): InputStep[] {
 }
 
 function scheduleMockRecordingPreview(sessionId: string): void {
-  const delay = new URLSearchParams(window.location.search).has("mockDelayedRecordingPreview")
-    ? 500
-    : 0;
-  if (delay === 0) return;
-  window.setTimeout(() => {
-    const step = mockRecordedSteps()[0];
-    if (mockRecording && mockRecordingSessionId === sessionId) {
-      mockRecordingPreview.push(step);
-      persistMockRecordingProfile();
-    }
-    emitMock("recording:event", {
-      sessionId,
-      step,
-    } satisfies RecordingEvent);
-  }, delay);
+  if (mockQuery.has("mockEmptyRecording")) return;
+  const steps = mockRecordedSteps();
+  steps.forEach((step, index) => window.setTimeout(() => {
+    if (!mockRecording || mockRecordingSessionId !== sessionId || mockRecordingInterrupted) return;
+    mockRecordingPreview.push(step);
+    persistMockRecordingProfile();
+    emitMock("recording:event", { sessionId, step } satisfies RecordingEvent);
+  }, 300 + index * 200));
 }

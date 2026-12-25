@@ -1,0 +1,33 @@
+import { storedRecoveryDraft, type RecoveryEntry } from "../session-recovery";
+import { useApp } from "./app-context";
+import { plural, quoted } from "./words";
+import { downloadFile } from "./workspace";
+
+const KINDS: Record<RecoveryEntry["kind"], string> = {
+  configuration: "its settings", timeline: "its steps", step: "one step", visual: "its checks", macos: "the whole macro",
+};
+const exportDraft = (entry: RecoveryEntry) => downloadFile(JSON.stringify(storedRecoveryDraft(entry.draft), null, 2), "recovered-change.json");
+
+/** Changes that were not saved when the app ended, with one offer for each macro. */
+export function RecoveryNotes() {
+  const { recovery, store } = useApp();
+  const groups = new Map<string, RecoveryEntry[]>();
+  for (const entry of recovery.pending) groups.set(entry.sourceId, [...(groups.get(entry.sourceId) ?? []), entry]);
+  const conflicts = [...recovery.active.values()].filter(({ conflict }) => conflict);
+  return <>
+    {recovery.warning && <p className="note" role="alert">{recovery.warning}</p>}
+    {[...groups].map(([sourceId, entries]) => {
+      const name = store.macro(sourceId)?.name ?? (entries.some(({ kind }) => kind === "visual") ? "A macro" : entries[0].label);
+      return <section key={sourceId} className="note ok" aria-label={`Unsaved change to ${name}`}>
+        <p><b>{plural(entries.length, "change")} to {quoted(name)} {entries.length === 1 ? "was" : "were"} not saved</b> ({entries.map(({ kind }) => KINDS[kind]).join(", ")}). The app was shut down in the middle. Bringing it back does not start anything.</p>
+        <button type="button" className="b" disabled={store.locked} onClick={() => void (async () => { for (const { id } of entries) await recovery.restore(id); })()}>Bring it back</button>
+        <button type="button" className="q" onClick={() => entries.forEach(({ id }) => recovery.discard(id))}>Throw it away</button>
+      </section>;
+    })}
+    {conflicts.map(({ entry, conflict }) => <section key={entry.id} className="note" role="alert">
+      <p><b>A change to {quoted(entry.label)} can’t be put back.</b> {conflict} You can still save it to a file.</p>
+      <button type="button" className="b" onClick={() => exportDraft(entry)}>Export it</button>
+      <button type="button" className="q" onClick={() => recovery.discard(entry.id)}>Throw it away</button>
+    </section>)}
+  </>;
+}

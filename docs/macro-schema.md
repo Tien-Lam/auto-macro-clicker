@@ -26,11 +26,10 @@ restore that macro or the entry cannot be read by this version.
 Pausing during evaluation invalidates the match and aborts that run; it cannot
 be reused after resume. A `variable` or `chance` rule without `wait` looks at nothing that can
 change, so pausing there only pauses. Start a new run to evaluate the current screen again.
-Unsaved condition drafts and pending capture results stay attached to their
-original platform/macro throughout the app session, including workspace switches.
-They still require an explicit Save conditions action before playback. Device-local
-session recovery offers an explicit Restore or Discard after a restart; restoration
-does not save conditions or authorize native work. Preview commands carry the caller's emergency
+The renderer saves the steps and their conditions together, so conditions never point
+at steps that are not saved yet. The editor for Mac macros still keeps condition drafts
+until its explicit Save conditions action. Session recovery after a restart is described
+[below](#unsaved-session-recovery) and never authorizes native work. Preview commands carry the caller's emergency
 generation; stale commands and operations interrupted by shutdown are cancelled.
 
 Each entry has its own version. In version 1, which 1.1.0 writes, every rule is an
@@ -216,10 +215,9 @@ macro/guard transaction.
 ## Unsaved session recovery
 
 Recovery snapshots are versioned, bounded device-local renderer data, not macro
-store entries. Restore and Discard are explicit. Restored configuration, local
-Mac drafts, and visual conditions remain unsaved; restoring them
-never registers triggers, restores native target authorization, or resumes an
-input session. Source revisions and saved companion plans are checked first.
+store entries. Restore and Discard are explicit. Restored changes to a Windows macro
+are saved like any other change; restored local Mac drafts remain unsaved. Restoring
+never restores native target authorization or resumes an input session. Source revisions and saved companion plans are checked first.
 Changed or missing sources produce detached export-only recovery rather than
 overwriting the current store. Invalid, corrupt, or future recovery data is
 preserved with a visible warning; new drafts remain session-only in that case.

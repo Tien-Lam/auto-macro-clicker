@@ -105,6 +105,12 @@ impl ActiveLoops {
         *passes_left = passes_left.saturating_sub(1);
         (*passes_left > 0).then_some(item.start + 1)
     }
+    /// The pass that each loop is in and its number of passes, outermost first.
+    pub fn passes(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        self.0
+            .iter()
+            .map(|(item, passes_left)| (item.count.saturating_sub(*passes_left) + 1, item.count))
+    }
     /// The end of the innermost loop around the current step.
     pub fn innermost_end(&self) -> Option<usize> {
         self.0.last().map(|(item, _)| item.end)

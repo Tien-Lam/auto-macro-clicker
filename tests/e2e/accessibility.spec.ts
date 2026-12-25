@@ -1,222 +1,177 @@
-import { AxeBuilder } from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
+import type { VisualRule } from "../../src/visual-conditions";
+import { button, checks, click, expectAccessible, expectFits, macro, macroRow, MINIMUM_SIZE, NOTEPAD, open, openMacro, openWith, steps, strip, THEMES, wait } from "./helpers";
 
-const WCAG_22_AA_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
+const chance: VisualRule = { id: "chance", beforeStepId: "in", enabled: true, detector: { kind: "chance", percent: 50 }, onMatch: { kind: "exitLoop" }, onMismatch: { kind: "jump", stepId: "last" } };
+const words: VisualRule = { id: "words", beforeStepId: "click", enabled: true, detector: { kind: "text", scope: { kind: "window" }, text: "Next page with a rather long name", wholeWords: true }, wait: { until: "match", timeoutMs: 10_000, intervalMs: 250, onTimeout: { kind: "stop" } }, onMatch: { kind: "continue" }, onMismatch: { kind: "stop" }, storeAs: "seen" };
+const library = () => [
+  macro("full", "Full example", [
+    click("click"), { type: "typeText", id: "text", enabled: true, delayMs: 200, text: "Hello there" }, { type: "keyPress", id: "key", enabled: true, delayMs: 0, vk: 83, scanCode: 0, extended: false, label: "S", modifiers: ["ctrl"] },
+    { type: "loopStart", id: "loop", enabled: true, delayMs: 0, count: 5 }, { type: "setVariable", id: "in", enabled: true, delayMs: 0, name: "n", change: { kind: "add", amount: 1 } }, wait("last", 1_000), { type: "loopEnd", id: "end", enabled: true, delayMs: 0 },
+    { type: "wheel", id: "wheel", enabled: false, delayMs: 0, x: 1, y: 2, delta: -120 }, wait("w1"), wait("w2"),
+  ], { target: NOTEPAD, trigger: { kind: "hotkey", combo: "F7", mode: "toggle" } }),
+  macro("gone", "A macro with a very long name that has to share its row with a button and a star", [wait("g")], { target: { ...NOTEPAD, hwnd: 7, title: "A window that was closed" } }),
+  macro("slow", "Long wait", [wait("s", 5_000)]),
+];
+const start = (page: Page, query = "") => openWith(page, library(), { full: [chance, words] }, query);
 
-async function assertNoAutomatedWcagViolations(page: Page, state: string) {
-  const results = await new AxeBuilder({ page }).withTags(WCAG_22_AA_TAGS).analyze();
-  const violations = results.violations.map((violation) => ({
-    id: violation.id,
-    impact: violation.impact,
-    help: violation.help,
-    nodes: violation.nodes.map((node) => ({
-      targets: node.target.map(String),
-      summary: node.failureSummary,
-    })),
-  }));
-  expect(violations, `${state} must pass the automated WCAG 2.2 AA ruleset`).toEqual([]);
-}
-
-async function openAddStep(page: Page, location: string) {
-  await page.getByRole("button", { name: `Place insertion cursor ${location}` }).click();
-  await page.getByRole("button", { name: `Add step ${location}` }).click();
-}
-
-async function auditDarkFormControlContrast(page: Page) {
-  return page.evaluate(() => {
-    const channels = (color: string) =>
-      (color.match(/[\d.]+/g) ?? []).slice(0, 3).map(Number) as [number, number, number];
-    const luminance = (color: string) => {
-      const values = channels(color).map((value) => {
-        const normalized = value / 255;
-        return normalized <= 0.03928
-          ? normalized / 12.92
-          : ((normalized + 0.055) / 1.055) ** 2.4;
-      });
-      return 0.2126 * values[0] + 0.7152 * values[1] + 0.0722 * values[2];
-    };
-    const contrast = (foreground: string, background: string) => {
-      const first = luminance(foreground);
-      const second = luminance(background);
-      return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
-    };
-    const effectiveBackground = (element: Element) => {
-      let current: Element | null = element;
-      while (current) {
-        const color = getComputedStyle(current).backgroundColor;
-        const values = color.match(/[\d.]+/g)?.map(Number) ?? [];
-        if (values.length === 3 || (values.length >= 4 && values[3] > 0)) return color;
-        current = current.parentElement;
-      }
-      return getComputedStyle(document.documentElement).backgroundColor;
-    };
-
-    const selects = Array.from(document.querySelectorAll("select")).map((select) => {
-      const style = getComputedStyle(select);
-      return {
-        colorScheme: style.colorScheme,
-        contrast: contrast(style.color, effectiveBackground(select)),
-        options: Array.from(select.options).map((option) => {
-          const optionStyle = getComputedStyle(option);
-          return {
-            background: optionStyle.backgroundColor,
-            colorScheme: optionStyle.colorScheme,
-            contrast: contrast(optionStyle.color, optionStyle.backgroundColor),
-          };
-        }),
-      };
-    });
-
-    const formControlFailures = Array.from(document.querySelectorAll("input, select, textarea"))
-      .filter((element): element is HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement => {
-        if (!(element instanceof HTMLElement) || element.offsetParent === null) return false;
-        return !(element instanceof HTMLInputElement && ["checkbox", "file"].includes(element.type));
-      })
-      .flatMap((element) => {
-        const style = getComputedStyle(element);
-        const ratio = contrast(style.color, effectiveBackground(element));
-        return ratio >= 4.5 ? [] : [{ tag: element.tagName, ratio, color: style.color }];
-      });
-
-    return { selects, formControlFailures };
-  });
-}
-
-test.describe("WCAG 2.2 AA accessibility gate", () => {
+for (const theme of THEMES) test.describe(theme, () => {
   test.beforeEach(async ({ page }) => {
-    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.setViewportSize(MINIMUM_SIZE);
+    await page.addInitScript((value) => localStorage.setItem("auto-macro-clicker-theme", value), theme);
+  });
+  const audit = async (page: Page, state: string) => { await expectAccessible(page, state); await expectFits(page, state); };
+
+  test("home, files, ready and import", async ({ page }) => {
+    test.slow();
+    await start(page, "&mockSchedulesPaused=1&mockEmergencyStopUnavailable=1&mockForeignSchemaV2=1");
+    await audit(page, "home with everything wrong");
+    await button(page, "Not ready").click();
+    await audit(page, "not ready");
+    await button(page, "Your macros").click();
+    await button(page, "Files and settings").click();
+    await audit(page, "files and settings");
+    await button(page, "Your macros").click();
+    await button(page, "Import a file").click();
+    await audit(page, "import");
+    await page.keyboard.press("Escape");
+    await macroRow(page, "MacBook editing macro").click();
+    await audit(page, "a macro that can only be looked at");
   });
 
-  test("audits the default workspace in light, dark, and OLED themes", async ({ page }) => {
-    await page.goto("/");
-    await page.getByRole("heading", { name: "Demo text click" }).waitFor();
-    await assertNoAutomatedWcagViolations(page, "default light workspace");
-
-    await page.getByRole("button", { name: "Use dark theme" }).click();
-    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-    await page.waitForTimeout(200);
-    await assertNoAutomatedWcagViolations(page, "default dark workspace");
-
-    await page.getByRole("button", { name: "Use OLED theme" }).click();
-    await expect(page.locator("html")).toHaveAttribute("data-theme", "oled");
-    await page.waitForTimeout(200);
-    await assertNoAutomatedWcagViolations(page, "default OLED workspace");
+  test("the steps and every dialog", async ({ page }) => {
+    test.slow();
+    await start(page);
+    await openMacro(page, "Full example");
+    await audit(page, "steps");
+    await page.getByLabel("Find a step").fill("wait");
+    await audit(page, "steps found");
+    await page.getByLabel("Find a step").fill("");
+    for (const name of ["Add a step", "Record"]) {
+      await button(page, name).click();
+      await audit(page, name);
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+    }
+    await button(page, "Select").click();
+    await steps(page).nth(0).click();
+    await steps(page).nth(1).click();
+    await audit(page, "steps selected");
+    await button(page, "Change waits").click();
+    await audit(page, "change waits");
+    await page.keyboard.press("Escape");
+    await button(page, "Done selecting").click();
+    await button(page, "Walk through").click();
+    await audit(page, "walk through");
   });
 
-  test("audits dialogs and every native dropdown variant in OLED mode", async ({ page }) => {
-    await page.goto("/");
-    await page.getByRole("button", { name: "Use dark theme" }).click();
-    await page.getByRole("button", { name: "Use OLED theme" }).click();
-    await page.getByRole("button", { name: "Gamepad" }).click();
-    await openAddStep(page, "before step 1");
-    await page.getByLabel("Step type").selectOption("mouseDown");
-
-    await assertNoAutomatedWcagViolations(page, "OLED add-step dialog and configured inspector");
-    const audit = await auditDarkFormControlContrast(page);
-
-    expect(audit.selects.length).toBeGreaterThanOrEqual(5);
-    expect(audit.selects.every((select) => select.colorScheme === "dark" && select.contrast >= 4.5)).toBe(true);
-    expect(
-      audit.selects.every((select) =>
-        select.options.every((option) =>
-          option.colorScheme === "dark" &&
-          option.contrast >= 4.5 &&
-          option.background !== "rgb(255, 255, 255)"
-        )
-      ),
-    ).toBe(true);
-    expect(audit.formControlFailures).toEqual([]);
+  test("the panels of steps and checks", async ({ page }) => {
+    test.slow();
+    await start(page);
+    await openMacro(page, "Full example");
+    for (const at of [0, 1, 2, 3, 4]) {
+      await steps(page).nth(at).click();
+      await audit(page, `step ${at + 1}`);
+    }
+    for (const at of [0, 1]) {
+      await checks(page).nth(at).click();
+      await audit(page, `check ${at + 1}`);
+    }
   });
 
-  test("audits selected-window policy guidance at the minimum Windows layout in every theme", async ({ page }) => {
-    await page.setViewportSize({ width: 1040, height: 680 });
-    await page.goto("/");
-    await page.getByRole("combobox", { name: "Target window" }).selectOption("1001");
-    await expect(page.locator("#target-playback-policy")).toBeVisible();
-    await assertNoAutomatedWcagViolations(page, "selected-window light guidance");
-    await page.getByRole("button", { name: "Use dark theme" }).click();
-    await assertNoAutomatedWcagViolations(page, "selected-window dark guidance");
-    await page.getByRole("button", { name: "Use OLED theme" }).click();
-    await assertNoAutomatedWcagViolations(page, "selected-window OLED guidance");
+  test("the words, triggers and the clicker", async ({ page }) => {
+    test.slow();
+    await start(page);
+    await openMacro(page, "Full example");
+    await page.locator("#word-trigger").click();
+    for (const kind of ["A keyboard shortcut", "A gamepad button", "The clock"]) {
+      await button(page, kind).click();
+      await audit(page, kind);
+    }
+    for (const word of ["window", "runs"]) {
+      await page.locator(`#word-${word}`).click();
+      await audit(page, word);
+    }
+    await button(page, "Back to your macros").click();
+    await button(page, "Click for me").click();
+    await audit(page, "clicker");
+    await page.locator("#word-where").click();
+    await button(page, "Always the same spot").click();
+    await audit(page, "clicker place");
   });
 
-  test("audits empty, recording, and error presentation states", async ({ page }) => {
-    // Keep creation asynchronous so the audit cannot accidentally measure the
-    // previous macro or straddle the shared save lock's disabled/enabled states.
-    await page.goto("/?mockProfileMutationDelayMs=750");
-    await page.getByTitle("Create macro").click();
-    await expect(page.getByRole("heading", { name: "Macro 2", exact: true })).toBeVisible();
-    await expect(page.getByLabel("Name", { exact: true })).toHaveValue("Macro 2");
-    await expect(page.getByLabel("Name", { exact: true })).toBeEnabled();
-    await expect(page.locator(".timeline-empty")).toContainText("add the first step");
-    await assertNoAutomatedWcagViolations(page, "empty macro workspace");
-
-    await page.getByRole("button", { name: "Record", exact: true }).click();
-    await expect(page.getByRole("button", { name: "Stop Rec", exact: true })).toBeEnabled();
-    await expect(page.getByRole("button", { name: "Discard", exact: true })).toBeEnabled();
-    await assertNoAutomatedWcagViolations(page, "active recording workspace");
-    await page.getByRole("button", { name: "Discard", exact: true }).click();
-
-    await page.goto("/?mockHotkeyRegistrationFailure=1");
-    await page.getByRole("alert").waitFor();
-    await assertNoAutomatedWcagViolations(page, "persistent error presentation");
-
-    await page.goto("/?mockSchemaV2Upgrade=1");
-    await page.getByRole("region", { name: "Schema v2 recovery" }).waitFor();
-    await assertNoAutomatedWcagViolations(page, "schema v2 recovery presentation");
-
-    await page.goto("/?mockForeignSchemaV2=1");
-    await page.getByRole("button", {
-      name: "MacBook editing macro, inactive schema v2 macos macro",
-    }).click();
-    await page.getByRole("heading", { name: "MacBook editing macro" }).waitFor();
-    await assertNoAutomatedWcagViolations(page, "inactive schema v2 presentation");
+  test("running, paused, stopped and recording", async ({ page }) => {
+    test.slow();
+    await start(page, "&mockRunStepMs=20000");
+    await button(page, "Start Long wait").click();
+    await expect(strip(page)).toContainText("is running");
+    await audit(page, "running");
+    await strip(page).getByRole("button", { name: /^Pause/ }).click();
+    await expect(strip(page)).toContainText("paused");
+    await audit(page, "paused");
+    await macroRow(page, "Long wait").click();
+    await audit(page, "the macro that is paused");
+    await strip(page).getByRole("button", { name: /^Stop/ }).click();
+    await expect(strip(page)).toContainText("stopped");
+    await audit(page, "stopped");
+    await button(page, "Back to your macros").click();
+    await button(page, "Record what I do").click();
+    await expect(button(page, "Finish the recording and keep it")).toBeEnabled();
+    await audit(page, "recording");
   });
+});
 
-  test("audits permission, target recovery, playback, and cleanup recovery states", async ({
-    page,
-  }) => {
-    await page.goto(
-      "/?mockPlatform=macos&mockRecordingNotGranted=1&mockInputPostingNotGranted=1&mockTargetControlNotGranted=1&mockCapabilityRequestDelayMs=750",
-    );
-    await page.getByRole("button", { name: "Record", exact: true }).click();
-    await page.locator(".native-state.requestPending").waitFor();
-    await assertNoAutomatedWcagViolations(page, "permission request-pending state");
-    await page.getByRole("button", { name: "Run", exact: true }).click();
-    await page.getByRole("button", { name: "Open Input Monitoring settings" }).waitFor();
-    await assertNoAutomatedWcagViolations(page, "permission remediation state");
+test("dialogs keep the focus, close with Escape and give it back", async ({ page }) => {
+  await start(page);
+  await openMacro(page, "Full example");
+  const opener = button(page, "Add a step");
+  await expect(opener).toBeEnabled();
+  await opener.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("dialog")).toBeVisible();
+  for (let press = 0; press < 30; press += 1) {
+    await page.keyboard.press("Tab");
+    expect(await page.evaluate(() => document.activeElement === document.body || Boolean(document.activeElement?.closest("[role=dialog], dialog"))), `Tab ${press + 1}`).toBe(true);
+  }
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(opener).toBeFocused();
+});
 
-    await page.goto(
-      "/?mockPlatform=macos&mockForeignSchemaV2=1&mockMacTargets=1&mockTargetControlNotGranted=1&mockCapabilityRequestDelayMs=500",
-    );
-    await page.getByRole("button", {
-      name: "MacBook editing macro, inactive schema v2 macos macro",
-    }).click();
-    await page.getByRole("button", { name: "Request Target control access" }).click();
-    await page.locator(".native-state.requestPending").waitFor();
-    await assertNoAutomatedWcagViolations(page, "inactive Mac first-run permission state");
-    await page.getByRole("button", { name: "Open Accessibility settings" }).waitFor();
-    await assertNoAutomatedWcagViolations(page, "inactive Mac settings remediation state");
+test("a macro is made, changed, started and stopped with the keyboard alone", async ({ page }) => {
+  await open(page, "?mockRunStepMs=20000");
+  await button(page, "Build one step by step").press("Enter");
+  await button(page, "Add a step").press("Enter");
+  await button(page, "Wait").press("Enter");
+  await expect(page.locator("#side-title")).toBeFocused();
+  await page.getByLabel("Seconds", { exact: true }).fill("30");
+  await button(page, "Done").press("Enter");
+  await expect(steps(page).first()).toBeFocused();
+  await steps(page).first().press("Enter");
+  await expect(page.locator("#side-title")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(steps(page).first()).toBeFocused();
+  await button(page, "Start").press("Enter");
+  await expect(strip(page)).toContainText("is running");
+  await strip(page).getByRole("button", { name: /^Stop/ }).press("Enter");
+  await expect(strip(page)).toContainText("stopped");
+});
 
-    await page.goto(
-      "/?mockPlatform=macos&mockForeignSchemaV2=1&mockMacTargets=1&mockTargetSelectionFailure=staleTarget",
-    );
-    await page.getByRole("button", {
-      name: "MacBook editing macro, inactive schema v2 macos macro",
-    }).click();
-    const target = page.getByRole("combobox", { name: "Mac target window" });
-    const value = await target.locator("option", { hasText: "Editor · Window 1" }).getAttribute("value");
-    await target.selectOption(value!);
-    await page.getByRole("alert").waitFor();
-    await assertNoAutomatedWcagViolations(page, "typed stale-target recovery state");
+test("up and down go from step to step", async ({ page }) => {
+  await start(page);
+  await openMacro(page, "Full example");
+  await steps(page).nth(3).focus();
+  await page.keyboard.press("ArrowUp");
+  await expect(steps(page).nth(2)).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(steps(page).nth(3)).toBeFocused();
+});
 
-    await page.goto("/");
-    await page.getByRole("button", { name: "Run", exact: true }).click();
-    await expect(page.locator(".status-bar")).toContainText("Playback: running");
-    await assertNoAutomatedWcagViolations(page, "active playback state");
-
-    await page.goto("/?mockPlatform=macos&mockCleanupUnverified=1");
-    await page.getByRole("button", { name: "Retry native status" }).waitFor();
-    await assertNoAutomatedWcagViolations(page, "cleanup-unverified recovery state");
-  });
+test("larger text and larger windows keep every control in reach", async ({ page }) => {
+  await start(page);
+  await openMacro(page, "Full example");
+  for (const size of [{ width: 1040, height: 680 }, { width: 1260, height: 820 }, { width: 1920, height: 1080 }, { width: 780, height: 510 }]) {
+    await page.setViewportSize(size);
+    await expectFits(page, `${size.width} by ${size.height}`);
+  }
 });

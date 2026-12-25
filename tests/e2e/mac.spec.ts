@@ -1,0 +1,273 @@
+import { expect, test, type Page } from "@playwright/test";
+import { button, chooseFile, download, expectAccessible, expectFits, macroRow, MINIMUM_SIZE, open, THEMES, toast } from "./helpers";
+
+const MAC = "?mockPlatform=macos&mockForeignSchemaV2=1&mockMacTargets=1";
+const EDITING = "MacBook editing macro";
+const MAC_MACRO = {
+  schemaVersion: 2, platform: "macos", id: "from-another-mac", name: "From another Mac", target: { kind: "global", platform: "macos" }, trigger: { kind: "manual" },
+  playback: { repeatCount: 1, durationMs: null, initialDelayMs: 0, repeatDelayMs: 0, timingMode: "recorded", fixedStepDelayMs: 40 },
+  steps: [{ type: "wait", id: "wait", enabled: true, delayMs: 0, durationMs: 25 }], notes: "", createdAt: "2026-08-19T00:00:00Z", updatedAt: "2026-08-19T00:00:00Z",
+};
+const target = (page: Page) => page.getByRole("combobox", { name: "Mac target window" });
+const rows = (page: Page) => page.locator(".schema-v2-row");
+async function openMac(page: Page, extra = "") {
+  await open(page, `${MAC}${extra}`);
+  await macroRow(page, EDITING).click();
+  await expect(rows(page)).not.toHaveCount(0);
+}
+async function chooseEditor(page: Page): Promise<string> {
+  const id = await target(page).locator("option", { hasText: "Editor · Window 1" }).getAttribute("value");
+  await target(page).selectOption(id!);
+  return id!;
+}
+const exported = async (page: Page, name: "Export draft" | "Export unchanged") => JSON.parse((await download(page, () => button(page, name).click())).raw);
+const saysRunning = (page: Page) => expect(page.getByRole("region", { name: "What is happening now" })).toContainText("is running");
+
+test("the first screen uses Mac words and offers only what a Mac can do", async ({ page }) => {
+  await open(page, MAC);
+  await expect(page.locator(".page")).toContainText("Control+Option+Escape stops everything");
+  await expect(page.locator("body")).not.toContainText("Ctrl+Alt+Esc");
+  await expect(page.getByRole("button", { name: /^Click for me/ })).toHaveCount(0);
+  await expect(button(page, "Record what I do")).toBeEnabled();
+});
+
+test("a new macro is made, recorded and started", async ({ page }) => {
+  await open(page, "?mockPlatform=macos&mockMacTargets=1&mockLocalDevelopment=1");
+  await button(page, "Record what I do").click();
+  const run = button(page, "Run");
+  await expect(run).toBeDisabled();
+  await chooseEditor(page);
+  await button(page, "Record").click();
+  await expect(button(page, "Your macros")).toBeDisabled();
+  await button(page, "Stop recording").click();
+  await expect(run).toBeEnabled();
+  await run.click();
+  await saysRunning(page);
+});
+
+test("a deleted macro can be brought back", async ({ page }) => {
+  await open(page, "?mockPlatform=macos&mockMacTargets=1&mockLocalDevelopment=1");
+  await chooseFile(page, "mac.json", JSON.stringify(MAC_MACRO));
+  await button(page, "Bring in 1 macro").click();
+  await expect(rows(page)).toHaveCount(1);
+  await expect(button(page, "Delete")).toBeEnabled();
+  await button(page, "Delete").click();
+  await toast(page).getByRole("button", { name: "Bring it back" }).click();
+  await expect(page.getByRole("heading", { name: "From another Mac", level: 1 })).toBeVisible();
+  await expect(rows(page)).toHaveCount(1);
+});
+
+test("a window is chosen from names without paths, and keys are changed by code", async ({ page }) => {
+  await openMac(page);
+  expect(await chooseEditor(page)).toMatch(/^macos-target:[0-9a-f]{64}$/);
+  await expect(page.locator("body")).not.toContainText("/Applications/");
+  await page.getByText("Advanced native identity").click();
+  await expect(button(page, "Edit draft key code")).toBeEnabled();
+  await button(page, "Edit draft key code").press("Enter");
+  await page.getByLabel("Mac key code").fill("65536");
+  await button(page, "Apply to draft").press("Enter");
+  await expect(page.getByRole("alert")).toContainText("whole number from 0 to 65535");
+  await page.getByLabel("Mac key code").fill("12");
+  await button(page, "Apply to draft").press("Enter");
+  await expect(rows(page).first()).toContainText("Mac key code 12");
+  const draft = await exported(page, "Export draft");
+  expect(draft.steps[0].key.keyCode).toBe(12);
+  expect(draft.target.kind).toBe("window");
+});
+
+test("steps are copied, duplicated, undone and redone without touching what is stored", async ({ page }) => {
+  await openMac(page);
+  const count = await rows(page).count();
+  await button(page, "Copy draft input").click();
+  await button(page, "Paste draft input").click();
+  await button(page, "Duplicate draft input").click();
+  await expect(rows(page)).toHaveCount(count + 2);
+  await button(page, "Undo draft timeline edit").focus();
+  await page.keyboard.press("Control+z");
+  await expect(rows(page)).toHaveCount(count + 1);
+  await page.keyboard.press("Control+Shift+z");
+  await expect(rows(page)).toHaveCount(count + 2);
+  expect(new Set((await exported(page, "Export draft")).steps.map(({ id }: { id: string }) => id)).size).toBe(count + 2);
+  expect((await exported(page, "Export unchanged")).steps).toHaveLength(count);
+});
+
+test("all waits change at once, and undo keeps the chosen window", async ({ page }) => {
+  await openMac(page);
+  await button(page, "Draft bulk timing").click();
+  await page.getByLabel("Apply to all draft steps").check();
+  await page.getByLabel("Draft timing operation").selectOption("set");
+  await page.getByLabel("Draft timing milliseconds").fill("25");
+  await button(page, "Apply draft timing").click();
+  const waits = async () => (await exported(page, "Export draft")).steps.map((step: { type: string; delayMs: number; durationMs?: number }) => step.type === "wait" ? step.durationMs : step.delayMs);
+  expect(new Set(await waits())).toEqual(new Set([25]));
+  const id = await chooseEditor(page);
+  await button(page, "Undo draft timeline edit").click();
+  await expect(target(page)).toHaveValue(id);
+  expect(new Set(await waits())).not.toEqual(new Set([25]));
+});
+
+test("a macro is renamed and saved with its star and window, then deleted", async ({ page }) => {
+  await open(page, `${MAC}&mockLocalDevelopment=1`);
+  await button(page, `Favorite: ${EDITING}`).click();
+  await macroRow(page, EDITING).click();
+  const save = button(page, "Save");
+  await expect(save).toBeDisabled();
+  const id = await chooseEditor(page);
+  await button(page, "Record").click();
+  await expect(button(page, "Duplicate draft input")).toBeDisabled();
+  await button(page, "Stop recording").click();
+  await page.getByLabel("Macro name").fill(" ");
+  await expect(save).toBeDisabled();
+  await page.getByLabel("Macro name").fill("Renamed macro");
+  await save.click();
+  await expect(toast(page)).toContainText("Renamed macro saved");
+  await expect(target(page)).toHaveValue(id);
+  await expect(button(page, "Run")).toBeEnabled();
+  await button(page, "Your macros").click();
+  await expect(button(page, "Favorite: Renamed macro")).toHaveAttribute("aria-pressed", "true");
+  await expect(macroRow(page, EDITING)).toHaveCount(0);
+  await macroRow(page, "Renamed macro").click();
+  await button(page, "Delete").click();
+  await expect(macroRow(page, "Renamed macro")).toHaveCount(0);
+});
+
+test("a build for testing says so, and starts only in the chosen window", async ({ page }) => {
+  await openMac(page, "&mockFinalCandidate=1");
+  await expect(page.getByText("Undistributed Final Phase validation candidate")).toBeVisible();
+  await expect(page.getByText(/Global playback remains unavailable/)).toBeVisible();
+  await expect(button(page, "Run")).toBeDisabled();
+  await chooseEditor(page);
+  await button(page, "Run").click();
+  await saysRunning(page);
+  await openMac(page, "&mockLocalDevelopment=1");
+  await expect(page.getByText(/This build is not release evidence/)).toBeVisible();
+});
+
+test("a permission is asked for once, then its setting can be opened", async ({ page }) => {
+  await openMac(page, "&mockTargetControlNotGranted=1&mockCapabilityRequestDelayMs=300");
+  await expect(target(page)).toBeDisabled();
+  await button(page, "Request Target control access").click();
+  await expect(page.locator(".native-state.requestPending")).toContainText("Target control");
+  const settings = button(page, "Open Accessibility settings");
+  await settings.press("Enter");
+  await expect(settings).toBeFocused();
+  await expect(target(page)).toBeDisabled();
+});
+
+test("a second permission keeps the way to the first refused one", async ({ page }) => {
+  await openMac(page, "&mockRecordingNotGranted=1&mockTargetControlNotGranted=1&mockCapabilityRequestDelayMs=300");
+  await button(page, "Request Recording access").click();
+  const settings = button(page, "Open Input Monitoring settings");
+  await expect(settings).toBeVisible();
+  await button(page, "Request Target control access").click();
+  await expect(page.locator(".native-state.requestPending")).toHaveCount(1);
+  await expect(button(page, "Open Accessibility settings")).toBeVisible();
+  await expect(settings).toBeVisible();
+});
+
+test("the ready page lists the permissions with where to turn them on", async ({ page }) => {
+  await open(page, `${MAC}&mockRecordingNotGranted=1&mockTargetControlNotGranted=1&mockGrantRecordingAfterRequest=1`);
+  await page.getByRole("button", { name: /^Not ready|^Something needs you/ }).click();
+  await expect(page.getByText(/Turn it on under Input Monitoring/)).toBeVisible();
+  await button(page, "Ask for it: Record what you do").click();
+  await expect(button(page, "Ask for it: Record what you do")).toHaveCount(0);
+  await button(page, "Ask for it: Bring the right window to the front").click();
+  await expect(button(page, "Open this setting: Bring the right window to the front")).toBeVisible();
+});
+
+test("every reason why a window cannot be used is told, and no other window is taken instead", async ({ page }) => {
+  test.slow();
+  const reasons = {
+    staleTarget: "Saved target is stale", missingTarget: "Target is missing", ambiguousTarget: "Target identity is ambiguous", focusRefused: "refused exact-window focus",
+    permissionLost: "Accessibility permission was lost", protectedDestination: "destination is protected", unsupported: "selection is unsupported", backendError: "native target backend failed",
+  };
+  for (const [reason, message] of Object.entries(reasons)) {
+    await openMac(page, `&mockTargetSelectionFailure=${reason}`);
+    await chooseEditor(page);
+    await expect(page.getByRole("alert")).toContainText(message);
+    await expect(target(page)).toBeFocused();
+    await expect(target(page)).toHaveValue("");
+    await expect(target(page).locator("option", { hasText: /Global/i })).toHaveCount(0);
+  }
+});
+
+test("a window choice ends with the session, and failures are shown in full", async ({ page }) => {
+  await openMac(page, "&mockSessionTransitionAfterTargetSelection=1");
+  await chooseEditor(page);
+  await expect(page.getByRole("alert")).toContainText("invalidated by a permission or session transition");
+  await expect(target(page)).toHaveValue("");
+  await openMac(page, "&mockTargetRefreshFailure=1");
+  await button(page, "Refresh Mac targets").click();
+  await expect(page.getByRole("alert")).toContainText("Target refresh failed.");
+});
+
+test("an answer for one macro never lands in another", async ({ page }) => {
+  await openMac(page, "&mockMultipleForeignSchemaV2=1&mockTargetSelectionDelayMs=600");
+  await chooseEditor(page);
+  await button(page, "Your macros").click();
+  await macroRow(page, "MacBook review macro").click();
+  await expect(target(page)).toBeEnabled();
+  await page.waitForTimeout(700);
+  await expect(target(page)).toHaveValue("");
+  await expect(button(page, "Export draft")).toBeDisabled();
+});
+
+test("a draft survives leaving the page and a restart, but not its window", async ({ page }) => {
+  await openMac(page, "&mockFinalCandidate=1");
+  const count = await rows(page).count();
+  await button(page, "Duplicate draft input").click();
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("auto-macro-clicker-session-recovery") ?? "")).toContain("macos");
+  await button(page, "Your macros").click();
+  await macroRow(page, EDITING).click();
+  await expect(rows(page)).toHaveCount(count + 1);
+  await page.reload();
+  await page.getByRole("region", { name: `Unsaved change to ${EDITING}` }).getByRole("button", { name: "Bring it back" }).click();
+  if (await macroRow(page, EDITING).isVisible()) await macroRow(page, EDITING).click();
+  await expect(rows(page)).toHaveCount(count + 1);
+  await expect(target(page)).toHaveValue("");
+  await expect(button(page, "Run")).toBeDisabled();
+});
+
+test("checks of a Mac macro ask for the screen only on request and are saved with their own button", async ({ page }) => {
+  await openMac(page, "&mockScreenCaptureDenied=1");
+  await page.getByText("Checks (0)").click();
+  await expect(page.getByRole("button", { name: /Pick .* on the screen/ })).toHaveCount(0);
+  await expect(page.getByText(/Screen Recording/)).toHaveCount(0);
+  await button(page, "Allow looking at the screen").click();
+  await expect(page.getByText(/Turn it on under Screen Recording/)).toBeVisible();
+  await button(page, "A picture").click();
+  await expect(page.getByRole("alert")).toContainText("Screen Recording");
+  await button(page, "Chance").click();
+  await page.getByLabel("Chance in %").fill("84");
+  await button(page, "Save checks").click();
+  await expect(page.getByText("Checks saved.")).toBeVisible();
+});
+
+test("a check that is not saved yet stays when the page is left", async ({ page }) => {
+  await openMac(page);
+  await page.getByText("Checks (0)").click();
+  await button(page, "Chance").click();
+  await page.getByLabel("Chance in %").fill("84");
+  await button(page, "Your macros").click();
+  await macroRow(page, EDITING).click();
+  await page.getByText("Checks (1)").click();
+  await expect(page.getByLabel("Chance in %")).toHaveValue("84");
+  await expect(button(page, "Save checks")).toBeEnabled();
+});
+
+for (const theme of THEMES) test(`fits and is accessible at the smallest size in ${theme}`, async ({ page }) => {
+  test.slow();
+  await page.setViewportSize(MINIMUM_SIZE);
+  await page.addInitScript((value) => localStorage.setItem("auto-macro-clicker-theme", value), theme);
+  await open(page, `${MAC}&mockLocalDevelopment=1&mockRecordingNotGranted=1`);
+  await expectAccessible(page, "home on a Mac");
+  await expectFits(page, "home on a Mac");
+  await macroRow(page, EDITING).click();
+  await button(page, "Draft bulk timing").click();
+  await page.getByLabel("Apply to all draft steps").check();
+  await button(page, "Apply draft timing").scrollIntoViewIfNeeded();
+  await expect(button(page, "Apply draft timing")).toBeInViewport();
+  await expect(button(page, "Record")).toBeInViewport();
+  await expectAccessible(page, "a Mac macro");
+  await expectFits(page, "a Mac macro");
+});

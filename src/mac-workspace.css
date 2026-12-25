@@ -1,0 +1,301 @@
+/*
+ * The editor for macros made on a Mac. It keeps its own layout for now, with the
+ * colors and controls of the rest of the app.
+ */
+.mac-room {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+}
+
+.mac-room .main-panel,
+.mac-room .inspector {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px 18px 150px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.mac-room .inspector {
+  border-left: 1.5px solid var(--line);
+}
+
+.mac-room .inactive-workspace {
+  padding: 16px 18px;
+  display: grid;
+  gap: 14px;
+  justify-items: start;
+  align-content: start;
+}
+
+.mac-room .toolbar,
+.mac-room .transport,
+.mac-room .target-control,
+.mac-room .timeline-actions,
+.mac-room .button-row,
+.mac-room .native-state-strip,
+.mac-room .native-state-group,
+.mac-room .inspector-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.mac-room .toolbar,
+.mac-room .inspector-heading {
+  justify-content: space-between;
+}
+
+/* Record, Run and Stop stay in reach however far the steps are scrolled. */
+.mac-room .main-panel > .toolbar {
+  position: sticky;
+  top: -16px;
+  z-index: 2;
+  margin: -16px -18px 0;
+  padding: 12px 18px;
+  background: var(--bg);
+}
+
+.mac-room .target-control select {
+  width: 260px;
+}
+
+.mac-room .timeline-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.mac-room .timeline-header p,
+.mac-room .inspector-heading span,
+.mac-room .inline-help,
+.mac-room .playback-help,
+.mac-room .advanced-native-details p,
+.mac-room .inactive-safety-note p,
+.mac-room .step-copy span,
+.mac-room .step-support-reason {
+  color: var(--mut);
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+.mac-room svg {
+  flex: none;
+}
+
+.mac-room .icon-button,
+.mac-room .secondary-button,
+.mac-room .primary-button,
+.mac-room .record-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 6px 12px;
+  border: 1.5px solid var(--ink);
+  border-radius: 10px;
+}
+
+.mac-room .icon-button {
+  width: 40px;
+  padding: 0;
+}
+
+.mac-room .icon-button:hover:not(:disabled),
+.mac-room .secondary-button:hover:not(:disabled),
+.mac-room .preview-trace button:hover {
+  background: var(--body);
+}
+
+.mac-room .primary-button {
+  background: var(--act);
+  border-color: var(--act);
+  color: var(--act-ink);
+  font-weight: 600;
+}
+
+.mac-room .record-button {
+  background: var(--rec);
+  border-color: var(--rec);
+  color: var(--white);
+  font-weight: 600;
+}
+
+.mac-room .danger {
+  border-color: var(--badink);
+  color: var(--badink);
+}
+
+.mac-room .inactive-safety-note,
+.mac-room .status-alert,
+.mac-room .operation-progress {
+  display: flex;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--body);
+  overflow-wrap: anywhere;
+}
+
+.mac-room .status-alert {
+  background: var(--bad);
+}
+
+.mac-room .field-error {
+  color: var(--badink);
+  font-size: 14px;
+}
+
+.mac-room .native-state,
+.mac-room .inactive-badge,
+.mac-room .support-badge {
+  display: inline-flex;
+  gap: 6px;
+  width: max-content;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--body);
+  font-size: 13px;
+}
+
+.mac-room .native-state:not(.ready),
+.mac-room .support-badge.foreign,
+.mac-room .support-badge.unsupported {
+  background: var(--bad);
+  color: var(--badink);
+}
+
+.mac-room .timeline {
+  display: grid;
+  gap: 8px;
+}
+
+.mac-room .schema-v2-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  width: 100%;
+  padding: 10px 12px;
+  text-align: left;
+  border: 1.5px solid var(--line);
+  border-radius: 12px;
+}
+
+.mac-room .schema-v2-row.selected {
+  border-color: var(--ink);
+  background: var(--chip);
+}
+
+.mac-room .step-copy {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  overflow-wrap: anywhere;
+}
+
+.mac-room .schema-v2-row strong {
+  font-weight: 600;
+}
+
+.mac-room .step-support-reason {
+  flex-basis: 100%;
+}
+
+.mac-room .field,
+.mac-room .stack,
+.mac-room .selected-step-inspection,
+.mac-room .timeline-editing-tools,
+.mac-room .visual-conditions[open],
+.mac-room fieldset {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.mac-room .visual-conditions[open],
+.mac-room fieldset {
+  gap: 14px;
+}
+
+.mac-room .field>span {
+  font-size: 14px;
+  color: var(--mut);
+}
+
+.mac-room fieldset {
+  margin: 0;
+  padding: 12px;
+  border: 1.5px solid var(--line);
+  border-radius: 12px;
+}
+
+.mac-room summary {
+  min-height: 32px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mac-room .section-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+
+.mac-room .inspection-list {
+  margin: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.mac-room .inspection-list div {
+  display: flex;
+  gap: 12px;
+}
+
+.mac-room .inspection-list dt {
+  flex: 0 0 80px;
+  color: var(--mut);
+}
+
+.mac-room .inspection-list dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.mac-room .diagnostic-findings,
+.mac-room .preview-trace ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+}
+
+.mac-room .preview-trace button,
+.mac-room .diagnostic-findings button {
+  min-height: 32px;
+  padding: 4px 8px;
+  text-align: left;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.mac-room .visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

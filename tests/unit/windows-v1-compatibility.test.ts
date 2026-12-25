@@ -207,6 +207,7 @@ const typedStatusContract = {
   playbackStatuses: [
     { state: "idle", macroId: null },
     { state: "running", macroId: "macro-1" },
+    { state: "waiting", macroId: "macro-1" },
     { state: "paused", macroId: "macro-1" },
     { state: "stopping", macroId: "macro-1" },
   ],
@@ -239,6 +240,7 @@ const typedStatusContract = {
     hotkey: "Ctrl+Alt+Esc",
     generation: 8,
     recordingStopped: true,
+    recordingDraftRetained: true,
     triggerRestorationError: null,
     playback: { state: "stopping", macroId: "macro-1" },
   },
