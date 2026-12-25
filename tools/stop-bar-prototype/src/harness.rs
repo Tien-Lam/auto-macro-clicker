@@ -203,18 +203,20 @@ pub fn run(app: &tauri::AppHandle, kind: Kind, out: &Path, modes: &[String]) -> 
             println!("{kind:?} {mode}: ENDED EARLY {error}");
         }
         results.push(json!({ "mode": mode, "checks": checks, "endedEarly": outcome.err() }));
+        // Written after every mode, so a run that is cut short keeps its results.
+        let report = json!({
+            "bar": format!("{kind:?}"),
+            "system": os::system_facts(),
+            "results": results,
+        });
+        fs::write(
+            out.join(format!("result-{kind:?}.json")),
+            serde_json::to_string_pretty(&report).unwrap(),
+        )
+        .map_err(|e| e.to_string())?;
         pause(700);
     }
-    let report = json!({
-        "bar": format!("{kind:?}"),
-        "system": os::system_facts(),
-        "results": results,
-    });
-    fs::write(
-        out.join(format!("result-{kind:?}.json")),
-        serde_json::to_string_pretty(&report).unwrap(),
-    )
-    .map_err(|e| e.to_string())
+    Ok(())
 }
 
 fn trial(
@@ -393,6 +395,8 @@ fn trial(
             of(true, down) == target_presses
                 && of(true, up) == target_presses
                 && of(true, wheel) == 0
+                && of(true, |input| input == Input::Move) > 10
+                && of(false, |input| input == Input::Move) > 10
                 && of(false, down) >= 7
                 && target_presses >= 2,
             json!({

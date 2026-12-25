@@ -346,9 +346,18 @@ pub fn pointer() -> (i32, i32) {
 
 pub fn send(input: Input, x: i32, y: i32) {
     unsafe {
-        let _ = SetCursorPos(x, y);
+        // Moves go through SendInput, because the recorder's hook never hears
+        // about SetCursorPos.
+        let (mut dx, mut dy) = (0, 0);
+        if input == Input::Move {
+            let part = |at: i32, size: i32| (at * 65535 + (size - 1) / 2) / (size - 1).max(1);
+            dx = part(x, GetSystemMetrics(SM_CXSCREEN));
+            dy = part(y, GetSystemMetrics(SM_CYSCREEN));
+        } else {
+            let _ = SetCursorPos(x, y);
+        }
         let (flags, data) = match input {
-            Input::Move => (MOUSEEVENTF_MOVE, 0),
+            Input::Move => (MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, 0),
             Input::Down(Button::Left) => (MOUSEEVENTF_LEFTDOWN, 0),
             Input::Up(Button::Left) => (MOUSEEVENTF_LEFTUP, 0),
             Input::Down(Button::Right) => (MOUSEEVENTF_RIGHTDOWN, 0),
@@ -360,6 +369,8 @@ pub fn send(input: Input, x: i32, y: i32) {
                 r#type: INPUT_MOUSE,
                 Anonymous: INPUT_0 {
                     mi: MOUSEINPUT {
+                        dx,
+                        dy,
                         dwFlags: flags,
                         mouseData: data,
                         ..Default::default()
