@@ -14,7 +14,7 @@
       "area": "renderer",
       "evidenceType": "automated",
       "result": "automatedCovered",
-      "sourcePaths": ["tests/e2e/app.spec.ts", ".github/workflows/ci.yml"],
+      "sourcePaths": ["tests/e2e/mac.spec.ts", "tests/e2e/engine-contract.spec.ts", ".github/workflows/ci.yml"],
       "command": "bun run test:e2e"
     },
     {
