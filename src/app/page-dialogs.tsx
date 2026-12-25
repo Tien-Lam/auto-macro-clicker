@@ -7,7 +7,6 @@ import { previewBulkTiming, type BulkTimingChange } from "../timeline-editing";
 import type { InputStep, ScreenSelection } from "../types";
 import type { VisualRule } from "../visual-conditions";
 import { useApp } from "./app-context";
-import { captureReference } from "./check-fields";
 import { copySteps, withRule } from "./flow-model";
 import { usePage } from "./page-context";
 import { recordBlocker } from "./readiness";
@@ -69,8 +68,8 @@ function CheckKinds({ at }: { at: number }) {
     const { create } = detectorKinds[kind];
     if (create) return add(create(FIRST_AREA));
     try {
-      const area = await invoke<Extract<ScreenSelection, { kind: "area" }> | null>("pick_from_screen", { mode: "area", expectedEmergencyGeneration: access.generation });
-      if (area) add({ kind: "image", scope: { kind: "location", rect: area.rect }, reference: await captureReference(area.rect, access), thresholdPercent: 95 });
+      const picture = await invoke<Extract<ScreenSelection, { kind: "picture" }> | null>("pick_from_screen", { mode: "picture", expectedEmergencyGeneration: access.generation });
+      if (picture) add({ kind: "image", scope: { kind: "location", rect: picture.rect }, reference: picture.reference, thresholdPercent: 95 });
     } catch (error) { store.fail(`The picture was not taken. ${errorText(error)}`); }
   }
   if (plan.rules.length >= MAX_CHECKS) return <p>This macro has {MAX_CHECKS} checks, which is the most it can have.</p>;

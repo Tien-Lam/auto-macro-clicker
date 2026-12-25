@@ -206,17 +206,16 @@ function ImageFields({ detector, onChange, ...access }: FieldsOf<ImageDetector>)
   const picture = useMemo(() => pictureUrl(reference), [reference]);
   const [area, setArea] = useState<VisualRect>({ ...("rect" in scope ? scope.rect : FIRST_AREA), width: reference.width, height: reference.height });
   const [error, setError] = useState("");
+  const keep = (rect: VisualRect, next: VisualReference) =>
+    onChange({ ...detector, reference: next, scope: scope.kind === "location" ? { kind: "location", rect } : scope }, `picture:${rect.x}:${rect.y}`);
   async function take(rect: VisualRect) {
     setError("");
-    try {
-      const next = await captureReference(rect, access);
-      onChange({ ...detector, reference: next, scope: scope.kind === "location" ? { kind: "location", rect } : scope }, `picture:${rect.x}:${rect.y}`);
-    } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    try { keep(rect, await captureReference(rect, access)); } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
   }
   return <>
     <img className="kept" src={picture} alt="The picture to look for" />
     <p className="mut">It must appear at the same size.</p>
-    <PickButton {...access} mode="area" label="Take the picture again" onPick={(selection) => { if (selection.kind === "area") void take(selection.rect); }} />
+    <PickButton {...access} mode="picture" label="Take the picture again" onPick={(selection) => { if (selection.kind === "picture") keep(selection.rect, selection.reference); }} />
     {access.target.platform === "macos" && <><AreaFields {...access} rect={area} onChange={setArea} /><button type="button" className="b" onClick={() => void take(area)}>Take the picture again</button></>}
     {error && <p role="alert" className="wrong">{error}</p>}
     <NumberField label="How alike, in %" min={1} max={100} value={detector.thresholdPercent} onChange={(thresholdPercent) => onChange({ ...detector, thresholdPercent }, "alike")} />

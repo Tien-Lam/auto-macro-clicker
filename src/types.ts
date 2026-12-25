@@ -863,12 +863,14 @@ export interface EmergencyStopHotkeyStatus {
   error: string | null;
 }
 
-export type ScreenPickMode = "point" | "area" | "color";
+export type ScreenPickMode = "point" | "area" | "picture" | "color";
 
 /** Desktop pixels, the same ones that steps and visual conditions use. */
 export type ScreenSelection =
   | { kind: "point"; x: number; y: number }
   | { kind: "area"; rect: { x: number; y: number; width: number; height: number } }
+  /** The pixels that were on the screen when the picker opened, without this app. */
+  | { kind: "picture"; rect: { x: number; y: number; width: number; height: number }; reference: { width: number; height: number; rgbaBase64: string } }
   | { kind: "color"; x: number; y: number; red: number; green: number; blue: number };
 
 export interface SchemaV2UpgradeStatus {

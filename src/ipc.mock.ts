@@ -573,9 +573,7 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       if(mockQuery.has("mockScreenCaptureDenied")) throw new Error("Screen Recording permission is required");
       const rect=args?.rect as {width:number;height:number};
       if(!Number.isInteger(rect.width)||!Number.isInteger(rect.height)||rect.width<1||rect.height<1||rect.width*rect.height>262144)throw new Error("Reference area exceeds limits");
-      const bytes=new Uint8Array(rect.width*rect.height*4);for(let i=0;i<bytes.length;i+=4){bytes[i]=100;bytes[i+1]=100;bytes[i+2]=100;bytes[i+3]=255;}
-      let binary="";for(const byte of bytes)binary+=String.fromCharCode(byte);
-      return {width:rect.width,height:rect.height,rgbaBase64:btoa(binary)} as VisualReference as T;
+      return mockPicture(rect.width, rect.height) as T;
     }
     case "test_visual_condition": {
       assertCurrentEmergencyGeneration(args);
@@ -600,6 +598,7 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       const selections: Record<ScreenPickMode, ScreenSelection> = {
         point: { kind: "point", x: -1200, y: 340 },
         area: { kind: "area", rect: { x: -1200, y: 340, width: 80, height: 40 } },
+        picture: { kind: "picture", rect: { x: -1200, y: 340, width: 80, height: 40 }, reference: mockPicture(80, 40) },
         color: { kind: "color", x: -1200, y: 340, red: 12, green: 200, blue: 90 },
       };
       const selection = selections[args?.mode as ScreenPickMode];
@@ -1734,6 +1733,11 @@ function endMockRun(outcome: RunOutcome, error: string | null = null): void {
   if (outcome === "finished") mockProgress = { ...mockProgress, completedRuns: Math.max(1, macro?.playback.repeatCount ?? 1) };
   emitMock("playback:ended", { outcome, error, inputsReleased: true, progress: structuredClone(mockProgress) } satisfies RunEnded);
   setMockPlayback("idle");
+}
+
+/** A gray picture, as if it were on the screen. */
+function mockPicture(width: number, height: number): VisualReference {
+  return { width, height, rgbaBase64: btoa(String.fromCharCode(100, 100, 100, 255).repeat(width * height)) };
 }
 
 /** The user looks at this app during a run. */

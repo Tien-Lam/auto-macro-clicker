@@ -7,6 +7,7 @@ type SelectionOf<Mode extends ScreenPickMode> = Extract<ScreenSelection, { kind:
 const labels: Record<ScreenPickMode, string> = {
   point: "Pick point on screen",
   area: "Pick area on screen",
+  picture: "Mark a picture on screen",
   color: "Pick color on screen",
 };
 

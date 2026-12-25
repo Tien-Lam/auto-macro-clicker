@@ -120,6 +120,7 @@ test("the screen picker refuses a stale emergency generation, other platforms an
   expect(await pick({ mode: "point", expectedEmergencyGeneration: 1 })).toContain("cancelled by emergency stop");
   expect(await pick({ mode: "window", expectedEmergencyGeneration: 0 })).toContain("unknown screen picker mode");
   expect(await pick({ mode: "area", expectedEmergencyGeneration: 0 })).toMatchObject({ kind: "area", rect: { x: -1200 } });
+  expect(await pick({ mode: "picture", expectedEmergencyGeneration: 0 })).toMatchObject({ kind: "picture", rect: { width: 80 }, reference: { width: 80, height: 40 } });
   expect(await pick({ mode: "color", expectedEmergencyGeneration: 0 })).toMatchObject({ kind: "color", red: 12 });
   await page.goto("/?mockPlatform=macos");
   await expect(page.locator(".app[data-ready]")).toBeVisible();

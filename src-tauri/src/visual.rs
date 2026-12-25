@@ -19,7 +19,7 @@ use std::{
 };
 
 const MAX_PIXELS: usize = 16_000_000;
-const MAX_REFERENCE_PIXELS: usize = 262_144;
+pub(crate) const MAX_REFERENCE_PIXELS: usize = 262_144;
 const MAX_STORE_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -60,7 +60,7 @@ impl Rect {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Reference {
     pub width: u32,

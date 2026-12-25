@@ -1,10 +1,10 @@
-//! Full-screen picker for a point, an area or a color. It shows a frozen copy
+//! Full-screen picker for a point, an area, a picture or a color. It shows a frozen copy
 //! of the desktop, so the pixels a user picks are the ones that were captured.
 //! It only reads the pointer and keyboard; it never injects input.
 //!
 //! All coordinates are desktop pixels, the same ones that recordings, playback
 //! and visual conditions use.
-use crate::visual::Rect;
+use crate::visual::{Rect, Reference};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -12,7 +12,16 @@ use serde::{Deserialize, Serialize};
 pub(crate) enum PickMode {
     Point,
     Area,
+    /// An area with its pixels. They cannot be captured afterwards, because then
+    /// the app covers the area again.
+    Picture,
     Color,
+}
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+impl PickMode {
+    fn picks_area(self) -> bool {
+        matches!(self, Self::Area | Self::Picture)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -25,6 +34,10 @@ pub(crate) enum Selection {
     },
     Area {
         rect: Rect,
+    },
+    Picture {
+        rect: Rect,
+        reference: Reference,
     },
     Color {
         x: i32,
@@ -57,6 +70,7 @@ pub(crate) fn pick(
 #[cfg(any(windows, test))]
 mod session {
     use super::{PickMode, Rect};
+    use crate::visual::MAX_REFERENCE_PIXELS;
 
     pub type Point = (i32, i32);
 
@@ -185,7 +199,7 @@ mod session {
             self.last_mouse = Some(point);
             self.move_to(point);
             self.pressed = true;
-            self.placing_anchor = self.mode == PickMode::Area && self.anchor.is_none();
+            self.placing_anchor = self.mode.picks_area() && self.anchor.is_none();
             if self.placing_anchor {
                 self.anchor = Some(self.cursor);
             }
@@ -210,7 +224,7 @@ mod session {
 
         /// The keyboard's version of a click.
         pub fn confirm(&mut self) -> Option<Picked> {
-            if self.mode == PickMode::Area && self.anchor.is_none() {
+            if self.mode.picks_area() && self.anchor.is_none() {
                 self.anchor = Some(self.cursor);
                 return None;
             }
@@ -218,15 +232,42 @@ mod session {
         }
 
         fn finish(&mut self) -> Option<Picked> {
-            if self.mode != PickMode::Area {
+            if !self.mode.picks_area() {
                 return Some(Picked::Pixel(self.cursor));
             }
             let area = self.area()?;
-            if area.validate().is_err() {
+            let fits = area.validate().is_ok_and(|pixels| {
+                self.mode != PickMode::Picture || pixels <= MAX_REFERENCE_PIXELS
+            });
+            if !fits {
                 self.area_refused = true;
                 return None;
             }
             Some(Picked::Area(area))
+        }
+    }
+
+    /// Keeps clicks from the windows behind the picker while it is see-through.
+    /// A button that went down before is let go normally, so that Windows does
+    /// not think that it is still down.
+    #[derive(Clone, Copy)]
+    pub struct ClickGuard {
+        blocked: u8,
+    }
+    impl ClickGuard {
+        pub const fn new() -> Self {
+            Self { blocked: 0 }
+        }
+        /// Whether to keep this press or release. `button` is less than 8.
+        pub fn blocks(&mut self, button: u8, down: bool) -> bool {
+            let bit = 1 << button;
+            let was_blocked = self.blocked & bit != 0;
+            if down {
+                self.blocked |= bit;
+            } else {
+                self.blocked &= !bit;
+            }
+            down || was_blocked
         }
     }
 
@@ -343,6 +384,32 @@ mod session {
         }
 
         #[test]
+        fn a_picture_has_a_smaller_limit_than_an_area() {
+            let drag = |mode, to| {
+                let mut session = session(mode);
+                session.press((0, 0));
+                (session.release(to), session.area_refused())
+            };
+            // 512 x 512 pixels, and one more column.
+            assert!(matches!(
+                drag(PickMode::Picture, (511, 511)),
+                (Some(Picked::Area(_)), false)
+            ));
+            assert_eq!(drag(PickMode::Picture, (512, 511)), (None, true));
+            assert!(drag(PickMode::Area, (512, 511)).0.is_some());
+        }
+
+        #[test]
+        fn a_guard_blocks_whole_clicks_and_lets_an_earlier_press_go() {
+            let mut guard = ClickGuard::new();
+            assert!(!guard.blocks(0, false), "pressed before the guard");
+            assert!(guard.blocks(0, true));
+            assert!(!guard.blocks(1, false));
+            assert!(guard.blocks(0, false));
+            assert!(!guard.blocks(0, false));
+        }
+
+        #[test]
         fn an_area_over_the_capture_limit_is_refused_and_can_be_corrected() {
             let mut session =
                 Session::new(PickMode::Area, vec![rect(0, 0, 8000, 4000)], (0, 0)).unwrap();
@@ -377,9 +444,10 @@ mod session {
 #[cfg(windows)]
 mod native {
     use super::{
-        session::{banner_origin, panel_origin, Picked, Point, Session},
+        session::{banner_origin, panel_origin, ClickGuard, Picked, Point, Session},
         PickMode, Rect, Selection,
     };
+    use crate::visual::{Raster, Reference};
     use std::{
         cell::Cell,
         mem::{size_of, zeroed},
@@ -660,8 +728,26 @@ mod native {
             }
         }
 
-        fn selection(&self, mode: PickMode, picked: Picked) -> Selection {
-            match picked {
+        fn picture(&self, rect: &Rect) -> Result<Reference, String> {
+            let mut rgba = Vec::with_capacity(rect.width as usize * rect.height as usize * 4);
+            for row in 0..rect.height as i32 {
+                for column in 0..rect.width as i32 {
+                    let (red, green, blue) = self.rgb((rect.x + column, rect.y + row));
+                    rgba.extend([red, green, blue, 255]);
+                }
+            }
+            Reference::from_raster(Raster {
+                rect: rect.clone(),
+                rgba,
+            })
+        }
+
+        fn selection(&self, mode: PickMode, picked: Picked) -> Result<Selection, String> {
+            Ok(match picked {
+                Picked::Area(rect) if mode == PickMode::Picture => Selection::Picture {
+                    reference: self.picture(&rect)?,
+                    rect,
+                },
                 Picked::Area(rect) => Selection::Area { rect },
                 Picked::Pixel((x, y)) if mode == PickMode::Color => {
                     let (red, green, blue) = self.rgb((x, y));
@@ -674,7 +760,7 @@ mod native {
                     }
                 }
                 Picked::Pixel((x, y)) => Selection::Point { x, y },
-            }
+            })
         }
     }
 
@@ -683,7 +769,63 @@ mod native {
         Closed,
         DisplaysChanged,
     }
+    /// Swallows clicks and scrolls. Windows sends the mouse through a window that
+    /// is fully see-through, to whatever is behind it.
+    struct MouseShield(HHOOK);
+    impl MouseShield {
+        fn raise() -> Result<Self, String> {
+            CLICK_GUARD.set(ClickGuard::new());
+            let hook = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(guard_mouse), null_mut(), 0) };
+            if hook.is_null() {
+                return Err("cannot hold back clicks while copying the desktop".into());
+            }
+            Ok(Self(hook))
+        }
+    }
+    impl Drop for MouseShield {
+        fn drop(&mut self) {
+            unsafe {
+                // Windows asks the hook while this thread looks for messages, so
+                // this answers for the clicks that came during the copy.
+                let mut message: MSG = zeroed();
+                PeekMessageW(&mut message, null_mut(), 0, 0, PM_NOREMOVE);
+                UnhookWindowsHookEx(self.0);
+            }
+        }
+    }
+
+    unsafe extern "system" fn guard_mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        if code == HC_ACTION as i32 {
+            // The high word tells the two side buttons apart.
+            let data = (*(lparam as *const MSLLHOOKSTRUCT)).mouseData >> 16;
+            let side = if data == u32::from(XBUTTON1) { 3 } else { 4 };
+            let button = match wparam as u32 {
+                WM_LBUTTONDOWN => Some((0, true)),
+                WM_LBUTTONUP => Some((0, false)),
+                WM_RBUTTONDOWN => Some((1, true)),
+                WM_RBUTTONUP => Some((1, false)),
+                WM_MBUTTONDOWN => Some((2, true)),
+                WM_MBUTTONUP => Some((2, false)),
+                WM_XBUTTONDOWN => Some((side, true)),
+                WM_XBUTTONUP => Some((side, false)),
+                WM_MOUSEWHEEL | WM_MOUSEHWHEEL => return 1,
+                _ => None,
+            };
+            if let Some((button, down)) = button {
+                let mut guard = CLICK_GUARD.get();
+                let blocks = guard.blocks(button, down);
+                CLICK_GUARD.set(guard);
+                if blocks {
+                    return 1;
+                }
+            }
+        }
+        CallNextHookEx(null_mut(), code, wparam, lparam)
+    }
+
     thread_local! {
+        // Windows calls the hook on the thread that installed it.
+        static CLICK_GUARD: Cell<ClickGuard> = const { Cell::new(ClickGuard::new()) };
         // Windows calls the window procedure on the thread that runs the picker.
         static WINDOW_EVENT: Cell<Option<WindowEvent>> = const { Cell::new(None) };
     }
@@ -728,6 +870,9 @@ mod native {
             }
             PickMode::Area => {
                 "Drag over an area, or click two corners.  Arrow keys: move, Shift for 10 pixels.  Tab: next display.  Enter: set corner.  Esc: cancel."
+            }
+            PickMode::Picture => {
+                "Mark what to look for: drag over it, or click two corners.  Arrow keys: move, Shift for 10 pixels.  Tab: next display.  Enter: set corner.  Esc: cancel."
             }
             PickMode::Color => {
                 "Click a color.  Arrow keys: move, Shift for 10 pixels.  Tab: next display.  Enter: pick.  Esc: cancel."
@@ -883,6 +1028,7 @@ mod native {
         /// Copies the desktop without this window.
         fn capture(&self) -> Result<Desktop, String> {
             let bounds = desktop_bounds();
+            let mouse = MouseShield::raise()?;
             set_opacity(self.0, 0)?;
             // The first flush can finish a frame that began before the change.
             unsafe {
@@ -891,6 +1037,7 @@ mod native {
             }
             let desktop = Desktop::capture();
             set_opacity(self.0, 1)?;
+            drop(mouse);
             let desktop = desktop?;
             if bounds != (desktop.x, desktop.y, desktop.width, desktop.height) {
                 return Err(DISPLAYS_CHANGED.into());
@@ -1036,7 +1183,7 @@ mod native {
                     }
                 };
                 if let Some(picked) = picked {
-                    return Ok(Some(self.desktop.selection(self.mode, picked)));
+                    return self.desktop.selection(self.mode, picked).map(Some);
                 }
                 self.invalidate(&before);
                 self.invalidate(&self.layout(&session));
@@ -1176,7 +1323,9 @@ mod native {
             self.draw_panel(dc, session, &layout);
             fill(dc, layout.banner, PANEL);
             frame(dc, layout.banner, ACCENT);
-            let text = if session.area_refused() {
+            let text = if session.area_refused() && self.mode == PickMode::Picture {
+                "That picture is too large. Mark one of up to 262,144 pixels, such as 512 by 512.  Esc: cancel."
+            } else if session.area_refused() {
                 "That area is too large. Pick one of up to 16,000,000 pixels.  Esc: cancel."
             } else {
                 instructions(self.mode)
@@ -1245,7 +1394,7 @@ mod native {
             );
             let detail = match self.mode {
                 PickMode::Point => return,
-                PickMode::Area => session.area().map_or("Set first corner".into(), |area| {
+                PickMode::Area | PickMode::Picture => session.area().map_or("Set first corner".into(), |area| {
                     format!("{} × {}", area.width, area.height)
                 }),
                 PickMode::Color => {
@@ -1415,6 +1564,20 @@ mod native {
                     }
                 })
             );
+            let (desktop, result) = drive(
+                PickMode::Picture,
+                &[(WM_LBUTTONDOWN, 0, (30, 20)), (WM_LBUTTONUP, 0, (89, 59))],
+                &running,
+            );
+            let Some(Selection::Picture { rect, reference }) = result.unwrap() else {
+                panic!("a picture was picked");
+            };
+            let pixels = reference.decode().unwrap().rgba;
+            assert_eq!((reference.width, reference.height), (60, 40));
+            for (at, (column, row)) in [(0, (0, 0)), (61, (1, 1)), (60 * 40 - 1, (59, 39))] {
+                let (red, green, blue) = desktop.rgb((rect.x + column, rect.y + row));
+                assert_eq!(pixels[at * 4..][..4], [red, green, blue, 255]);
+            }
             let (desktop, result) = drive(
                 PickMode::Color,
                 &[(WM_LBUTTONDOWN, 0, (30, 20)), (WM_LBUTTONUP, 0, (30, 20))],
@@ -1587,6 +1750,26 @@ mod tests {
                 }
             }),
             serde_json::json!({ "kind": "area", "rect": { "x": -5, "y": 7, "width": 2, "height": 3 } })
+        );
+        assert_eq!(
+            json(Selection::Picture {
+                rect: Rect {
+                    x: -5,
+                    y: 7,
+                    width: 1,
+                    height: 1
+                },
+                reference: Reference {
+                    width: 1,
+                    height: 1,
+                    rgba_base64: "AQID/w==".into()
+                }
+            }),
+            serde_json::json!({
+                "kind": "picture",
+                "rect": { "x": -5, "y": 7, "width": 1, "height": 1 },
+                "reference": { "width": 1, "height": 1, "rgbaBase64": "AQID/w==" }
+            })
         );
         assert_eq!(
             json(Selection::Color {
