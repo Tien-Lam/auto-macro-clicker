@@ -851,12 +851,23 @@ i.gone {
   box-shadow: 0 0 0 4px var(--bad), 0 0 0 6px var(--rec);
 }
 
-.row.off .nd,
-.row.off .tx {
+/* The words stay readable, so only the signs fade. */
+.row.off .nd {
   opacity: .55;
 }
 
-.row.dim {
+.row.off .tx,
+.row.dim .tx {
+  color: var(--mut);
+}
+
+.row.off .tx b,
+.row.dim .tx b {
+  font-weight: 400;
+}
+
+.row.dim .nd,
+.row.dim .thumb {
   opacity: .28;
 }
 
@@ -1351,7 +1362,11 @@ i.gone {
 }
 
 .it.seen.off .tx {
-  opacity: .6;
+  color: var(--mut);
+}
+
+.it.seen.off .tx b {
+  font-weight: 400;
 }
 
 .status {

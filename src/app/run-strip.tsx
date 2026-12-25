@@ -50,7 +50,7 @@ function Running() {
   const name = nameOf(state, playback.macroId);
   const event = progress?.events[progress.events.length - 1];
   const startsIn = progress?.startsInMs ?? null;
-  const counting = playback.state === "running" && startsIn !== null;
+  const counting = playback.state === "running" && startsIn !== null && startsIn > 0;
   const stopping = playback.state === "stopping";
   const stuck = stopping && state.capabilities.inputCleanup.state !== "verified";
   const held = playback.state === "paused" || playback.state === "waiting";
