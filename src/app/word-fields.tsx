@@ -70,7 +70,7 @@ export function WordFields({ id }: { id: WordId }) {
       </>;
     }
     case "window": return <TargetFields target={macro.target} unconfirmed={state.targetRequired.has(macro.id)} needsWindow={macro.trigger.kind === "schedule"} onChange={(target) => edit({ target }, null, "target")} />;
-    case "trigger": return <TriggerFields key={JSON.stringify(macro.trigger)} />;
+    case "trigger": return <TriggerFields />;
     case "countdown": return <SecondsField label="Seconds" value={playback.initialDelayMs} onChange={(initialDelayMs) => play({ initialDelayMs })} help="Gives you time to get the right window ready." />;
     case "unevenTime": return <SecondsField label="Up to … seconds" value={playback.randomDelayMs ?? 0} onChange={(randomDelayMs) => play({ randomDelayMs })} />;
     case "unevenPlace": return <NumberField label="Pixels" min={0} max={MAX_RANDOM_RADIUS_PX} value={playback.randomRadiusPx ?? 0} onChange={(randomRadiusPx) => play({ randomRadiusPx })} help="Keep the whole distance inside the window, or the macro can stop." />;

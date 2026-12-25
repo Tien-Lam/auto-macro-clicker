@@ -346,13 +346,21 @@ export class Workspace {
   async turnOnTrigger(id: string, trigger: TriggerSpec, target?: TargetSpec): Promise<string | null> {
     const before = this.macro(id);
     if (!before || !this.edit(id, { trigger, ...(target ? { target } : {}) })) return "Changes wait until the run or recording ends.";
-    if (await this.flush(id)) return null;
-    const reason = this.current.saves.get(id)?.reason ?? "It could not be saved.";
+    let reason: string | null = null;
+    if (!await this.flush(id)) reason = this.current.saves.get(id)?.reason ?? "It could not be saved.";
+    else if (trigger.kind === "hotkey") {
+      // It is saved even when Windows refuses the keys, and then it would look as if it were on.
+      const hotkeys = await ipc.invoke<HotkeyRegistrationStatus[]>("list_hotkey_statuses").catch(() => this.current.hotkeys);
+      this.set({ hotkeys });
+      if (hotkeys.some(({ macroId, registered }) => macroId === id && !registered)) reason = `${trigger.combo} doesn’t work, because Windows or another app has it. Pick another one.`;
+    }
+    if (!reason) return null;
     const macro = this.macro(id);
     const history = this.current.histories.get(id);
     if (macro && history) {
       this.set({ histories: withEntry(this.current.histories, id, { ...history, past: history.past.slice(0, -1) }) });
       this.apply(macro, { trigger: before.trigger, target: before.target });
+      await this.flush(id);
     }
     return reason;
   }
@@ -933,7 +941,9 @@ export class Workspace {
       if (!added.length) return;
       if (added.length === 1) this.openStored(added[0].platform, added[0].id);
       else this.open({ name: "home" });
-      this.say(`${plural(added.length, "macro")} brought in. ${added.length === 1 ? "Choose its window" : "Choose a window for each"} before you start it.`);
+      const mac = this.current.capabilities.platform === "macos";
+      const usable = added.filter(({ id, platform }) => mac ? platform === "macos" : this.macro(id) !== null).length;
+      this.say(`${plural(added.length, "macro")} brought in. ${!usable ? `You can only look at ${added.length === 1 ? "it" : "them"} and export ${added.length === 1 ? "it" : "them"} here.` : usable === 1 ? "Choose its window before you start it." : "Choose a window for each before you start it."}`);
     });
     return bundle;
   }
