@@ -61,7 +61,7 @@ function Running() {
     event.passes.length > 0 && `repeat ${passWords(event.passes)}`, event.run > 1 && `time ${event.run}`,
   ].filter(Boolean).join(", ") : "Starting";
   return <Strip kind={stuck ? "fail" : held ? "held" : undefined} icon={stuck ? "bad" : playback.state === "paused" ? "pause" : playback.state === "waiting" || counting ? "held" : stopping ? "stop" : "play"} title={title} keys={!stopping}
-    first={{ label: held ? "Carry on" : "Pause", disabled: stopping || counting, run: () => void store.pause() }}
+    first={{ label: playback.state === "paused" || store.canCarryOn ? "Carry on" : "Pause", disabled: stopping || counting, run: () => void store.pause() }}
     main={stuck ? { label: "Check again", disabled: state.checkingNative, run: () => void store.checkNative() } : { label: stopping ? "Stopping" : "Stop", note: name, name: `${stopping ? "Stopping" : "Stop"} ${name}`, disabled: stopping, run: () => void store.stop() }}>
     {stuck ? "A key or button may still be held down. Press it once, then check again." : stopping ? "Letting go of all keys and buttons." : counting ? (macro?.target.kind === "window" ? `It opens ${targetWords(macro.target)}.` : "Bring the right window to the front.")
       : macro ? `${place}. ${playback.state === "waiting" ? `It carries on when you ${macro.target.kind === "window" ? `go back to ${targetWords(macro.target)}` : "go to another app"}.` : inWords(macro, clicker !== null)}` : ""}

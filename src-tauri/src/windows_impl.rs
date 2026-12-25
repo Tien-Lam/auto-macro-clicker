@@ -32,6 +32,7 @@ use crate::{
         DispatchError, InputBackend, PermissionBackend, PlatformPayloadBackend, RecorderBackend,
         TargetBackend,
     },
+    recording_tail::{alt_tab_start, is_alt_tab},
     run_settings::{at_point, follow_pointer, AtPointer},
     run_watch::Front,
     schema_v2::{validate_backend_platform_payload, MacroPlatform, SchemaV2PlatformPayload},
@@ -190,6 +191,17 @@ impl RecordingContext {
             InputWindow::WindowSwitcher(window) => {
                 self.last_switch.get_or_insert((self.steps.len(), window));
             }
+            // Alt+Tab begins while the recorded window is still in front.
+            InputWindow::Other(window)
+                if self.last_switch.is_none() && is_alt_tab(&self.steps, &step) =>
+            {
+                if !self.windows.contains(&window) {
+                    self.windows.push(window);
+                }
+                self.last_switch = Some((alt_tab_start(&self.steps), window));
+            }
+            // Tab repeats until the list of windows is there.
+            InputWindow::Other(_) if is_alt_tab(&self.steps, &step) => {}
             InputWindow::Other(window) => {
                 let switch = self.last_switch.take().map(|(_, window)| window);
                 for window in switch.into_iter().chain([window]) {
@@ -944,9 +956,19 @@ enum InputWindow {
     None,
 }
 
-fn is_window_switcher(hwnd: HWND) -> bool {
+fn class_name(hwnd: HWND) -> String {
     let mut name = [0u16; 64];
     let length = unsafe { GetClassNameW(hwnd, name.as_mut_ptr(), name.len() as i32) };
+    String::from_utf16_lossy(&name[..length.max(0) as usize])
+}
+
+/// The Start menu, search and the notification area. The windows of Store apps
+/// have another class.
+fn is_shell_surface(hwnd: HWND) -> bool {
+    class_name(hwnd) == "Windows.UI.Core.CoreWindow"
+}
+
+fn is_window_switcher(hwnd: HWND) -> bool {
     [
         "Shell_TrayWnd",
         "Shell_SecondaryTrayWnd",
@@ -955,7 +977,7 @@ fn is_window_switcher(hwnd: HWND) -> bool {
         "MultitaskingViewFrame",
         "ForegroundStaging",
     ]
-    .contains(&String::from_utf16_lossy(&name[..length.max(0) as usize]).as_str())
+    .contains(&class_name(hwnd).as_str())
 }
 
 /// A click goes to the window under the pointer, which comes to the front only
@@ -1278,6 +1300,10 @@ pub(crate) fn front_window(target: &TargetSpec) -> Front {
         _ if foreground.is_null() => Front::Elsewhere,
         _ if is_own_window(foreground) => Front::ThisApp,
         TargetSpec::Window { hwnd, .. } if foreground as isize != *hwnd => Front::Elsewhere,
+        // The user is still on the way to the window that the input is for.
+        TargetSpec::Global if is_window_switcher(foreground) || is_shell_surface(foreground) => {
+            Front::Elsewhere
+        }
         _ => Front::Target,
     }
 }
@@ -2209,6 +2235,34 @@ mod tests {
         let ids: Vec<_> = capture.steps.iter().map(InputStep::id).collect();
         assert_eq!(ids, ["a", "a up"]);
         assert_eq!(capture.windows, [7]);
+    }
+
+    #[test]
+    fn alt_tab_back_to_this_app_is_left_out_from_the_press_of_alt() {
+        for back_in_app in [true, false] {
+            let (mut context, _preview, _interruption) = owned_recording_context(32);
+            let now = Instant::now();
+            for (id, vk, down, window) in [
+                ("a", 65, true, InputWindow::Other(7)),
+                ("a up", 65, false, InputWindow::Other(7)),
+                ("alt", 0xa4, true, InputWindow::Other(7)),
+                ("tab", 9, true, InputWindow::Other(7)),
+                ("tab again", 9, true, InputWindow::Other(7)),
+                ("tab in the list", 9, true, InputWindow::WindowSwitcher(3)),
+                ("tab up", 9, false, InputWindow::WindowSwitcher(3)),
+                ("alt up", 0xa4, false, InputWindow::ThisApp),
+            ] {
+                context.append_from(named_key(id, vk, down), window, now);
+            }
+            if !back_in_app {
+                context.append_from(named_key("b", 66, true), InputWindow::Other(8), now);
+                context.append_from(named_key("b up", 66, false), InputWindow::Other(8), now);
+            }
+            let capture = RecordingCapture::from(context);
+            let count = if back_in_app { 2 } else { 10 };
+            assert_eq!(capture.steps.len(), count);
+            assert_eq!(capture.windows.len(), if back_in_app { 1 } else { 2 });
+        }
     }
 
     #[test]

@@ -1,4 +1,5 @@
-//! Leaves the stop keys out of a recording that they finished.
+//! Leaves the keys out of a recording that only ended it: the stop keys, and
+//! Alt+Tab back to this app.
 use crate::model::InputStep;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -53,6 +54,42 @@ pub(crate) fn without_stop_keys(mut steps: Vec<InputStep>) -> Vec<InputStep> {
     steps
 }
 
+const TAB: u16 = 0x09;
+
+fn is_alt(vk: u16) -> bool {
+    stop_key(vk) == Some(StopKey::Alt)
+}
+
+/// Whether this step presses Tab while the recorded steps hold Alt.
+#[cfg_attr(not(windows), allow(dead_code))] // Only the Windows recorder asks.
+pub(crate) fn is_alt_tab(steps: &[InputStep], next: &InputStep) -> bool {
+    matches!(next, InputStep::KeyDown { vk: TAB, .. })
+        && steps
+            .iter()
+            .rev()
+            .find_map(|step| match step {
+                InputStep::KeyDown { vk, .. } if is_alt(*vk) => Some(true),
+                InputStep::KeyUp { vk, .. } if is_alt(*vk) => Some(false),
+                _ => None,
+            })
+            .unwrap_or(false)
+}
+
+/// Where the Alt+Tab begins whose Tab comes after these steps. That is the press
+/// of Alt, unless the user did something else while it was down.
+#[cfg_attr(not(windows), allow(dead_code))] // Only the Windows recorder asks.
+pub(crate) fn alt_tab_start(steps: &[InputStep]) -> usize {
+    let mut start = steps.len();
+    for (index, step) in steps.iter().enumerate().rev() {
+        match step {
+            InputStep::KeyDown { vk, .. } if is_alt(*vk) => start = index,
+            InputStep::MouseMove { .. } => {}
+            _ => break,
+        }
+    }
+    start
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,6 +132,33 @@ mod tests {
                 _ => ".".into(),
             })
             .collect()
+    }
+
+    fn key(vk: u16, down: bool) -> InputStep {
+        serde_json::from_value(serde_json::json!({
+            "type": if down { "keyDown" } else { "keyUp" }, "id": "k", "enabled": true,
+            "delayMs": 0, "vk": vk, "scanCode": 1, "extended": false, "label": "k",
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn alt_tab_begins_with_the_press_of_alt() {
+        let tab = key(0x09, true);
+        let typed = [key(0x41, true), key(0x41, false)];
+        let held = [&typed[..], &[key(0xa4, true), key(0xa4, true)]].concat();
+        assert!(is_alt_tab(&held, &tab));
+        assert!(!is_alt_tab(&held, &key(0x41, true)));
+        assert_eq!(alt_tab_start(&held), 2);
+
+        let released = [&held[..], &[key(0xa4, false)]].concat();
+        assert!(!is_alt_tab(&released, &tab));
+        assert!(!is_alt_tab(&typed, &tab));
+
+        // Alt+A came first, so only the Tab belongs to the switch.
+        let used = [&held[..], &typed[..]].concat();
+        assert!(is_alt_tab(&used, &tab));
+        assert_eq!(alt_tab_start(&used), used.len());
     }
 
     #[test]

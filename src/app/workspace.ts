@@ -650,9 +650,14 @@ export class Workspace {
     this.set({ startPending: false });
     await this.guarded(async () => { await ipc.invoke("stop_macro"); });
   }
+  /** A waiting run can only be sent back to a window that was chosen for it. */
+  get canCarryOn(): boolean {
+    const { state, macroId } = this.current.playback;
+    return state === "waiting" && macroId !== null && this.macro(macroId)?.target.kind === "window";
+  }
   /** Pauses a run, or goes on with one that is paused or waiting. */
   async pause(): Promise<void> {
-    await this.guarded(async () => { await (this.current.playback.state === "waiting" ? ipc.carryOnMacro() : ipc.invoke("pause_macro")); });
+    await this.guarded(async () => { await (this.canCarryOn ? ipc.carryOnMacro() : ipc.invoke("pause_macro")); });
   }
   closeLastRun(): void { this.set({ lastRun: null }); }
 

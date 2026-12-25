@@ -196,3 +196,25 @@ test("a shortcut from before a recording that could not begin starts nothing", a
   await page.waitForTimeout(300);
   await expect(strip(page)).toHaveCount(0);
 });
+
+test("a waiting run offers to carry on only when it has a window to go back to", async ({ page }) => {
+  const look = () => page.evaluate(async () => {
+    const modulePath = "/src/ipc.mock.ts";
+    (await import(modulePath) as typeof import("../../src/ipc.mock")).lookAtAppDuringMockRun();
+  });
+  await openWith(page, [report, other], {}, "&mockRunStepMs=3000");
+  await button(page, "Start Something else").click();
+  await expect(strip(page)).toContainText("Something else is running");
+  await look();
+  await expect(strip(page)).toContainText("It carries on when you go to another app.");
+  await expect(button(page, "Carry on")).toHaveCount(0);
+  await button(page, "Pause").click();
+  await expect(strip(page)).toContainText("Something else is paused");
+  await button(page, "Stop Something else").click();
+
+  await button(page, "Start Fill in the report").click();
+  await expect(strip(page)).toContainText("Fill in the report is running");
+  await look();
+  await button(page, "Carry on").click();
+  await expect(strip(page)).toContainText("Fill in the report is running");
+});

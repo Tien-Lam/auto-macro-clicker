@@ -122,3 +122,13 @@ test("exports every stored macro without changing numbers it cannot read", async
   expect(raw).toContain("\"id\":\"future-raw\"");
   expect(raw).toContain("18446744073709551616");
 });
+
+test("a macro that lost its name says so in the list and cannot start", async ({ page }) => {
+  await openWith(page, [alpha, beta]);
+  await openMacro(page, "Alpha");
+  await page.getByLabel("Name of this macro").fill("");
+  await button(page, "Back to your macros").click();
+  await expect(macroRow(page, "Macro without a name")).toContainText("Not saved: it needs a name.");
+  await expect(button(page, "Start Macro without a name")).toBeDisabled();
+  await expect(button(page, "Start Beta")).toBeEnabled();
+});

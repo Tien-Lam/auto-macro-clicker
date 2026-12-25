@@ -900,7 +900,7 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
     case "playback_progress":
       return structuredClone(mockProgress) as T;
     case "carry_on_macro":
-      if (mockPlayback.state === "waiting") setMockPlayback("running");
+      if (mockPlayback.state === "waiting" && mockMacros.find(({ id }) => id === mockPlayback.macroId)?.target.kind === "window") setMockPlayback("running");
       return mockPlayback as T;
     case "save_macro": {
       if (mockRecording) {

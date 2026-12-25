@@ -179,6 +179,20 @@ fn nothing_is_sent_while_this_app_is_in_front() {
 }
 
 #[test]
+fn a_window_that_the_user_only_passes_does_not_end_the_wait() {
+    let run = start(two_presses(false), Desk::new(Front::ThisApp));
+    until("waiting", || run.desk.waiting.lock().last() == Some(&true));
+    for front in [Front::Target, Front::Elsewhere, Front::ThisApp] {
+        *run.desk.front.lock() = front;
+        thread::sleep(Duration::from_millis(40));
+        assert!(run.desk.sent.lock().is_empty());
+    }
+    *run.desk.front.lock() = Front::Target;
+    run.thread.join().unwrap().unwrap();
+    assert_eq!(run.desk.sent.lock().len(), 4);
+}
+
+#[test]
 fn a_window_other_than_the_chosen_one_does_not_end_the_wait() {
     let run = start(two_presses(true), Desk::new(Front::ThisApp));
     until("waiting", || run.desk.waiting.lock().last() == Some(&true));

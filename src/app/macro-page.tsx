@@ -356,7 +356,7 @@ function Note({ kind, title, children }: { kind: "run" | "no"; title: string; ch
 const goBackWords = (macro: MacroProfile | null) => macro?.target.kind === "window" ? `go back to ${quoted(macro.target.title)}` : "go to another app";
 const RUN_WORDS: Record<"running" | "waiting" | "paused" | "stopping", { title: string; text: (macro: MacroProfile | null) => string }> = {
   running: { title: "is running.", text: () => "Changes wait until it ends." },
-  waiting: { title: "is waiting, because you are in this app.", text: (macro) => `Look around as long as you like. It carries on when you ${goBackWords(macro)}, or press Carry on.` },
+  waiting: { title: "is waiting, because you are in this app.", text: (macro) => `Look around as long as you like. It carries on when you ${goBackWords(macro)}${macro?.target.kind === "window" ? ", or press Carry on" : ""}.` },
   paused: { title: "is paused.", text: () => "You can look around. Changes wait until it ends." },
   stopping: { title: "is stopping.", text: () => "You can look around. Changes wait until it ends." },
 };

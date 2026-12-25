@@ -1301,6 +1301,10 @@ fn user_came_to_app<M: PlaybackMechanics>(
     false
 }
 
+/// How long another app has to stay in front before a run without a chosen window
+/// goes on. The user may only be passing through it.
+const SETTLE_TIME: Duration = Duration::from_millis(300);
+
 /// Waits while a window of this app is in front, so that the user can look
 /// around during a run. Goes on when the chosen window is back in front, or when
 /// the user asks to carry on. Without a chosen window, any other app will do.
@@ -1323,18 +1327,26 @@ fn wait_while_in_app<M: PlaybackMechanics>(
     // Like a pause, this does not count as running time.
     clock.tick(true);
     let has_window = matches!(target, crate::model::TargetSpec::Window { .. });
+    let mut in_front_since = None;
     let goes_on = loop {
         if cancel.is_cancelled() {
             break false;
         }
         if !paused.load(Ordering::SeqCst) {
             if mechanics.front(target) == Front::Target {
-                break true;
+                let since = *in_front_since.get_or_insert_with(Instant::now);
+                if has_window || since.elapsed() >= SETTLE_TIME {
+                    break true;
+                }
+            } else {
+                in_front_since = None;
             }
             if has_window && mechanics.watch().is_some_and(RunWatch::take_carry_on) {
                 break cancel.run_if_not_cancelled(|| mechanics.focus(target))?;
             }
             mechanics.show_waiting(true);
+        } else {
+            in_front_since = None;
         }
         thread::sleep(Duration::from_millis(15));
     };

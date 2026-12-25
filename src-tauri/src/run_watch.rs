@@ -23,7 +23,8 @@ pub(crate) enum Front {
     ThisApp,
     /// The chosen window, or any other app when no window is chosen.
     Target,
-    /// Another app, or none while Windows is changing it.
+    /// Another app, the taskbar or another way to switch apps when no window is
+    /// chosen, or none while Windows is changing it.
     Elsewhere,
 }
 

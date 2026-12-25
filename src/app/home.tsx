@@ -124,14 +124,18 @@ function MacroRow({ macro, schedulesPaused }: { macro: MacroProfile; schedulesPa
   const gone = windowState(macro.target, state.targets) === "gone";
   const { before, window, after } = listSentence(macro, clickerSettings(macro, state.plans.get(macro.id)), gone, schedulesPaused);
   const running = playback.macroId === macro.id && playback.state !== "idle" ? RUN_WORDS[playback.state] : null;
+  const name = macro.name.trim() || "Macro without a name";
+  const save = state.saves.get(macro.id);
+  const unsaved = save?.state === "invalid" || save?.state === "failed" ? save.reason : null;
   return <>
     <button type="button" className="main" onClick={() => store.openMacro(macro.id)}>
-      <b>{macro.name}</b>
+      <b>{name}</b>
+      {unsaved && <span><b>Not saved:</b> {unsaved}.</span>}
       <span className="sen">{before}<i className={gone ? "gone" : macro.target.kind === "global" ? "any" : ""}>{window}</i>{after}</span>
     </button>
     {gone && !running
-      ? <button type="button" className="b" aria-label={`Choose the window for ${macro.name}`} disabled={store.locked} onClick={() => { store.openMacro(macro.id); store.requestPanel("window"); }}>Choose window</button>
-      : <button type="button" className="go" aria-label={running ? `${running}: ${macro.name}` : `Start ${macro.name}`} disabled={store.locked || startBlocker(state) !== null || !macro.steps.some((step) => step.enabled)}
+      ? <button type="button" className="b" aria-label={`Choose the window for ${name}`} disabled={store.locked} onClick={() => { store.openMacro(macro.id); store.requestPanel("window"); }}>Choose window</button>
+      : <button type="button" className="go" aria-label={running ? `${running}: ${name}` : `Start ${name}`} disabled={store.locked || unsaved !== null || startBlocker(state) !== null || !macro.steps.some((step) => step.enabled)}
         onClick={() => void store.start(macro.id)}>{running ?? "Start"}</button>}
   </>;
 }
