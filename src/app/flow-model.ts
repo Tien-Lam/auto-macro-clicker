@@ -246,7 +246,7 @@ export function outcomeTarget(outcome: VisualOutcome, at: number, steps: readonl
   return end === null ? null : end + 1;
 }
 /** The end of the innermost repeat that a step runs in. The start of a repeat is outside it. */
-export function enclosingLoopEnd(steps: readonly AnyStep[], at: number): number | null {
+export function enclosingLoopEnd(steps: readonly { type: string }[], at: number): number | null {
   if (steps[at].type === "loopEnd") return at;
   let depth = 0;
   for (let index = at + 1; index < steps.length; index += 1) {
@@ -259,7 +259,7 @@ export function enclosingLoopEnd(steps: readonly AnyStep[], at: number): number 
 }
 
 /** The steps that a check may jump to: later, on, and not inside a repeat that the check is outside of. */
-export function jumpTargets(steps: readonly InputStep[], at: number): InputStep[] {
+export function jumpTargets<Step extends { id: string; type: string; enabled: boolean }>(steps: readonly Step[], at: number): Step[] {
   if (loopProblem(steps)) return [];
   const enabled = steps.filter((step) => step.enabled);
   const from = enabled.findIndex((step) => step.id === steps[at].id);

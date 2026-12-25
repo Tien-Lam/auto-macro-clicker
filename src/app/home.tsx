@@ -20,7 +20,10 @@ export function Home() {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<{ tag: string } | "all" | "favorites">("all");
   const [sort, setSort] = useState<LibrarySort>("recent");
-  const { macros, inactive, removed, playback, hydrated, schedule } = state;
+  const { inactive, removed, playback, hydrated, schedule, recording } = state;
+  // A new recording gets its place in the list when it is finished.
+  const recordingNew = recording?.isNew ? recording.macroId : null;
+  const macros = useMemo(() => state.macros.filter(({ id }) => id !== recordingNew), [state.macros, recordingNew]);
   const { metadata } = library;
 
   const entries = useMemo(() => organizeLibrary([

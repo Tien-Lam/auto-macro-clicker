@@ -33,8 +33,9 @@ const MERGE_WINDOW_MS = 1_500;
 const MAX_EARLY_STEPS = 10_000;
 
 export type InactiveMacro = InactiveSchemaV1MacroSummary | InactiveSchemaV2MacroSummary;
+export interface FlowPlace { stepId: string; part: "step" | "check" }
 export type Screen =
-  | { name: "home" } | { name: "macro"; id: string } | { name: "inactive"; storageKey: string }
+  | { name: "home" } | { name: "macro"; id: string; show?: FlowPlace | null } | { name: "inactive"; storageKey: string }
   | { name: "ready"; from: Screen } | { name: "files"; from: Screen; section?: string };
 
 /** What undo brings back. The parts are never changed in place, so a snapshot costs almost nothing. */
@@ -84,6 +85,8 @@ export interface WorkspaceState {
   lastRun: LastRun | null;
   recording: RecordingState | null;
   removed: RemovedMacro[];
+  /** Copied steps, for this macro or another one. */
+  clipboard: readonly InputStep[];
   /** Goes up when a macro may have got another earlier version. */
   versionsRevision: number;
   upgrade: SchemaV2UpgradeStatus | null;
@@ -136,7 +139,7 @@ const initialState: WorkspaceState = {
   capabilities: failClosedPlatformCapabilities("The app is still starting."), pendingCapabilities: new Set(), checkingNative: false,
   emergency: { hotkey: "Ctrl+Alt+Esc", generation: 0, registered: false, error: "not loaded" },
   playback: { state: "idle", macroId: null }, startPending: false, progress: null, lastRun: null, recording: null,
-  removed: [], versionsRevision: 0, upgrade: null,
+  removed: [], clipboard: [], versionsRevision: 0, upgrade: null,
   candidateGate: { enabled: false, gate: "final-candidate-disabled", nativeRecording: false, selectedWindowPlayback: false, globalPlayback: false, storageActivation: false },
   busy: false, targetRequired: new Set(), panelRequest: null, error: null, toast: null,
 };
@@ -216,7 +219,7 @@ export class Workspace {
     }
     if (screen.name === "ready" || screen.name === "home") void this.refreshTargets(true);
   }
-  openMacro(id: string): void { this.open({ name: "macro", id }); }
+  openMacro(id: string, show: FlowPlace | null = null): void { this.open({ name: "macro", id, show }); }
   requestPanel(panel: WorkspaceState["panelRequest"]): void { this.set({ panelRequest: panel }); }
   macro(id: string | null | undefined): MacroProfile | null {
     return this.current.macros.find((macro) => macro.id === id) ?? null;
@@ -504,6 +507,8 @@ export class Workspace {
   }
 
   // ---- making, copying and removing
+
+  copySteps(steps: readonly InputStep[]): void { this.set({ clipboard: steps }); }
 
   /** Shows a macro that is kept only once it is changed or started. */
   addFresh(macro: MacroProfile): void {

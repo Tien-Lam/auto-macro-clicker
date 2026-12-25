@@ -46,6 +46,8 @@ export function macroBlockers(state: WorkspaceState, macro: MacroProfile, proble
   const blockers: Blocker[] = [];
   const everything = startBlocker(state);
   if (everything) blockers.push(everything);
+  const unreadable = state.planErrors.get(macro.id);
+  if (unreadable) blockers.push({ text: `Its checks can’t be read, so it can’t be changed either: ${unreadable}` });
   const chooseWindow: Fix = { label: "Choose the window", go: "chooseWindow" };
   if (state.targetRequired.has(macro.id)) blockers.push({ text: "Your change is back, but not saved yet. Choose its window again to go on.", fix: chooseWindow });
   if (!macro.steps.some((step) => step.enabled)) blockers.push({ text: macro.steps.length ? "All of its steps are off." : "It has no steps yet." });
@@ -55,8 +57,6 @@ export function macroBlockers(state: WorkspaceState, macro: MacroProfile, proble
   if (macro.trigger.kind === "schedule" && macro.target.kind === "global") blockers.push({ text: "Choose a window. A macro that the clock starts always needs one.", fix: chooseWindow });
   const save = state.saves.get(macro.id);
   if (!blockers.length && (save?.state === "failed" || save?.state === "invalid")) blockers.push({ text: `It is not saved: ${save.reason}.`, fix: save.state === "failed" ? { label: "Try again", go: "retrySave" } : undefined });
-  const plan = state.planErrors.get(macro.id);
-  if (plan) blockers.push({ text: `Its checks can’t be read: ${plan}` });
   return blockers;
 }
 

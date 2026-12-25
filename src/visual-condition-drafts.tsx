@@ -81,7 +81,8 @@ export function VisualConditionsDraftProvider({ children }: { children: ReactNod
         dirty: false, busy: false, error: "", status: "Recovered draft discarded; saved conditions unchanged.", ruleId: draft.sourcePlan?.rules[0]?.id ?? "" }));
     }
     for (const { entry, restored, conflict } of recovery.active.values()) {
-      if (entry.kind !== "visual" || !restored || conflict || appliedRecovery.current.has(entry.id)) continue;
+      // The store of the app looks after Windows macros.
+      if (entry.kind !== "visual" || entry.draft.plan.key.platform === "windows" || !restored || conflict || appliedRecovery.current.has(entry.id)) continue;
       appliedRecovery.current.add(entry.id);
       appliedEpochs.current.set(entry.id, recovery.revision(entry.id));
       loaded.current.add(draftKey(entry.draft.plan.key));

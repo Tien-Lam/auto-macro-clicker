@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { Crosshair } from "lucide-react";
 import { invoke } from "./ipc";
 import type { ScreenPickMode, ScreenSelection } from "./types";
 
@@ -55,12 +54,12 @@ export function ScreenPickButton<Mode extends ScreenPickMode>({ mode, label = la
   }
 
   return (
-    <div className="screen-picker">
+    <div>
       {/* Not disabled while picking, so that keyboard focus stays on it. */}
-      <button className="secondary-button" type="button" disabled={disabled} aria-disabled={picking} onClick={() => void pick()}>
-        <Crosshair size={15} /> {picking ? "Picking on screen…" : label}
+      <button className="b" type="button" disabled={disabled} aria-disabled={picking} onClick={() => void pick()}>
+        {picking ? "Picking on screen…" : label}
       </button>
-      {error && <p className="field-error" role="alert">{error}</p>}
+      {error && <p className="wrong" role="alert">{error}</p>}
     </div>
   );
 }

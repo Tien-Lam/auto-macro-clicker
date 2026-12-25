@@ -30,7 +30,7 @@ import { IssueAlert } from "./issue-alert";
 import { NativeStateStrip } from "./native-state-strip";
 import { useSessionRecovery } from "./session-recovery-provider";
 import { recoverySourceRevision } from "./session-recovery";
-import { VisualConditionsPanel } from "./visual-conditions-panel";
+import { MacChecksPanel } from "./mac-checks-panel";
 import { MacroDiagnosticsPanel } from "./macro-diagnostics-panel";
 import { MacroPreviewPanel } from "./macro-preview-panel";
 import {
@@ -1019,7 +1019,7 @@ export function InactiveSchemaV2Workspace({
           );
         })()}
 
-        {draft.platform === "macos" && <VisualConditionsPanel macroKey={{platform:"macos",macroId:draft.id}} steps={draft.steps} target={{platform:"macos",target:draft.target}} disabled={candidatePending || Boolean(candidateRecording?.active) || playback.state!=="idle"} emergencyGeneration={emergencyGeneration} />}
+        {draft.platform === "macos" && <MacChecksPanel macroId={draft.id} steps={draft.steps} target={draft.target} disabled={candidatePending || Boolean(candidateRecording?.active) || playback.state!=="idle"} emergencyGeneration={emergencyGeneration} />}
         <label className="field fill">
           <span>Notes (read-only)</span>
           <textarea value={draft.notes} readOnly />
