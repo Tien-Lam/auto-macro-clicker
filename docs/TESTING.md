@@ -24,8 +24,8 @@ and follows every referenced repository-local workflow or action definition.
 Browser E2E does not exercise Tauri, Windows hooks, `SendInput`, real hotkey registration, or physical gamepads. Keep renderer policy in browser tests, backend contracts and scheduling in Rust tests, and live operating-system behavior in the native tiers below.
 
 Session recovery tests exercise device-local storage bounds, unsupported-data
-preservation, explicit restore/discard, source conflicts, reloads, and draft/native
-separation. Bundle tests exercise strict import validation, selection previews,
+preservation, explicit restore/discard, source conflicts and reloads, and check that
+bringing a change back starts nothing. Bundle tests exercise strict import validation, selection previews,
 fresh identity/condition-branch remapping, and macro/companion transaction failure
 and startup recovery. Renderer mocks verify the UI workflow, not filesystem
 durability; native persistence guarantees belong in Rust fault tests. Neither
@@ -33,9 +33,8 @@ feature's automated tests authorize native input or satisfy live acceptance rows
 
 Macro preview unit tests compare scheduled ordering, explicit visual hypotheses,
 forward branches, duration caps, and held-input bookkeeping with native policy.
-Browser tests verify input-free stepping, saved/draft source separation, stale
-trace invalidation, bounded displays, inactive-profile inspection, and keyboard/
-axe checks in all themes at minimum size. An opt-in renderer mock command audit
+Browser tests verify that a walk through a macro sends no input, follows the choices
+for each check, and passes keyboard and axe checks in all themes at minimum size. An opt-in renderer mock command audit
 checks that preview actions issue no IPC; it is not native delivery evidence.
 
 The existing Windows quality job tests the PE subsystem reader with inert header
