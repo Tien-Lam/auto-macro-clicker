@@ -1011,8 +1011,8 @@ that passed, without rebuilding or resigning after approval.
   and Rust checks can run on macOS.
 - Add `macos-latest` Rust check, Clippy, unit, integration, renderer build, and
   unsigned app bundle smoke jobs.
-- Include the macOS job in `Required CI`; do not leave it informational after the
-  backend is merged.
+- Include the macOS job in `Required CI` on `main`. To limit cost it does not run
+  on pull requests, so a failure on `main` must be fixed before other work.
 - Compile the native code for `aarch64-apple-darwin` and `x86_64-apple-darwin`.
   A cross-compile is build evidence, not live Intel runtime evidence.
 - Assert bundle metadata, architectures, entitlements, hardened runtime, signature,

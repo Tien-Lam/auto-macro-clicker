@@ -44,6 +44,19 @@ export function planForPaths(paths: string[]): CiPlan {
   return plan;
 }
 
+/**
+ * The macOS job costs more than all the others together, so it runs after the
+ * merge. Starting the workflow by hand runs it on a branch.
+ */
+export function planForPullRequest(paths: string[]): CiPlan {
+  return { ...planForPaths(paths), macos: false };
+}
+
+/** What a merge still needs when its pull request passed with the same files. */
+export function planAfterPassingPullRequest(paths: string[]): CiPlan {
+  return { ...nothing, macos: planForPaths(paths).macos };
+}
+
 // Only runs on main save the caches that pull requests restore, so a change to
 // any of these must run on main even when its pull request already passed.
 const cacheInputs =
@@ -114,16 +127,20 @@ async function mainCachesExist(): Promise<boolean> {
 async function planForEvent(): Promise<{ plan: CiPlan; reason: string }> {
   const event = process.env.GITHUB_EVENT_NAME;
   if (event === "pull_request") {
-    return { plan: planForPaths(changedPaths()), reason: "files changed by the pull request" };
+    return { plan: planForPullRequest(changedPaths()), reason: "files changed by the pull request" };
   }
   if (event === "push") {
     try {
+      const paths = changedPaths();
       if (
-        !changesCacheInputs(changedPaths()) &&
+        !changesCacheInputs(paths) &&
         (await alreadyPassed(process.env.GITHUB_SHA ?? "")) &&
         (await mainCachesExist())
       ) {
-        return { plan: { ...nothing }, reason: "the pull request passed with the same files" };
+        return {
+          plan: planAfterPassingPullRequest(paths),
+          reason: "the pull request passed with the same files",
+        };
       }
     } catch (error) {
       console.error(`Running everything: ${error instanceof Error ? error.message : error}`);

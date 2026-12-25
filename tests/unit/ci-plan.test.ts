@@ -1,7 +1,12 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import { changesCacheInputs, planForPaths } from "../../scripts/ci-plan";
+import {
+  changesCacheInputs,
+  planAfterPassingPullRequest,
+  planForPaths,
+  planForPullRequest,
+} from "../../scripts/ci-plan";
 
 const all = { frontend: true, e2e: true, windows: true, macos: true };
 const none = { frontend: false, e2e: false, windows: false, macos: false };
@@ -38,6 +43,14 @@ describe("CI plan", () => {
 
   it("runs everything when the change could not be read", () => {
     expect(planForPaths([])).toEqual(all);
+  });
+
+  it("leaves the macOS job of a pull request to the merge", () => {
+    for (const path of ["src-tauri/src/lib.rs", "src/App.tsx", "bun.lock"]) {
+      expect(planForPullRequest([path])).toEqual({ ...planForPaths([path]), macos: false });
+      expect(planAfterPassingPullRequest([path])).toEqual({ ...none, macos: true });
+    }
+    expect(planAfterPassingPullRequest(["docs/TESTING.md"])).toEqual(none);
   });
 
   it("refreshes main's caches when their inputs change", () => {

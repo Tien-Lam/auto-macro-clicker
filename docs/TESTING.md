@@ -48,10 +48,12 @@ launch. Debug builds keep their diagnostic console.
 
 Required CI runs only the jobs a change needs. `scripts/ci-plan.ts` maps changed
 paths to jobs, and a path it does not name runs everything, so add a rule there
-when a new kind of file needs fewer checks. The macOS job costs the most and
-starts only after the other jobs pass. A push to `main` skips the jobs when its
-pull request already passed with exactly the same files, unless the dependency
-caches need a refresh. To run every job, start the CI workflow by hand:
+when a new kind of file needs fewer checks. The macOS job costs the most,
+so it runs only after a merge to `main`, once the other jobs pass. A pull request
+can therefore pass `Required CI` and still break macOS. A push to `main` skips the
+other jobs when its pull request already passed with exactly the same files,
+unless the dependency caches need a refresh. To run every job on a branch, for
+example before merging a risky macOS change, start the CI workflow by hand:
 `gh workflow run ci.yml --ref <branch>`.
 
 Required CI keeps PowerShell parsing in the Linux frontend job. Its blocking

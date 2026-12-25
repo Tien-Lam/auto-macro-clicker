@@ -11,8 +11,10 @@ on:
 permissions:
   contents: read
 
+# Each merge gets its own group. In a shared one, a newer merge would replace a
+# waiting run, and the macOS job would never check the older change.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -174,8 +176,8 @@ jobs:
 
   rust-macos:
     name: Rust macOS compatibility
-    # A macOS minute costs six times a Windows one, so this job starts only
-    # after the others pass. A failed or superseded push then never reaches it.
+    # A macOS minute costs six times a Windows one, so the plan leaves this job
+    # out of pull requests, and it starts only after the others pass.
     needs: [plan, frontend, rust-msrv, rust-quality]
     if: >-
       !cancelled() &&

@@ -43,6 +43,13 @@ jobs:
               tail -n 1
           )"
           test "${required_conclusion}" = success
+          # Required CI also passes when a commit did not need the macOS job. Start
+          # the CI workflow by hand on main to run that job for such a commit.
+          gh api --paginate \
+            -H 'Accept: application/vnd.github+json' \
+            "/repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/check-runs?filter=latest&per_page=100" \
+            --jq '.check_runs[] | select(.name == "Rust macOS compatibility") | .conclusion' |
+            grep -Fx success
 
       - name: Set up declared toolchains with mise
         uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
