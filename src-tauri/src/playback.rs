@@ -979,7 +979,17 @@ fn run_profile_inner<M: PlaybackMechanics>(
                 clock.tick(paused.load(Ordering::SeqCst)),
                 skipped || !held_inputs.is_empty(),
             ));
-            if !wait_with_controls(delay_ms, cancel.flag(), &paused, &mut clock, duration_limit) {
+            let holds = !held_inputs.is_empty();
+            if !wait_in_run(
+                mechanics,
+                &profile.target,
+                holds,
+                delay_ms,
+                &cancel,
+                &paused,
+                &mut clock,
+                duration_limit,
+            )? {
                 return Ok(());
             }
 
@@ -1115,13 +1125,16 @@ fn run_profile_inner<M: PlaybackMechanics>(
 
             arrived(RunEventKind::Step);
             if let InputStep::Wait { duration_ms, .. } = step {
-                if !wait_with_controls(
+                if !wait_in_run(
+                    mechanics,
+                    &profile.target,
+                    !held_inputs.is_empty(),
                     *duration_ms,
-                    cancel.flag(),
+                    &cancel,
                     &paused,
                     &mut clock,
                     duration_limit,
-                ) {
+                )? {
                     return Ok(());
                 }
             } else if let InputStep::SetVariable { name, change, .. } = step {
@@ -1132,13 +1145,16 @@ fn run_profile_inner<M: PlaybackMechanics>(
                 }
             } else if let InputStep::LoopEnd { .. } = step {
                 if let Some(first) = active_loops.next_pass(cursor) {
-                    if !wait_with_controls(
+                    if !wait_in_run(
+                        mechanics,
+                        &profile.target,
+                        !held_inputs.is_empty(),
                         PASS_PAUSE_MS,
-                        cancel.flag(),
+                        &cancel,
                         &paused,
                         &mut clock,
                         duration_limit,
-                    ) {
+                    )? {
                         return Ok(());
                     }
                     // A skipped press is decided again in the next pass. A moved
@@ -1232,13 +1248,16 @@ fn run_profile_inner<M: PlaybackMechanics>(
                     // The wait also follows the last character, because the next
                     // step could replace it.
                     if let InputStep::TypeText { char_delay_ms, .. } = step {
-                        if !wait_with_controls(
+                        if !wait_in_run(
+                            mechanics,
+                            &profile.target,
+                            !held_inputs.is_empty(),
                             char_delay_ms.unwrap_or(DEFAULT_CHAR_DELAY_MS),
-                            cancel.flag(),
+                            &cancel,
                             &paused,
                             &mut clock,
                             duration_limit,
-                        ) {
+                        )? {
                             return Ok(());
                         }
                     }
@@ -1270,13 +1289,16 @@ fn run_profile_inner<M: PlaybackMechanics>(
             }
         }
         if profile.playback.repeat_delay_ms > 0
-            && !wait_with_controls(
+            && !wait_in_run(
+                mechanics,
+                &profile.target,
+                !held_inputs.is_empty(),
                 profile.playback.repeat_delay_ms,
-                cancel.flag(),
+                &cancel,
                 &paused,
                 &mut clock,
                 duration_limit,
-            )
+            )?
         {
             return Ok(());
         }
@@ -1299,6 +1321,67 @@ fn user_came_to_app<M: PlaybackMechanics>(
         }
     }
     false
+}
+
+/// Windows can name another window for a moment while it changes the foreground
+/// one, so a held input is let go only after this time.
+const LEFT_TIME: Duration = Duration::from_millis(200);
+
+/// A wait between the inputs of a run. A key or button that is down keeps acting
+/// on whatever the user does next, so it cannot stay down when they leave: then
+/// this is an error, and the run ends and lets go of everything.
+#[allow(clippy::too_many_arguments)]
+fn wait_in_run<M: PlaybackMechanics>(
+    mechanics: &M,
+    target: &crate::model::TargetSpec,
+    holds_input: bool,
+    ms: u64,
+    cancel: &PlaybackCancel,
+    paused: &AtomicBool,
+    clock: &mut ActiveClock,
+    duration_limit: Option<Duration>,
+) -> Result<bool, String> {
+    if !holds_input {
+        return Ok(wait_with_controls(
+            ms,
+            cancel.flag(),
+            paused,
+            clock,
+            duration_limit,
+        ));
+    }
+    let has_window = matches!(target, crate::model::TargetSpec::Window { .. });
+    let left_at = std::cell::Cell::new(None);
+    let problem = std::cell::Cell::new(None);
+    let left = || {
+        match mechanics.front(target) {
+            Front::ThisApp => problem.set(Some(
+                "you opened this app while the macro held a key or button down",
+            )),
+            Front::Elsewhere if has_window => {
+                let since = left_at.get().unwrap_or_else(Instant::now);
+                left_at.set(Some(since));
+                if since.elapsed() >= LEFT_TIME {
+                    problem.set(Some(
+                        "the chosen window is no longer in front, and the macro held a key or button down",
+                    ));
+                }
+            }
+            _ => left_at.set(None),
+        }
+        problem.get().is_some()
+    };
+    let finished = wait_with_control_probe(
+        ms,
+        &|| cancel.is_cancelled() || left(),
+        paused,
+        clock,
+        duration_limit,
+    );
+    match problem.get() {
+        Some(problem) if !cancel.is_cancelled() => Err(problem.into()),
+        _ => Ok(finished),
+    }
 }
 
 /// How long another app has to stay in front before a run without a chosen window

@@ -283,6 +283,52 @@ fn a_held_key_is_let_go_and_never_waits() {
 }
 
 #[test]
+fn a_key_that_is_held_during_a_wait_is_let_go_when_the_user_leaves() {
+    for (with_window, front, ends) in [
+        (true, Front::ThisApp, true),
+        (false, Front::ThisApp, true),
+        (true, Front::Elsewhere, true),
+        (false, Front::Elsewhere, false),
+    ] {
+        let mut profile = two_presses(with_window);
+        profile.steps.truncate(2);
+        if let InputStep::KeyUp { delay_ms, .. } = &mut profile.steps[1] {
+            *delay_ms = if ends { 60_000 } else { 400 };
+        }
+        let run = start(profile, Desk::new(Front::Target));
+        until("the key is down", || run.desk.sent.lock().len() == 1);
+        *run.desk.front.lock() = front;
+        let left = Instant::now();
+        let result = run.thread.join().unwrap();
+        if ends {
+            assert!(result.unwrap_err().contains("held a key or button down"));
+            assert!(left.elapsed() < Duration::from_secs(5));
+            assert_eq!(*run.desk.sent.lock(), ["a"]);
+            assert_eq!(run.desk.released.load(Ordering::SeqCst), 1);
+        } else {
+            result.unwrap();
+            assert_eq!(*run.desk.sent.lock(), ["a", "b"]);
+        }
+    }
+}
+
+#[test]
+fn a_held_key_stays_down_while_windows_changes_the_front_window() {
+    let mut profile = two_presses(true);
+    profile.steps.truncate(2);
+    if let InputStep::KeyUp { delay_ms, .. } = &mut profile.steps[1] {
+        *delay_ms = 400;
+    }
+    let run = start(profile, Desk::new(Front::Target));
+    until("the key is down", || run.desk.sent.lock().len() == 1);
+    *run.desk.front.lock() = Front::Elsewhere;
+    thread::sleep(Duration::from_millis(30));
+    *run.desk.front.lock() = Front::Target;
+    run.thread.join().unwrap().unwrap();
+    assert_eq!(*run.desk.sent.lock(), ["a", "b"]);
+}
+
+#[test]
 fn time_spent_waiting_does_not_use_up_the_time_limit() {
     let mut profile = two_presses(false);
     profile.playback.duration_ms = Some(60);
