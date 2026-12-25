@@ -179,3 +179,20 @@ test("Start stays off while keys may still be held from before", async ({ page }
   await button(page, "Your macros").click();
   await expect(button(page, "Start Demo text click")).toBeEnabled();
 });
+
+test("without permission to click, Start is off and says where to look", async ({ page }) => {
+  await open(page, "?mockInputPostingNotGranted=1&mockRejectUnexpectedTargetRequest=1");
+  await expect(button(page, "Start Demo text click")).toBeDisabled();
+  await openMacro(page);
+  await expect(page.locator(".ctl")).toContainText("Start is off.");
+  await button(page, "See what is wrong").click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("1 thing needs you");
+});
+
+test("a shortcut from before a recording that could not begin starts nothing", async ({ page }) => {
+  await open(page, "?mockStaleTriggerAfterRecordingPreflight=1");
+  await button(page, "Record what I do").click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  await page.waitForTimeout(300);
+  await expect(strip(page)).toHaveCount(0);
+});
