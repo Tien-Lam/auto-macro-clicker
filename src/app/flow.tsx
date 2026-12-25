@@ -59,7 +59,7 @@ export const Row = memo(function Row({ row, step, steps, group, rule, playback, 
     content = <>
       <div className="trk gt" style={{ minHeight: row.height }} />
       <div className="gap" onDragOver={canMoveHere ? (event) => event.preventDefault() : undefined} onDrop={canMoveHere ? drop : undefined}>
-        {canMoveHere ? <button type="button" className="mv" onClick={() => actions.drop(row.at)}>Move here<span className="sr">{row.stepId ? `, before step ${row.at + 1}` : ", to the end"}</span></button>
+        {canMoveHere ? <button type="button" className="mv" aria-label={row.stepId ? `Move here, before step ${row.at + 1}` : "Move here, to the end"} onClick={() => actions.drop(row.at)}>Move here</button>
           : editable && <button type="button" className="pl" aria-label={row.stepId ? `Add a step before step ${row.at + 1}` : "Add a step at the end"} title={row.stepId ? `Add a step before step ${row.at + 1}` : "Add a step at the end"} onClick={() => actions.add(row.at)}><Icon name="plus" /></button>}
         {row.delayMs > 0 && <button type="button" className="dl" aria-label={`Waits ${shortTime(row.delayMs)} before step ${row.at + 1}`} disabled={!editable} onClick={pick("step")}>{shortTime(row.delayMs)}</button>}
       </div>
