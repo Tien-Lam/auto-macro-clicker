@@ -10,6 +10,7 @@ use std::sync::atomic::AtomicUsize;
 /// A backend whose foreground window the test chooses.
 struct Desk {
     front: Mutex<Front>,
+    pointer_on_the_way: AtomicBool,
     watch: RunWatch,
     sent: Mutex<Vec<String>>,
     released: AtomicUsize,
@@ -26,6 +27,7 @@ impl Desk {
     fn new(front: Front) -> Self {
         Self {
             front: Mutex::new(front),
+            pointer_on_the_way: AtomicBool::new(false),
             watch: RunWatch::default(),
             sent: Mutex::default(),
             released: AtomicUsize::new(0),
@@ -61,6 +63,9 @@ impl PlaybackMechanics for Desk {
     }
     fn front(&self, _: &TargetSpec) -> Front {
         *self.front.lock()
+    }
+    fn pointer_on_the_way(&self) -> bool {
+        self.pointer_on_the_way.load(Ordering::SeqCst)
     }
     fn watch(&self) -> Option<&RunWatch> {
         Some(&self.watch)
@@ -190,6 +195,28 @@ fn a_window_that_the_user_only_passes_does_not_end_the_wait() {
     *run.desk.front.lock() = Front::Target;
     run.thread.join().unwrap().unwrap();
     assert_eq!(run.desk.sent.lock().len(), 4);
+}
+
+#[test]
+fn a_run_at_the_pointer_waits_until_the_pointer_has_left_the_taskbar() {
+    for with_window in [false, true] {
+        for at_pointer in [false, true] {
+            let mut profile = two_presses(with_window);
+            profile.playback.use_current_position = at_pointer;
+            let desk = Desk::new(Front::ThisApp);
+            desk.pointer_on_the_way.store(true, Ordering::SeqCst);
+            let run = start(profile, desk);
+            until("waiting", || run.desk.waiting.lock().last() == Some(&true));
+            *run.desk.front.lock() = Front::Target;
+            if at_pointer {
+                thread::sleep(SETTLE_TIME + Duration::from_millis(100));
+                assert!(run.desk.sent.lock().is_empty());
+                run.desk.pointer_on_the_way.store(false, Ordering::SeqCst);
+            }
+            run.thread.join().unwrap().unwrap();
+            assert_eq!(run.desk.sent.lock().len(), 4);
+        }
+    }
 }
 
 #[test]

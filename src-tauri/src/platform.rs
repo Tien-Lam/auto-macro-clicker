@@ -553,6 +553,17 @@ pub(crate) fn pointer_position() -> Result<(i32, i32), String> {
     Err("clicking at the current pointer position is not available on this platform".into())
 }
 
+/// Whether the pointer is on this app, the taskbar or another way to switch apps.
+#[cfg(windows)]
+pub(crate) fn pointer_on_the_way() -> bool {
+    selected::pointer_on_the_way()
+}
+
+#[cfg(not(windows))]
+pub(crate) fn pointer_on_the_way() -> bool {
+    false
+}
+
 /// Where the pointer stops when it is sent to `point`: on the nearest screen.
 #[cfg(windows)]
 pub(crate) fn nearest_screen_point(point: (i32, i32)) -> (i32, i32) {

@@ -1293,6 +1293,14 @@ fn is_own_window(hwnd: HWND) -> bool {
     process_id != 0 && process_id == std::process::id()
 }
 
+pub(crate) fn pointer_on_the_way() -> bool {
+    let Ok((x, y)) = cursor_position() else {
+        return false;
+    };
+    let hwnd = unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) };
+    !hwnd.is_null() && (is_own_window(hwnd) || is_window_switcher(hwnd) || is_shell_surface(hwnd))
+}
+
 pub(crate) fn front_window(target: &TargetSpec) -> Front {
     let foreground = unsafe { GetForegroundWindow() };
     match target {

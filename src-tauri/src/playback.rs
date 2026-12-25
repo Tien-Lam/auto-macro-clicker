@@ -750,6 +750,11 @@ trait PlaybackMechanics {
     fn pointer_position(&self) -> Result<(i32, i32), String> {
         platform::pointer_position()
     }
+    /// Whether the pointer is still on this app, the taskbar or another way to
+    /// switch apps.
+    fn pointer_on_the_way(&self) -> bool {
+        platform::pointer_on_the_way()
+    }
     /// The nearest point that is on a screen.
     fn on_screen(&self, point: (i32, i32)) -> (i32, i32) {
         platform::nearest_screen_point(point)
@@ -1011,7 +1016,7 @@ fn run_profile_inner<M: PlaybackMechanics>(
             };
             let (step_cancel, decision) = loop {
                 if may_wait
-                    && !wait_while_in_app(mechanics, &profile.target, &cancel, &paused, &mut clock)?
+                    && !wait_while_in_app(mechanics, &profile, &cancel, &paused, &mut clock)?
                 {
                     return Ok(());
                 }
@@ -1195,7 +1200,7 @@ fn run_profile_inner<M: PlaybackMechanics>(
                             {
                                 if !wait_while_in_app(
                                     mechanics,
-                                    &profile.target,
+                                    &profile,
                                     &cancel,
                                     &paused,
                                     &mut clock,
@@ -1390,15 +1395,17 @@ const SETTLE_TIME: Duration = Duration::from_millis(300);
 
 /// Waits while a window of this app is in front, so that the user can look
 /// around during a run. Goes on when the chosen window is back in front, or when
-/// the user asks to carry on. Without a chosen window, any other app will do.
+/// the user asks to carry on. Without a chosen window, any other app will do. A run
+/// that clicks where the pointer is also waits until the pointer is in an app.
 /// Returns false when the run was cancelled.
 fn wait_while_in_app<M: PlaybackMechanics>(
     mechanics: &M,
-    target: &crate::model::TargetSpec,
+    profile: &MacroProfile,
     cancel: &PlaybackCancel,
     paused: &AtomicBool,
     clock: &mut ActiveClock,
 ) -> Result<bool, String> {
+    let target = &profile.target;
     if mechanics.front(target) != Front::ThisApp {
         // An old request must not take the user away from this app later.
         if let Some(watch) = mechanics.watch() {
@@ -1416,7 +1423,11 @@ fn wait_while_in_app<M: PlaybackMechanics>(
             break false;
         }
         if !paused.load(Ordering::SeqCst) {
-            if mechanics.front(target) == Front::Target {
+            // A click where the pointer is would land on the button of the taskbar
+            // that the user has just used.
+            let on_the_way =
+                profile.playback.use_current_position && mechanics.pointer_on_the_way();
+            if mechanics.front(target) == Front::Target && !on_the_way {
                 let since = *in_front_since.get_or_insert_with(Instant::now);
                 if has_window || since.elapsed() >= SETTLE_TIME {
                     break true;
