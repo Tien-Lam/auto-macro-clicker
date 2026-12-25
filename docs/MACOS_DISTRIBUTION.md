@@ -119,7 +119,8 @@ non-releasable until the Final Phase approval and live matrices pass.
 
 The `macOS Final Candidate (disabled)` workflow is manual, is scoped to the
 `macos-final-candidate` environment, and runs only for the exact `main` commit
-after that commit's `Required CI` check succeeds and its authorization input is
+after that commit's `Required CI` and `Rust macOS compatibility` checks succeed
+and its authorization input is
 exactly `TIE-265`. Before its Final Phase run, that environment must be
 configured with required reviewers and environment-only secrets; it is not a
 substitute for environment protection. The workflow never creates a GitHub release, uploads to a public

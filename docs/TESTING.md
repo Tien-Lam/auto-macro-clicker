@@ -46,11 +46,20 @@ linker policy; it is not a release installer or a live no-console observation.
 Installer smoke applies the same gate to the installed release executable before
 launch. Debug builds keep their diagnostic console.
 
+Required CI runs only the jobs a change needs. `scripts/ci-plan.ts` maps changed
+paths to jobs, and a path it does not name runs everything, so add a rule there
+when a new kind of file needs fewer checks. The macOS job costs the most,
+so it runs only after a merge to `main`, once the other jobs pass. A pull request
+can therefore pass `Required CI` and still break macOS. A push to `main` skips the
+other jobs when its pull request already passed with exactly the same files,
+unless the dependency caches need a refresh. To run every job on a branch, for
+example before merging a risky macOS change, start the CI workflow by hand:
+`gh workflow run ci.yml --ref <branch>`.
+
 Required CI keeps PowerShell parsing in the Linux frontend job. Its blocking
-macOS job uses the declared mise-managed Bun and Rust versions to type-check,
-unit-test, audit, and build the renderer; compile the Apple Silicon target;
-run native-host Clippy and Rust tests; and build unsigned release `.app` and DMG
-fixtures for Apple Silicon. The bounded app-bundle smoke validates metadata and executable layout, rejects a
+macOS job uses the declared mise-managed Bun and Rust versions to audit
+dependencies; run native-host Clippy and Rust tests; and build the renderer into
+unsigned release `.app` and DMG fixtures for Apple Silicon. The bounded app-bundle smoke validates metadata and executable layout, rejects a
 provisioning profile or certificate-backed signature, launches the bundled
 executable, requires the React workbench to mount and complete IPC hydration in
 the main production WKWebView, writes an automated readiness receipt, and
