@@ -236,14 +236,17 @@ export class Workspace {
     return next;
   }
 
-  async refreshTargets(quiet = false): Promise<void> {
+  /** Returns why the windows could not be listed, or null. */
+  async refreshTargets(quiet = false): Promise<unknown> {
     try {
       const targets = await ipc.invoke<TargetWindow[]>("list_targets");
       this.set({ targets });
       if (!quiet) this.say(`Found ${plural(targets.length, "open window")}.`);
+      return null;
     } catch (error) {
       this.set({ targets: null });
       if (!quiet) this.fail(error);
+      return error;
     }
   }
 

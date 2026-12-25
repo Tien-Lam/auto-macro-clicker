@@ -19,7 +19,7 @@ export function MacRoom({ macro }: { macro: InactiveSchemaV2MacroSummary }) {
       <InactiveSchemaV2Workspace
         externalBusy={state.busy} issue={null} summary={macro} targets={state.targets ?? []} capabilities={state.capabilities} playback={state.playback}
         finalCandidateGate={state.candidateGate} emergencyGeneration={state.emergency.generation} pendingCapabilityRequests={state.pendingCapabilities}
-        onCandidateRecordingBlockedChange={setRecording} onRefreshTargets={() => store.refreshTargets()} onStopPlayback={() => store.stop()}
+        onCandidateRecordingBlockedChange={setRecording} onRefreshTargets={async () => { const error = await store.refreshTargets(true); if (error) throw error; }} onStopPlayback={() => store.stop()}
         onExportUnchanged={() => store.exportInactive(macro)}
         onExportDraft={(profile) => { downloadFile(JSON.stringify(profile, null, 2), fileName(profile.name, "macro")); store.say("Saved to a file."); }}
         onSaved={(previousKey, summary) => { store.macosMacroSaved(previousKey, summary); library.moveMetadata(libraryEntryKey({ kind: "inactive", storageKey: previousKey }), libraryEntryKey({ kind: "inactive", storageKey: summary.storageKey })); }}

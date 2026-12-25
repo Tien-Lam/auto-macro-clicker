@@ -51,6 +51,16 @@
   justify-content: space-between;
 }
 
+/* Record, Run and Stop stay in reach however far the steps are scrolled. */
+.mac-room .main-panel > .toolbar {
+  position: sticky;
+  top: -16px;
+  z-index: 2;
+  margin: -16px -18px 0;
+  padding: 12px 18px;
+  background: var(--bg);
+}
+
 .mac-room .target-control select {
   width: 260px;
 }

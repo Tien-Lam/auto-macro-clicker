@@ -107,3 +107,21 @@ test("stale recording finalization leaves the current session active", async ({ 
     expect.objectContaining({ active: true, sessionId: result.started.sessionId }),
   );
 });
+
+
+test("the screen picker refuses a stale emergency generation, other platforms and unknown modes", async ({ page }) => {
+  const pick = (args: Record<string, unknown>) => page.evaluate(async (args) => {
+    const modulePath = "/src/ipc.ts";
+    const { invoke } = (await import(modulePath)) as typeof import("../../src/ipc");
+    return invoke("pick_from_screen", args).catch(String);
+  }, args);
+  await page.goto("/");
+  await expect(page.locator(".app[data-ready]")).toBeVisible();
+  expect(await pick({ mode: "point", expectedEmergencyGeneration: 1 })).toContain("cancelled by emergency stop");
+  expect(await pick({ mode: "window", expectedEmergencyGeneration: 0 })).toContain("unknown screen picker mode");
+  expect(await pick({ mode: "area", expectedEmergencyGeneration: 0 })).toMatchObject({ kind: "area", rect: { x: -1200 } });
+  expect(await pick({ mode: "color", expectedEmergencyGeneration: 0 })).toMatchObject({ kind: "color", red: 12 });
+  await page.goto("/?mockPlatform=macos");
+  await expect(page.locator(".app[data-ready]")).toBeVisible();
+  expect(await pick({ mode: "point", expectedEmergencyGeneration: 0 })).toContain("only on Windows");
+});
