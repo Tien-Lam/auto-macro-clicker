@@ -32,6 +32,7 @@
     "lint:rust": "cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --all-features -- -D warnings"
   },
   "dependencies": {
+    "@fontsource-variable/rubik": "^5.3.1",
     "@tauri-apps/api": "~2.11.1",
     "lucide-react": "^0.468.0",
     "react": "^18.3.1",

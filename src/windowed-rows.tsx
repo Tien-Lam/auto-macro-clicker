@@ -14,8 +14,10 @@ const OVERSCAN = "900px 0px";
  * page. A recording can hold thousands of steps, and drawing every row makes
  * the whole workspace unresponsive.
  */
-export function WindowedRows<T>({ items, scrollRootSelector, renderRow }: {
+export function WindowedRows<T>({ items, scrollRootSelector, renderRow, revealIndex }: {
   items: readonly T[];
+  /** A row that must be in the page, so that it can be scrolled to. */
+  revealIndex?: number;
   scrollRootSelector: string;
   renderRow: (item: T) => ReactNode;
 }) {
@@ -36,6 +38,7 @@ export function WindowedRows<T>({ items, scrollRootSelector, renderRow }: {
         key={start}
         size={size}
         startsVisible={start === 0 || start < fullyDrawnCount.current}
+        forced={revealIndex !== undefined && revealIndex >= start && revealIndex < start + size}
         estimatedRowHeight={rowHeight}
         onFirstMeasure={start === 0 ? setRowHeight : undefined}
         scrollRootSelector={scrollRootSelector}
@@ -46,10 +49,11 @@ export function WindowedRows<T>({ items, scrollRootSelector, renderRow }: {
   return <>{chunks}</>;
 }
 
-function RowChunk({ size, startsVisible, estimatedRowHeight, onFirstMeasure, scrollRootSelector, render }: {
+function RowChunk({ size, startsVisible, forced, estimatedRowHeight, onFirstMeasure, scrollRootSelector, render }: {
   size: number;
   /** Only the value at mount counts. */
   startsVisible: boolean;
+  forced: boolean;
   estimatedRowHeight: number;
   onFirstMeasure?: (rowHeight: number) => void;
   scrollRootSelector: string;
@@ -90,9 +94,9 @@ function RowChunk({ size, startsVisible, estimatedRowHeight, onFirstMeasure, scr
     <div
       ref={element}
       className="row-chunk"
-      style={near ? undefined : { height: size * (measuredRowHeight ?? estimatedRowHeight) }}
+      style={near || forced ? undefined : { height: size * (measuredRowHeight ?? estimatedRowHeight) }}
     >
-      {near ? render() : null}
+      {near || forced ? render() : null}
     </div>
   );
 }
