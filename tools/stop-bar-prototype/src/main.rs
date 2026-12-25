@@ -3,6 +3,7 @@
 //!
 //!   auto <native|webview> <output folder> [mode...]   scripted trial
 //!   interactive <native|webview>                      try it by hand
+//!   ask                                               request the Mac permissions
 //!   target <mode> <log file>                          the stand-in target window
 mod harness;
 #[cfg(target_os = "macos")]
@@ -92,6 +93,8 @@ fn main() {
             parse_kind(kind),
             Some((PathBuf::from(out), args[3..].to_vec())),
         ),
+        #[cfg(target_os = "macos")]
+        (Some("ask"), None, None) => os::ask_for_permissions(),
         (Some("interactive"), Some(kind), None) => run_app(parse_kind(kind), None),
         (None, None, None) => run_app(Kind::Native, None),
         _ => {

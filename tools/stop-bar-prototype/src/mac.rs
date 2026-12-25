@@ -391,8 +391,19 @@ pub fn system_facts() -> serde_json::Value {
     })
 }
 
+/// Puts this program in the permission lists, where only the user can allow it.
+pub fn ask_for_permissions() {
+    CGRequestPostEventAccess();
+    CGRequestListenEventAccess();
+    println!("{}", system_facts());
+}
+
 pub fn start_recorder() -> Result<(), String> {
     println!("{}", system_facts());
+    // Creating the tap without permission would bring up a macOS prompt.
+    if !CGPreflightListenEventAccess() {
+        return Err("Input Monitoring is not allowed for this program".into());
+    }
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
         let mask = [

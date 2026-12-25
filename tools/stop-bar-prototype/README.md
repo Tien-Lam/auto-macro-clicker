@@ -20,5 +20,12 @@ that it can be tried over any program.
 Modes can be named after the folder: `normal`, `fullscreen`, and on Windows
 `topmost`, `exclusive` and `exclusive-legacy`, on a Mac `captured`.
 
-On a Mac, the program that starts the trial needs Accessibility permission, and
-Screen Recording for the screenshots.
+On a Mac, `sh bundle-mac.sh` makes `Stop Bar Prototype.app`, so that Accessibility
+and Input Monitoring can be allowed for the prototype alone. Start it through
+`open`, or macOS checks the permissions of the terminal instead:
+
+    open -n -W --stdout ask.txt "target/Stop Bar Prototype.app" --args ask
+    open -n -W --stdout native.txt "target/Stop Bar Prototype.app" --args auto native "$PWD/results"
+
+Building the app again makes macOS forget the permissions. Opening it without
+arguments leaves the bar on screen and needs none.
