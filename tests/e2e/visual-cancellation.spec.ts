@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 
 test("visual commands reject stale emergency generations before capture or matching", async ({ page }) => {
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "Demo text click" })).toBeVisible();
+  await expect(page.locator(".app[data-ready]")).toBeVisible();
   const results = await page.evaluate(async () => {
     const modulePath = "/src/ipc.ts";
     const { invoke } = (await import(modulePath)) as typeof import("../../src/ipc");
