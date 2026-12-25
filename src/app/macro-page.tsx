@@ -16,7 +16,7 @@ import { SidePanel } from "./side-panel";
 import { freeShortcut } from "./trigger-fields";
 import { Icon } from "./ui";
 import { walkMoves } from "./walk";
-import { checkTitle, macroSentence, quoted, stepName, targetWords, type SentencePart } from "./words";
+import { carryOnWords, checkTitle, macroSentence, quoted, stepName, targetWords, type SentencePart } from "./words";
 import { emptyPlan, errorText, type FlowPlace } from "./workspace";
 
 /** From this many steps on, the page offers ways to find and shorten them. */
@@ -353,10 +353,9 @@ function Controls({ find, setFind, onProblem, onNextFound }: { find: string; set
 function Note({ kind, title, children }: { kind: "run" | "no"; title: string; children: ReactNode }) {
   return <div className={`dest ${kind}`} role="status"><span><b>{title}</b> {children}</span></div>;
 }
-const goBackWords = (macro: MacroProfile | null) => macro?.target.kind === "window" ? `go back to ${quoted(macro.target.title)}` : "go to another app";
 const RUN_WORDS: Record<"running" | "waiting" | "paused" | "stopping", { title: string; text: (macro: MacroProfile | null) => string }> = {
   running: { title: "is running.", text: () => "Changes wait until it ends." },
-  waiting: { title: "is waiting, because you are in this app.", text: (macro) => `Look around as long as you like. It carries on when you ${goBackWords(macro)}${macro?.target.kind === "window" ? ", or press Carry on" : ""}.` },
+  waiting: { title: "is waiting.", text: (macro) => `You can look around in this app as long as you like. It carries on when you ${macro ? carryOnWords(macro) : "go to another app"}${macro?.target.kind === "window" ? ", or press Carry on" : ""}.` },
   paused: { title: "is paused.", text: () => "You can look around. Changes wait until it ends." },
   stopping: { title: "is stopping.", text: () => "You can look around. Changes wait until it ends." },
 };

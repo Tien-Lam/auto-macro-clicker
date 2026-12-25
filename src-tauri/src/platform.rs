@@ -553,14 +553,15 @@ pub(crate) fn pointer_position() -> Result<(i32, i32), String> {
     Err("clicking at the current pointer position is not available on this platform".into())
 }
 
-/// Whether the pointer is on this app, the taskbar or another way to switch apps.
+/// Whether the pointer is not yet in the chosen window. Without one: whether it is
+/// on this app, the taskbar or another way to switch apps.
 #[cfg(windows)]
-pub(crate) fn pointer_on_the_way() -> bool {
-    selected::pointer_on_the_way()
+pub(crate) fn pointer_on_the_way(target: &TargetSpec) -> bool {
+    selected::pointer_on_the_way(target)
 }
 
 #[cfg(not(windows))]
-pub(crate) fn pointer_on_the_way() -> bool {
+pub(crate) fn pointer_on_the_way(_target: &TargetSpec) -> bool {
     false
 }
 

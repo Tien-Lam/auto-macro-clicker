@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { button, invoke, macro, NOTEPAD, open, openMacro, openWith, side, storedMacro, strip, wait } from "./helpers";
+import { button, click, invoke, macro, NOTEPAD, open, openMacro, openWith, side, storedMacro, strip, wait } from "./helpers";
 import { createLoopEnd } from "../../src/flow-steps";
 import { createInputStep } from "../../src/macro-utils";
 import type { InputStep } from "../../src/types";
@@ -202,7 +202,8 @@ test("a waiting run offers to carry on only when it has a window to go back to",
     const modulePath = "/src/ipc.mock.ts";
     (await import(modulePath) as typeof import("../../src/ipc.mock")).lookAtAppDuringMockRun();
   });
-  await openWith(page, [report, other], {}, "&mockRunStepMs=3000");
+  const along = macro("along", "Click along", [click("c")], { target: NOTEPAD, playback: { ...other.playback, useCurrentPosition: true } });
+  await openWith(page, [report, other, along], {}, "&mockRunStepMs=3000");
   await button(page, "Start Something else").click();
   await expect(strip(page)).toContainText("Something else is running");
   await look();
@@ -217,4 +218,10 @@ test("a waiting run offers to carry on only when it has a window to go back to",
   await look();
   await button(page, "Carry on").click();
   await expect(strip(page)).toContainText("Fill in the report is running");
+  await button(page, "Stop Fill in the report").click();
+
+  await button(page, "Start Click along").click();
+  await expect(strip(page)).toContainText("Click along is running");
+  await look();
+  await expect(strip(page)).toContainText("It carries on when you move the pointer into “Untitled - Notepad”.");
 });

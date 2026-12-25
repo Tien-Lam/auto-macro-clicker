@@ -6,7 +6,7 @@ import { clickerSettings } from "./clicker-view";
 import { groupRecordedSteps } from "./flow-model";
 import { Icon, type IconName } from "./ui";
 import { passWords } from "./walk";
-import { checkTitle, keyNames, plural, quoted, targetWords } from "./words";
+import { carryOnWords, checkTitle, keyNames, plural, quoted, targetWords } from "./words";
 import type { LastRun } from "./workspace";
 
 /** The time in which a click that was meant for something else could land on a new button. */
@@ -64,7 +64,7 @@ function Running() {
     first={{ label: playback.state === "paused" || store.canCarryOn ? "Carry on" : "Pause", disabled: stopping || counting, run: () => void store.pause() }}
     main={stuck ? { label: "Check again", disabled: state.checkingNative, run: () => void store.checkNative() } : { label: stopping ? "Stopping" : "Stop", note: name, name: `${stopping ? "Stopping" : "Stop"} ${name}`, disabled: stopping, run: () => void store.stop() }}>
     {stuck ? "A key or button may still be held down. Press it once, then check again." : stopping ? "Letting go of all keys and buttons." : counting ? (macro?.target.kind === "window" ? `It opens ${targetWords(macro.target)}.` : "Bring the right window to the front.")
-      : macro ? `${place}. ${playback.state === "waiting" ? `It carries on when you ${macro.target.kind === "window" ? `go back to ${targetWords(macro.target)}` : "go to another app"}.` : inWords(macro, clicker !== null)}` : ""}
+      : macro ? `${place}. ${playback.state === "waiting" ? `It carries on when you ${carryOnWords(macro)}.` : inWords(macro, clicker !== null)}` : ""}
   </Strip>;
 }
 function inWords({ target, playback }: MacroProfile, clicker: boolean): string {

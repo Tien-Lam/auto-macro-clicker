@@ -84,6 +84,14 @@ export function targetWords(target: TargetSpec, clicker = false): string {
   return clicker ? "any window" : "whichever window is in front";
 }
 
+/** What a waiting run waits for: "It carries on when you …". */
+export function carryOnWords({ target, playback }: MacroProfile): string {
+  const window = target.kind === "window" ? targetWords(target) : null;
+  // Clicks go where the pointer is, so being in front is not enough.
+  if (playback.useCurrentPosition) return window ? `move the pointer into ${window}` : "go to another app and move the pointer into it";
+  return window ? `go back to ${window}` : "go to another app";
+}
+
 export function buttonName(button: MouseButton): string {
   return button === "x1" || button === "x2" ? button.toUpperCase() : button;
 }

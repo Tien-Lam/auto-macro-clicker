@@ -64,8 +64,14 @@ impl PlaybackMechanics for Desk {
     fn front(&self, _: &TargetSpec) -> Front {
         *self.front.lock()
     }
-    fn pointer_on_the_way(&self) -> bool {
+    fn pointer_on_the_way(&self, _: &TargetSpec) -> bool {
         self.pointer_on_the_way.load(Ordering::SeqCst)
+    }
+    fn pointer_position(&self) -> Result<(i32, i32), String> {
+        Ok((5, 5))
+    }
+    fn on_screen(&self, point: (i32, i32)) -> (i32, i32) {
+        point
     }
     fn watch(&self) -> Option<&RunWatch> {
         Some(&self.watch)
@@ -96,6 +102,15 @@ impl PlaybackMechanics for Desk {
         }
         self.sent.lock().push(step.id().to_string());
         Ok(true)
+    }
+    fn dispatch_at_pointer(
+        &self,
+        target: &TargetSpec,
+        step: &InputStep,
+        _: &mut AtPointer,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> Result<bool, DispatchError> {
+        self.dispatch(target, step, is_cancelled)
     }
     fn release(&self, _: &InputStep) -> Result<(), String> {
         self.released.fetch_add(1, Ordering::SeqCst);
@@ -197,26 +212,84 @@ fn a_window_that_the_user_only_passes_does_not_end_the_wait() {
     assert_eq!(run.desk.sent.lock().len(), 4);
 }
 
+fn at_pointer(with_window: bool) -> MacroProfile {
+    let mut profile = two_presses(with_window);
+    profile.playback.use_current_position = true;
+    profile.steps = [("mouseDown", "a"), ("mouseUp", "b")]
+        .iter()
+        .map(|(kind, id)| {
+            serde_json::from_value(serde_json::json!({
+                "type": kind, "id": id, "enabled": true, "delayMs": 0,
+                "button": "left", "x": 1, "y": 2,
+            }))
+            .unwrap()
+        })
+        .collect();
+    profile
+}
+
 #[test]
-fn a_run_at_the_pointer_waits_until_the_pointer_has_left_the_taskbar() {
+fn clicks_at_the_pointer_wait_until_the_pointer_has_left_the_taskbar() {
     for with_window in [false, true] {
-        for at_pointer in [false, true] {
-            let mut profile = two_presses(with_window);
-            profile.playback.use_current_position = at_pointer;
-            let desk = Desk::new(Front::ThisApp);
-            desk.pointer_on_the_way.store(true, Ordering::SeqCst);
-            let run = start(profile, desk);
-            until("waiting", || run.desk.waiting.lock().last() == Some(&true));
-            *run.desk.front.lock() = Front::Target;
-            if at_pointer {
-                thread::sleep(SETTLE_TIME + Duration::from_millis(100));
-                assert!(run.desk.sent.lock().is_empty());
-                run.desk.pointer_on_the_way.store(false, Ordering::SeqCst);
-            }
-            run.thread.join().unwrap().unwrap();
-            assert_eq!(run.desk.sent.lock().len(), 4);
-        }
+        let desk = Desk::new(Front::ThisApp);
+        desk.pointer_on_the_way.store(true, Ordering::SeqCst);
+        let run = start(at_pointer(with_window), desk);
+        until("waiting", || run.desk.waiting.lock().last() == Some(&true));
+        *run.desk.front.lock() = Front::Target;
+        thread::sleep(SETTLE_TIME + Duration::from_millis(100));
+        assert!(run.desk.sent.lock().is_empty());
+        run.desk.pointer_on_the_way.store(false, Ordering::SeqCst);
+        run.thread.join().unwrap().unwrap();
+        assert_eq!(run.desk.sent.lock().len(), 2);
     }
+}
+
+#[test]
+fn keys_do_not_wait_for_the_pointer() {
+    let mut profile = two_presses(true);
+    profile.playback.use_current_position = true;
+    let desk = Desk::new(Front::Target);
+    desk.pointer_on_the_way.store(true, Ordering::SeqCst);
+    let run = start(profile, desk);
+    run.thread.join().unwrap().unwrap();
+    assert!(run.desk.waiting.lock().is_empty());
+}
+
+#[test]
+fn a_run_that_brings_its_window_forward_waits_for_the_pointer_once() {
+    let desk = Desk::new(Front::Target);
+    desk.pointer_on_the_way.store(true, Ordering::SeqCst);
+    let mut profile = at_pointer(true);
+    profile.playback.repeat_count = Some(2);
+    profile.playback.repeat_delay_ms = 100;
+    let run = start(profile, desk);
+    until("waiting", || run.desk.waiting.lock().last() == Some(&true));
+    assert!(run.desk.sent.lock().is_empty());
+    run.desk.pointer_on_the_way.store(false, Ordering::SeqCst);
+    until("the first click", || run.desk.sent.lock().len() == 2);
+    // The backend refuses a click beside the window, so the run must not wait here.
+    run.desk.pointer_on_the_way.store(true, Ordering::SeqCst);
+    run.thread.join().unwrap().unwrap();
+    assert_eq!(*run.desk.waiting.lock(), [true, false]);
+}
+
+#[test]
+fn carry_on_also_waits_for_the_pointer() {
+    let desk = Desk::new(Front::ThisApp);
+    desk.pointer_on_the_way.store(true, Ordering::SeqCst);
+    let run = start(at_pointer(true), desk);
+    until("waiting", || run.desk.waiting.lock().last() == Some(&true));
+    let before = run.desk.focused.load(Ordering::SeqCst);
+    run.desk.watch.ask_to_carry_on();
+    until("focus", || {
+        run.desk.focused.load(Ordering::SeqCst) == before + 1
+    });
+    *run.desk.front.lock() = Front::Target;
+    thread::sleep(Duration::from_millis(60));
+    assert!(run.desk.sent.lock().is_empty());
+    run.desk.pointer_on_the_way.store(false, Ordering::SeqCst);
+    run.thread.join().unwrap().unwrap();
+    assert_eq!(run.desk.sent.lock().len(), 2);
 }
 
 #[test]

@@ -1293,12 +1293,21 @@ fn is_own_window(hwnd: HWND) -> bool {
     process_id != 0 && process_id == std::process::id()
 }
 
-pub(crate) fn pointer_on_the_way() -> bool {
+pub(crate) fn pointer_on_the_way(target: &TargetSpec) -> bool {
     let Ok((x, y)) = cursor_position() else {
         return false;
     };
-    let hwnd = unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) };
-    !hwnd.is_null() && (is_own_window(hwnd) || is_window_switcher(hwnd) || is_shell_surface(hwnd))
+    let at_point = unsafe { WindowFromPoint(POINT { x, y }) };
+    let hwnd = unsafe { GetAncestor(at_point, GA_ROOT) };
+    match target {
+        TargetSpec::Window { hwnd: chosen, .. } => {
+            hwnd as isize != *chosen && at_point as isize != *chosen
+        }
+        TargetSpec::Global => {
+            !hwnd.is_null()
+                && (is_own_window(hwnd) || is_window_switcher(hwnd) || is_shell_surface(hwnd))
+        }
+    }
 }
 
 pub(crate) fn front_window(target: &TargetSpec) -> Front {
