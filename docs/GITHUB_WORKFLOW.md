@@ -1,6 +1,6 @@
 # GitHub work and delivery
 
-Use the following GitHub products for **Auto Macro Clicker**. [The migration index](linear-migration/README.md) maps historical Linear IDs and preserves specifications and dated history.
+Use the following GitHub products for **Auto Macro Clicker**.
 
 | Product                                                                                   | Responsibility                                                                                      |
 | ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
@@ -24,14 +24,14 @@ Use the following GitHub products for **Auto Macro Clicker**. [The migration ind
 
 ## Pull requests
 
-Link the owning GitHub issue and summarize the concrete outcome, verification, risks and review evidence. Legacy TIE identifiers are historical aliases; the cross-reference maps them to GitHub. New work uses GitHub issue numbers. Full temporary reports and captures remain in ignored local work folders; save concise durable evidence on the issue and PR. Do not add transient status tables outside the project board.
+Link the owning GitHub issue and summarize the concrete outcome, verification, risks and review evidence. Legacy TIE identifiers are historical aliases; the title of each imported issue names its own. New work uses GitHub issue numbers. Full temporary reports and captures remain in ignored local work folders; save concise durable evidence on the issue and PR. Do not add transient status tables outside the project board.
 
 ## Documentation
 
 Keep README.md, AGENTS.md and repository Markdown documentation (normally docs/) canonical and review changes through GitHub Pull Requests. Update the existing document alongside the related implementation; keep specifications, architecture, setup, testing, review and publishing procedures with the source. Operational runbooks belong in Tien-Lam/runbooks. An existing GitHub Wiki is a navigation index linking to these documents, GitHub Issues and GitHub Projects; do not duplicate specifications, workflows or live task status there. Put temporary plans, full QA captures and full review reports in ignored local work folders, and concise durable acceptance evidence on the issue and PR.
 
-GitHub Issues and GitHub Projects own current work. Do not create or update Linear tasks or mirror contributor reports into Linear. Preserve historical imported documents, IDs, attribution and dated evidence unchanged; the migration index resolves old IDs.
+GitHub Issues and GitHub Projects own current work. Do not create or update Linear tasks or mirror contributor reports into Linear. Keep the imported IDs, attribution and dated evidence on the issues unchanged.
 
 ## Imported history
 
-Original author/date/state information is attributed explicitly because GitHub creation timestamps are migration timestamps. The archived label preserves Linear’s archive flag. Native sub-issues, dependencies and related links retain execution structure. Historical source documents retain their original context, including earlier workflow wording and bounded acceptance evidence. Current policy is this document plus AGENTS.md and the repository’s canonical testing/review/publishing guides.
+Issues with a `[TIE-…]` title came from Linear on 8 October 2026. GitHub's dates on them are migration dates; each issue names its original author, dates and status. The archived label preserves Linear's archive flag. The imported plans, project pages and cross-references were removed from the repository once the work had moved on. They remain readable at [the last commit that had them](https://github.com/Tien-Lam/auto-macro-clicker/tree/57dfa21b5bce9dc0dae880212df4e044c720383e/docs/linear-migration).

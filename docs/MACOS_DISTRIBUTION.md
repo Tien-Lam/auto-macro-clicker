@@ -243,6 +243,7 @@ input cleanup after `SIGKILL`, kernel panic, power loss, or hardware failure. Th
 release notes and support response must preserve that hard-death boundary rather
 than presenting orderly cleanup as universal.
 
-For current native-input limits and deferred live checks, consult
-[macOS Compatibility Plan](MACOS_COMPATIBILITY_PLAN.md). For test provenance and
+For what the Mac version can and can't do, consult the
+[user guide](USER_GUIDE.md#on-a-mac). Live checks that remain are tracked in
+[#219](https://github.com/Tien-Lam/auto-macro-clicker/issues/219). For test provenance and
 manual boundaries, consult [Testing](TESTING.md).
