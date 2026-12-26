@@ -147,6 +147,8 @@ test("choosing a window is no change, and the run settings are saved", async ({ 
   await button(page, "Save").click();
   await expect(toast(page)).toContainText("saved");
   await expect(page.getByLabel("How many times")).toHaveValue("3");
+  await page.waitForTimeout(700);
+  expect(await page.evaluate(() => localStorage.getItem("auto-macro-clicker-session-recovery") ?? "")).not.toContain("macos:");
 });
 
 test("a build for testing says so, and starts only in the chosen window", async ({ page }) => {

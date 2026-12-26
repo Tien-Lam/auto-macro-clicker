@@ -1778,12 +1778,20 @@ mod native_scaffolding {
     }
 
     #[cfg(feature = "macos-final-candidate")]
-    pub(crate) fn window_owner_for_final_candidate(window_id: u32) -> Option<u32> {
-        query_window_observations()
-            .ok()?
-            .into_iter()
-            .find(|observation| observation.window_id == window_id)
-            .map(|observation| observation.owner_pid)
+    /// False too when one of the windows is not found.
+    pub(crate) fn windows_belong_to_different_apps(one: u32, other: u32) -> bool {
+        let Ok(windows) = query_window_observations() else {
+            return false;
+        };
+        let owner = |id: u32| {
+            windows
+                .iter()
+                .find(|window| window.window_id == id)
+                .map(|window| window.owner_pid)
+        };
+        owner(one)
+            .zip(owner(other))
+            .is_some_and(|(one, other)| one != other)
     }
 
     #[cfg(feature = "macos-final-candidate")]
@@ -1919,6 +1927,10 @@ mod native_scaffolding {
         )
     }
 
+    /// `kCGCursorWindowLevel`. For a moment after typing, macOS lists the pointer
+    /// itself as the topmost window. It covers nothing.
+    const CURSOR_WINDOW_LAYER: i64 = 2_147_483_630;
+
     fn require_cg_pointer_owner_from(
         observations: Vec<MacWindowObservation>,
         selected_window_id: u32,
@@ -1928,7 +1940,9 @@ mod native_scaffolding {
         let owner = observations
             .into_iter()
             .find(|window| {
-                valid_window_bounds(window.bounds) && bounds_contains_point(window.bounds, point)
+                window.layer != CURSOR_WINDOW_LAYER
+                    && valid_window_bounds(window.bounds)
+                    && bounds_contains_point(window.bounds, point)
             })
             .ok_or_else(|| {
                 "macOS pointer destination has no inspectable on-screen owner".to_string()
@@ -4307,6 +4321,14 @@ mod native_scaffolding {
             assert!(
                 require_cg_pointer_owner_from(vec![selected.clone()], 7, 41, (50.0, 50.0),).is_ok()
             );
+            let pointer = pointer_window(3, 88, 2_147_483_630, bounds);
+            assert!(require_cg_pointer_owner_from(
+                vec![pointer, selected.clone()],
+                7,
+                41,
+                (50.0, 50.0),
+            )
+            .is_ok());
 
             for cover in [
                 pointer_window(8, 99, 0, bounds),
@@ -4808,5 +4830,5 @@ pub(crate) use native_scaffolding::Environment;
 #[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
 pub(crate) use native_scaffolding::{
     current_app_active_for_final_candidate, current_own_window_ids_for_final_candidate,
-    window_owner_for_final_candidate,
+    windows_belong_to_different_apps,
 };

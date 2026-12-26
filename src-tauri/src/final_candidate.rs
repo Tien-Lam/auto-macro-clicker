@@ -382,14 +382,8 @@ impl FinalCandidateRuntime {
             None
         } else {
             let mut steps = recorder.capture_for_finalization(&profile_id, expected_session_id)?;
-            if let Some(click) = recorder.trailing_click() {
-                if owner
-                    .profile
-                    .as_ref()
-                    .is_some_and(|profile| belongs_to_another_app(click.window_id, profile))
-                {
-                    steps.truncate(click.step_index);
-                }
+            if let Some(index) = recorder.trailing_click() {
+                steps.truncate(index);
             }
             Some(recording_tail::without_app_switch(steps))
         };
@@ -592,17 +586,6 @@ impl FinalCandidateRuntime {
             .map_err(|error| error.to_string())?;
         Ok(status)
     }
-}
-
-/// Whether the window is still there and is not one of the chosen app, such as the Dock.
-fn belongs_to_another_app(window_id: u32, profile: &SchemaV2MacroProfile) -> bool {
-    let SchemaV2TargetSpec::Window {
-        target: SchemaV2WindowTarget::Macos { process_id, .. },
-    } = &profile.target
-    else {
-        return false;
-    };
-    platform::window_owner_for_final_candidate(window_id).is_some_and(|owner| owner != *process_id)
 }
 
 fn recording_status_after_cleanup(

@@ -174,6 +174,8 @@ pub(crate) struct RawCaptureEvent {
     pub(crate) over_app_window: bool,
     /// The window under the pointer, when it is known not to be the chosen one.
     pub(crate) other_window: Option<u32>,
+    /// A click on a window that is known to belong to another app than the chosen one.
+    pub(crate) click_on_other_app: bool,
     pub(crate) x: f64,
     pub(crate) y: f64,
     pub(crate) topology: SchemaV2DisplayTopology,
@@ -843,6 +845,12 @@ mod native_event_tap {
         let other_window = window_id.filter(|id| {
             pointer_event && context.target_window_id.is_some_and(|target| target != *id)
         });
+        // Looked up now, because the Dock may hide itself again after the click.
+        let click_on_other_app = matches!(kind, RawCaptureKind::ButtonDown(_))
+            && context
+                .target_window_id
+                .zip(other_window)
+                .is_some_and(|(target, clicked)| belong_to_different_apps(target, clicked));
         let absolute_timestamp = CGEvent::timestamp(Some(event));
         let origin = context.origin_timestamp_ns.load(Ordering::Acquire);
         let origin = if origin == 0 {
@@ -873,11 +881,22 @@ mod native_event_tap {
             .unwrap_or(0),
             over_app_window,
             other_window,
+            click_on_other_app,
             x: location.x,
             y: location.y,
             topology: context.topology.clone(),
             kind,
         })
+    }
+
+    #[cfg(feature = "macos-final-candidate")]
+    fn belong_to_different_apps(one: u32, other: u32) -> bool {
+        crate::platform::windows_belong_to_different_apps(one, other)
+    }
+
+    #[cfg(not(feature = "macos-final-candidate"))]
+    fn belong_to_different_apps(_one: u32, _other: u32) -> bool {
+        false
     }
 
     /// What the key types in the current layout. The screen names the other keys.
@@ -1112,16 +1131,10 @@ struct CaptureState {
     held_buttons: HashSet<SchemaV2MouseButton>,
     last_timestamp_ns: Option<u64>,
     pointer_window: Option<PointerCoalescingWindow>,
-    trailing_click: Option<TrailingClick>,
+    /// The first of the clicks on another app with nothing after them, such as the
+    /// click on the Dock that brings this app back.
+    trailing_click: Option<usize>,
     keyboard_layout: Option<String>,
-}
-
-/// Clicks outside the chosen window with nothing after them, such as the click on
-/// the Dock that brings this app back.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct TrailingClick {
-    pub(crate) step_index: usize,
-    pub(crate) window_id: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -1347,7 +1360,7 @@ impl<A: MacosCaptureAdapter> MacosRecorderCore<A> {
         Ok(state.steps.clone())
     }
 
-    pub(crate) fn trailing_click(&self) -> Option<TrailingClick> {
+    pub(crate) fn trailing_click(&self) -> Option<usize> {
         self.state.lock().trailing_click
     }
 
@@ -1688,14 +1701,11 @@ fn translate_event(
     }
 
     if let Some(step) = captured {
-        state.trailing_click = match (&step, event.other_window) {
-            (SchemaV2InputStep::ButtonDown { .. }, Some(window_id)) => {
-                state.trailing_click.or(Some(TrailingClick {
-                    step_index: state.steps.len(),
-                    window_id,
-                }))
+        state.trailing_click = match &step {
+            SchemaV2InputStep::ButtonDown { .. } if event.click_on_other_app => {
+                state.trailing_click.or(Some(state.steps.len()))
             }
-            (SchemaV2InputStep::ButtonUp { .. }, _) => state.trailing_click,
+            SchemaV2InputStep::ButtonUp { .. } => state.trailing_click,
             _ => None,
         };
         state.steps.push(step);
@@ -1849,6 +1859,7 @@ mod tests {
             source_user_data: 0,
             over_app_window: false,
             other_window: None,
+            click_on_other_app: false,
             x: 100.0,
             y: 200.0,
             topology: topology(),
@@ -2097,6 +2108,7 @@ mod tests {
         let send = |at: u64, other_window: Option<u32>, kind: RawCaptureKind| {
             let mut raw = event(&session_id, at * 1_000_000, kind);
             raw.other_window = other_window;
+            raw.click_on_other_app = other_window == Some(7);
             callback.enqueue(raw).unwrap();
         };
         let left = RawMouseButton::Left;
@@ -2112,13 +2124,7 @@ mod tests {
         send(500, Some(7), RawCaptureKind::ButtonDown(left));
         send(600, Some(7), RawCaptureKind::ButtonUp(left));
         flush();
-        assert_eq!(
-            recorder.trailing_click(),
-            Some(TrailingClick {
-                step_index: 4,
-                window_id: 7
-            })
-        );
+        assert_eq!(recorder.trailing_click(), Some(4));
 
         send(700, None, RawCaptureKind::PointerMove);
         flush();

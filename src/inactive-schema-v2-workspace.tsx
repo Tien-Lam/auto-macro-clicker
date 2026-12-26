@@ -14,6 +14,7 @@ import {
   Redo2,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
 import {
   discardFinalCandidateMacosRecording,
@@ -520,9 +521,13 @@ export function InactiveSchemaV2Workspace({
       }
       if (workspace === workspaceRevision.current) {
         savedStorageKey.current = saved.summary.storageKey;
-        setOriginal(saved.profile);
-        setDraft(copyProfile(saved.profile));
-        setDraftChanged(false);
+        // The library changes the storage key at once. Without this, the page would
+        // keep the saved macro as an unsaved change under its new key.
+        flushSync(() => {
+          setOriginal(saved.profile);
+          setDraft(copyProfile(saved.profile));
+          setDraftChanged(false);
+        });
       }
       onSaved(storageKey, saved.summary);
       onStatus(`${saved.summary.name} saved`);
@@ -575,7 +580,6 @@ export function InactiveSchemaV2Workspace({
     setCandidatePending(true);
     try {
       await playFinalCandidateMacosProfile(draft, emergencyGeneration);
-      onStatus("Running.");
     } catch (error) {
       onError(error);
     } finally {
