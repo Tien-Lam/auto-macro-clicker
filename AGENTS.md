@@ -62,12 +62,8 @@ UI changes must preserve keyboard operation and WCAG 2.2 AA checks. Run `bun run
 
 ## GitHub workflow
 
-GitHub Issues and GitHub Projects own planning, priority, ownership, decisions and delivery status. Follow [the GitHub workflow](docs/GITHUB_WORKFLOW.md). Read the issue and comments before code changes; preserve native sub-issues, blocked-by prerequisites and final manual phases. Include the owning GitHub issue in the branch and PR. Record scope changes, blockers, review and acceptance evidence on that issue. Close as completed only after matching acceptance, required validation and merge. Historical TIE IDs resolve through [the migration index](docs/linear-migration/README.md).
+GitHub Issues and GitHub Projects own planning, priority, ownership, decisions and delivery status. Follow [the GitHub workflow](docs/GITHUB_WORKFLOW.md). Read the issue and comments before code changes; preserve native sub-issues, blocked-by prerequisites and final manual phases. Include the owning GitHub issue in the branch and PR. Record scope changes, blockers, review and acceptance evidence on that issue. Close as completed only after matching acceptance, required validation and merge. Older code and docs name some issues by a `TIE-` number; search the issue titles for it.
 
 ## Documentation discipline
 
-Repository docs should describe behavior or procedures that remain useful across issues. Prefer tests and code for implementation detail, workflow files for CI truth, and GitHub releases for release history. Update an existing canonical document instead of adding a second checklist or status report. When a change alters what people see or can do, update [the user guide](docs/USER_GUIDE.md) in the same pull request, and the README and its screenshots if they no longer match.
-
-## GitHub products and documentation
-
-Use GitHub Issues for scope and acceptance, GitHub Projects for status and priority, GitHub Pull Requests for review, GitHub Actions for automated verification and authorized publishing, and GitHub Releases for versioned releases. Keep README.md, AGENTS.md and repository Markdown docs canonical; an existing GitHub Wiki is a navigation index. Follow [the product map and documentation policy](docs/GITHUB_WORKFLOW.md).
+Repository docs should describe behavior or procedures that remain useful across issues. Prefer tests and code for implementation detail, workflow files for CI truth, and GitHub releases for release history. Update an existing canonical document instead of adding a second checklist or status report. When a change alters what people see or can do, update [the user guide](docs/USER_GUIDE.md) in the same pull request, and the README and its screenshots if they no longer match. Remove a document once nothing uses it; Git keeps its history.

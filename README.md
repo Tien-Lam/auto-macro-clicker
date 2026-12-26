@@ -78,8 +78,8 @@ bun run test
 | [Testing](docs/TESTING.md) and [native input acceptance](docs/native-input-acceptance.md) | Automated tests and live checks |
 | [Accessibility](docs/ACCESSIBILITY.md) | The WCAG 2.2 AA baseline and manual review |
 | [Windows distribution](docs/WINDOWS_DISTRIBUTION.md) and [installer acceptance](docs/windows-installer-acceptance.md) | Building, signing and releasing |
-| [macOS distribution](docs/MACOS_DISTRIBUTION.md) and [compatibility plan](docs/MACOS_COMPATIBILITY_PLAN.md) | The Mac build and what is left before support |
+| [macOS distribution](docs/MACOS_DISTRIBUTION.md) | Building the Mac version, and what a release needs |
 | [Security](SECURITY.md) | Supported targets, dependency alerts and privacy |
 | [GitHub workflow](docs/GITHUB_WORKFLOW.md) | Issues, pull requests and documentation rules |
 
-Work is tracked in [GitHub Issues](https://github.com/Tien-Lam/auto-macro-clicker/issues) and on the [project board](https://github.com/users/Tien-Lam/projects/4). Older plans and history are in the [Linear migration index](docs/linear-migration/README.md).
+Work is tracked in [GitHub Issues](https://github.com/Tien-Lam/auto-macro-clicker/issues) and on the [project board](https://github.com/users/Tien-Lam/projects/4).
