@@ -27,8 +27,11 @@ use crate::{
         PermissionCapabilityState, PlatformCapabilitySnapshot, PlaybackState, PlaybackStatus,
         SecureInputState, UserSessionState,
     },
-    platform,
-    schema_v2::{MacroPlatform, SchemaV2InputStep, SchemaV2MacroProfile},
+    platform, recording_tail,
+    schema_v2::{
+        MacroPlatform, SchemaV2InputStep, SchemaV2MacroProfile, SchemaV2TargetSpec,
+        SchemaV2WindowTarget,
+    },
     triggers::SafetyStopSignal,
 };
 
@@ -104,6 +107,7 @@ struct RecordingOwner {
 
 struct FinalCandidateInner {
     app: AppHandle,
+    environment: Arc<platform::Environment>,
     playback: Arc<MacosPlaybackCore<NativePlaybackAdapter>>,
     playback_owner: Mutex<PlaybackOwner>,
     recording_owner: Mutex<RecordingOwner>,
@@ -125,9 +129,10 @@ impl FinalCandidateRuntime {
         emergency_generation: Arc<AtomicU64>,
         safety_stop: SafetyStopSignal,
     ) -> Self {
-        let adapter = NativePlaybackAdapter::new(environment);
+        let adapter = NativePlaybackAdapter::new(environment.clone());
         Self {
             inner: Arc::new(FinalCandidateInner {
+                environment,
                 app,
                 playback: Arc::new(MacosPlaybackCore::new(adapter)),
                 playback_owner: Mutex::new(PlaybackOwner::default()),
@@ -222,7 +227,10 @@ impl FinalCandidateRuntime {
                     };
                     owner.status.clone()
                 };
-                let _ = app.emit("playback:state", status);
+                // A stop still lets go of held input after this, and then says so itself.
+                if !core.stop_is_pending() {
+                    let _ = app.emit("playback:state", status);
+                }
                 if let Err(error) = result {
                     let _ = app.emit("error", error);
                 }
@@ -312,7 +320,8 @@ impl FinalCandidateRuntime {
             std::process::id(),
             Arc::new(own_window_ids),
             self.inner.app_frontmost.clone(),
-        );
+        )
+        .with_target_window(self.selected_window(&profile));
         let recorder = NativeRecorder::new(
             adapter,
             self.inner.emergency_generation.clone(),
@@ -368,9 +377,18 @@ impl FinalCandidateRuntime {
             .recorder
             .as_ref()
             .ok_or_else(|| "Final Phase candidate recorder is unavailable".to_string())?;
-        let steps = recorder.capture_for_finalization(&profile_id, expected_session_id)?;
+        // A safety stop already put the steps of a retained recording into the profile.
+        let steps = if owner.draft_retained {
+            None
+        } else {
+            let mut steps = recorder.capture_for_finalization(&profile_id, expected_session_id)?;
+            if let Some(index) = recorder.trailing_click() {
+                steps.truncate(index);
+            }
+            Some(recording_tail::without_app_switch(steps))
+        };
         recorder.complete_finalization()?;
-        if let Some(profile) = owner.profile.as_mut() {
+        if let (Some(profile), Some(steps)) = (owner.profile.as_mut(), steps) {
             profile.steps = steps;
         }
         owner.recorder = None;
@@ -437,6 +455,52 @@ impl FinalCandidateRuntime {
 
     pub(crate) fn recording_is_owned(&self) -> bool {
         self.inner.recording_owner.lock().recorder.is_some()
+    }
+
+    /// The window number of the chosen window, if the user chose it since the app
+    /// started. A saved macro names a window that may be gone.
+    fn selected_window(&self, profile: &SchemaV2MacroProfile) -> Option<u32> {
+        let SchemaV2TargetSpec::Window { target } = &profile.target else {
+            return None;
+        };
+        let SchemaV2WindowTarget::Macos { window_id, .. } = target else {
+            return None;
+        };
+        self.inner
+            .environment
+            .revalidate_target(target.clone())
+            .is_ok()
+            .then_some(*window_id)
+    }
+
+    /// Ends a recording with the stop keys and keeps it, without those keys, as if
+    /// the user had pressed Stop. Returns whether there was one.
+    pub(crate) fn finish_recording_with_stop_keys(&self) -> Result<bool, String> {
+        let mut owner = self.inner.recording_owner.lock();
+        if owner.draft_retained {
+            // It had already ended, and still waits for the user to keep or discard it.
+            return Ok(true);
+        }
+        let (Some(recorder), Some(profile), Some(session_id)) = (
+            owner.recorder.as_ref(),
+            owner.profile.as_ref(),
+            owner.session_id.as_ref(),
+        ) else {
+            return Ok(false);
+        };
+        let steps = recorder.capture_for_finalization(&profile.id, session_id)?;
+        recorder.complete_finalization()?;
+        if let Some(profile) = owner.profile.as_mut() {
+            profile.steps = recording_tail::without_mac_stop_keys(steps);
+        }
+        owner.recorder = None;
+        owner.session_id = None;
+        drop(owner);
+        recording_status_after_cleanup(
+            self.inner.recording_interruptions.stop_and_wait(),
+            self.emit_recording_status(),
+        )?;
+        Ok(true)
     }
 
     pub(crate) fn stop_recording_for_safety(

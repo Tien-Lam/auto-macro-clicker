@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { macKeyName } from "../../src/mac-keys";
 import {
   nativeSafetyStates,
   schemaV2StepPresentation,
@@ -63,8 +64,8 @@ describe("platform renderer policy", () => {
       key: { platform: "macos", keyCode: schemaV2U16(0), label: "A" },
     } satisfies SchemaV2InputStep;
     expect(schemaV2StepPresentation(key, "macos")).toMatchObject({
-      title: "Key down A",
-      detail: "Mac key code 0",
+      title: "Press A",
+      detail: "",
       support: "supported",
     });
 
@@ -104,14 +105,22 @@ describe("platform renderer policy", () => {
     } as unknown as SchemaV2InputStep;
     expect(schemaV2StepPresentation(pointer, "macos")).toMatchObject({
       support: "unverified",
-      supportReason: "Current display topology is revalidated natively before playback.",
+      supportReason: "Works only while your screens are arranged as they were.",
     });
+  });
+
+  it("names keys by their code when the recorder could not", () => {
+    const name = (keyCode: number, label: string) => macKeyName({ platform: "macos", keyCode: schemaV2U16(keyCode), label });
+    expect(name(7, "macOS key code 7")).toBe("X");
+    expect(name(36, "macOS key code 36")).toBe("Return");
+    expect(name(6, "Y")).toBe("Y");
+    expect(name(300, "macOS key code 300")).toBe("key 300");
   });
 
   it("validates advanced Mac key-code edits and explains target failures", () => {
     expect(validateMacosKeyCode(65_535)).toBeNull();
     expect(validateMacosKeyCode(65_536)).toContain("0 to 65535");
-    expect(targetSelectionFailureLabel("staleTarget")).toContain("explicitly reselect");
+    expect(targetSelectionFailureLabel("staleTarget")).toContain("choose it again");
     expect(targetSelectionFailureLabel("protectedDestination")).toContain("protected");
   });
 });

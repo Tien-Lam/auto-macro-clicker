@@ -14,6 +14,7 @@ import {
   Redo2,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
 import {
   discardFinalCandidateMacosRecording,
@@ -37,11 +38,13 @@ import {
   nativeSafetyStates,
   schemaV2StepPresentation,
   schemaV2TargetLabel,
-  schemaV2TriggerLabel,
   targetSelectionFailureLabel,
   validateMacosKeyCode,
+  type SchemaV2StepSupport,
 } from "./platform-ux";
-import { schemaV2U16 } from "./types";
+import { schemaV2JsonSafeU64, schemaV2U16, schemaV2U32 } from "./types";
+import { shortTime } from "./app/words";
+import { macKeyName } from "./mac-keys";
 import { createEditorHistory, pushEditorHistory, peekUndo, peekRedo, commitUndo, commitRedo } from "./editor-history";
 import { copySchemaV2InputSteps, pasteSchemaV2InputSteps, previewSchemaV2BulkTiming, validateMacosDraftSteps } from "./schema-v2-timeline-editing";
 import type { BulkTimingChange } from "./timeline-editing";
@@ -57,12 +60,37 @@ import type {
   TargetWindow,
 } from "./types";
 
+const MAX_SECONDS = 86_400;
+const milliseconds = (seconds: number) => schemaV2JsonSafeU64(Math.round(seconds * 1_000));
+
+/** A number that keeps what is typed, and is taken over once it is valid. */
+function NumberField({ label, value, min, max, whole = false, onChange }: { label: string; value: number; min: number; max: number; whole?: boolean; onChange: (value: number) => void }) {
+  const [typed, setTyped] = useState<string | null>(null);
+  return <label className="field"><span>{label}</span>
+    <input type="number" min={min} max={max} step={whole ? 1 : "any"} value={typed ?? value} onBlur={() => setTyped(null)} onChange={(event) => {
+      setTyped(event.target.value);
+      const next = event.target.valueAsNumber;
+      if (next >= min && next <= max && (!whole || Number.isInteger(next))) onChange(next);
+    }} /></label>;
+}
+
 function isMacTarget(target: TargetWindow): target is Extract<TargetWindow, { platform: "macos" }> {
   return "platform" in target && target.platform === "macos";
 }
 
 function copyProfile(profile: InspectedSchemaV2MacroProfile): InspectedSchemaV2MacroProfile {
   return structuredClone(profile);
+}
+
+const cannotRun = (support: SchemaV2StepSupport) => support === "foreign" || support === "unsupported";
+/** Where a step happens and how long the macro waits before it. */
+const stepDetail = (step: InspectedSchemaV2MacroProfile["steps"][number], place: string) =>
+  [place, step.type !== "wait" && step.delayMs > 0 ? `after ${shortTime(step.delayMs)}` : "", step.enabled ? "" : "off"].filter(Boolean).join(", ");
+
+/** Whether an offer to bring back a change would change nothing but the window. */
+function sameMacro(one: InspectedSchemaV2MacroProfile, other: InspectedSchemaV2MacroProfile): boolean {
+  const content = ({ name, notes, trigger, playback, steps }: InspectedSchemaV2MacroProfile) => JSON.stringify([name, notes, trigger, playback, steps]);
+  return content(one) === content(other);
 }
 
 export function InactiveSchemaV2Workspace({
@@ -244,8 +272,11 @@ export function InactiveSchemaV2Workspace({
       if (!disposed) {
         editRevision.current += 1;
         setDraftEditBusy(false);
+        const wasRecording = candidateRecordingRef.current?.active ?? false;
         candidateRecordingRef.current = status;
         setCandidateRecording(status);
+        // Without a press of Stop recording, the stop keys ended it.
+        if (wasRecording && !status.active && !status.draftRetained && !candidatePendingRef.current) onStatus("Your recording was kept. Not saved yet.");
         if (!status.active && status.macroProfile?.id === summary.id) {
           editRevision.current += 1;
           setEditHistory(createEditorHistory());
@@ -277,7 +308,7 @@ export function InactiveSchemaV2Workspace({
       disposed = true;
       unlisten?.();
     };
-  }, [finalCandidateGate.enabled, onError, summary.id]);
+  }, [finalCandidateGate.enabled, onError, onStatus, summary.id]);
 
   useEffect(() => {
     editRevision.current += 1;
@@ -309,7 +340,7 @@ export function InactiveSchemaV2Workspace({
       setSelectionId("");
       setDraft((current) => current ? { ...current, target: original.target } : current);
       setSelectionError(
-        "The Mac target selection was invalidated by a permission or session transition. Explicitly reselect it.",
+        "Something changed on your Mac, such as a permission or a locked screen. Choose the window again.",
       );
     }
   }, [capabilities.targetControl.state, capabilities.userSession.state, original, selectionId]);
@@ -327,20 +358,17 @@ export function InactiveSchemaV2Workspace({
   const localMacProfile = draft?.platform === "macos" && capabilities.platform === "macos";
   const macTargets = targets.filter(isMacTarget);
   const targetDisabledReason = !localMacProfile
-    ? "Target reselection is available only for a macOS profile on a Mac host."
+    ? "This macro was not made on a Mac."
     : capabilities.targetControl.state !== "available"
-      ? (capabilities.targetControl.detail ?? "Target control permission is unavailable.")
+      ? (capabilities.targetControl.detail ?? "Your Mac does not let this app bring windows to the front yet.")
       : capabilities.userSession.state !== "active"
-        ? (capabilities.userSession.detail ?? "The active user session is unavailable.")
+        ? (capabilities.userSession.detail ?? "Your screen is locked, or another user is signed in.")
         : capabilities.secureInput.state !== "clear"
-          ? (capabilities.secureInput.detail ?? "Secure Input prevents target selection.")
+          ? (capabilities.secureInput.detail ?? "An app is protecting what you type, so no window can be chosen now.")
           : null;
   const nativeDisabledReason = summary.reason;
   const candidateEnabled = finalCandidateGate.enabled && localMacProfile;
   const localDevelopmentBuild = finalCandidateGate.gate === "macos-local-development";
-  const validationBuildLabel = localDevelopmentBuild
-    ? "Local macOS development build"
-    : "Final Phase candidate";
   const candidateCommonReady =
     capabilities.inputCleanup.state === "verified" &&
     capabilities.hotkeys.state === "available" &&
@@ -430,7 +458,7 @@ export function InactiveSchemaV2Workspace({
       const copied = await copySchemaV2InputSteps(draft, new Set([selectedStepId]));
       if (revision !== editRevision.current) return;
       setInputClipboard(copied);
-      onStatus("Draft input copied inside this app session; visual conditions are not copied.");
+      onStatus("Copied. Its check is not copied.");
     } catch (error) {
       if (revision === editRevision.current) onError(error);
     } finally {
@@ -485,15 +513,21 @@ export function InactiveSchemaV2Workspace({
       });
       appliedRecovery.current.delete(`macos:${storageKey}`);
       recovery.remove(`macos:${storageKey}`);
+      const offer = recovery.pending.find(({ id }) => id === `macos:${storageKey}`);
+      if (offer?.kind === "macos" && sameMacro(offer.draft, saved.profile)) recovery.discard(offer.id);
       if (candidateRecordingRef.current?.macroProfile?.id === saved.profile.id) {
         candidateRecordingRef.current = null;
         setCandidateRecording(null);
       }
       if (workspace === workspaceRevision.current) {
         savedStorageKey.current = saved.summary.storageKey;
-        setOriginal(saved.profile);
-        setDraft(copyProfile(saved.profile));
-        setDraftChanged(false);
+        // The library changes the storage key at once. Without this, the page would
+        // keep the saved macro as an unsaved change under its new key.
+        flushSync(() => {
+          setOriginal(saved.profile);
+          setDraft(copyProfile(saved.profile));
+          setDraftChanged(false);
+        });
       }
       onSaved(storageKey, saved.summary);
       onStatus(`${saved.summary.name} saved`);
@@ -506,13 +540,13 @@ export function InactiveSchemaV2Workspace({
   };
 
   const toggleCandidateRecording = async () => {
-    if (externalBusy || (!candidateRecordingActive && recoveryNeedsTarget)) return;
+    if (externalBusy || (!candidateRecordingBlocksNative && recoveryNeedsTarget)) return;
     if (!draft || draftEditLock.current || candidatePendingRef.current || selectionPendingRef.current) return;
     candidatePendingRef.current = true;
     const workspace = workspaceRevision.current;
     setCandidatePending(true);
     try {
-      const status = candidateRecordingActive
+      const status = candidateRecordingActive || candidateRecording?.draftRetained
         ? await finishFinalCandidateMacosRecording(
             emergencyGeneration,
             candidateRecording?.sessionId ?? "",
@@ -527,9 +561,9 @@ export function InactiveSchemaV2Workspace({
         setDraft((current) => current?.id === recordedProfile.id ? copyProfile(recordedProfile) : current);
         setSelectedStepId(status.macroProfile.steps[0]?.id ?? null);
         setDraftChanged(true);
-        onStatus("Recording added to the draft. Not saved yet.");
+        onStatus("Your recording is in the macro. Not saved yet.");
       } else {
-        onStatus(`${validationBuildLabel} recording started.`);
+        onStatus("Recording. Your clicks and keys go into the macro.");
       }
     } catch (error) {
       onError(error);
@@ -546,7 +580,6 @@ export function InactiveSchemaV2Workspace({
     setCandidatePending(true);
     try {
       await playFinalCandidateMacosProfile(draft, emergencyGeneration);
-      onStatus(`${validationBuildLabel} playback started.`);
     } catch (error) {
       onError(error);
     } finally {
@@ -563,7 +596,7 @@ export function InactiveSchemaV2Workspace({
       const status = await discardFinalCandidateMacosRecording();
       candidateRecordingRef.current = status;
       setCandidateRecording(status);
-      onStatus(`${validationBuildLabel} recording draft discarded.`);
+      onStatus("The recording was thrown away.");
     } catch (error) {
       onError(error);
     } finally {
@@ -596,8 +629,8 @@ export function InactiveSchemaV2Workspace({
         target: { kind: "window", ...outcome.target },
         updatedAt: new Date().toISOString(),
       } : current);
-      setDraftChanged(true);
-      onStatus(`Selected ${outcome.label}. Not saved yet.`);
+      // The window has to be chosen again each time, so this alone is nothing to save.
+      onStatus(`It will run in ${outcome.label}.`);
     } catch (error) {
       if (revision === selectionRevision.current) onError(error);
     } finally {
@@ -620,7 +653,7 @@ export function InactiveSchemaV2Workspace({
       if (revision === selectionRevision.current && original) {
         setSelectionId("");
         setDraft((current) => current ? { ...current, target: original.target } : current);
-        setSelectionError("Targets were refreshed. Explicitly reselect the exact Mac window.");
+        setSelectionError("The list is new. Choose the window again.");
       }
     } finally {
       if (selectionPendingRef.current === revision) {
@@ -654,11 +687,17 @@ export function InactiveSchemaV2Workspace({
       if (step.key.platform !== "macos") return step;
       return {
         ...step,
-        key: { ...step.key, keyCode: schemaV2U16(parsed) },
+        // The old name belongs to the old key.
+        key: { ...step.key, keyCode: schemaV2U16(parsed), label: `macOS key code ${parsed}` },
       };
     });
-    void commitDraftSteps(steps, "Mac key code updated");
+    void commitDraftSteps(steps, "Key changed");
     setKeyCodeError(null);
+  };
+
+  const changePlayback = (change: Partial<InspectedSchemaV2MacroProfile["playback"]>) => {
+    setDraft((current) => current ? { ...current, playback: { ...current.playback, ...change } } : current);
+    setDraftChanged(true);
   };
 
   if (loadError) {
@@ -667,7 +706,7 @@ export function InactiveSchemaV2Workspace({
         <h2 id="inactive-macro-heading">{summary.name}</h2>
         <div className="status-alert" role="alert">{loadError}</div>
         <button className="secondary-button" onClick={() => onExportUnchanged().catch(onError)}>
-          <Download size={16} /> Export unchanged
+          <Download size={16} /> Save to a file
         </button>
       </section>
     );
@@ -675,9 +714,9 @@ export function InactiveSchemaV2Workspace({
 
   if (!draft) {
     return (
-      <section className="inactive-workspace" aria-label="Loading inactive schema v2 macro">
+      <section className="inactive-workspace" aria-label="Opening the macro">
         <div className="operation-progress" role="status">
-          <RefreshCw size={14} className="spin" /> Loading validated schema v2 inspection…
+          <RefreshCw size={14} className="spin" /> Opening it.
         </div>
       </section>
     );
@@ -686,19 +725,19 @@ export function InactiveSchemaV2Workspace({
   return (
     <>
       <section className="main-panel schema-v2-main" aria-labelledby="inactive-macro-heading">
-        {recoveryNeedsTarget && <p className="status-alert" role="status">Recovered unsaved draft. Explicitly reselect a Mac target before any native activity.</p>}
+        {recoveryNeedsTarget && <p className="status-alert" role="status">Your unsaved change is back. Choose the window again before you record or run it.</p>}
         <div className="toolbar">
           <div className="target-control">
             <Crosshair size={17} />
             <select
               ref={targetSelectRef}
-              aria-label="Mac target window"
+              aria-label="Window to run in"
               aria-describedby="mac-target-help"
               value={selectionId}
               disabled={externalBusy || Boolean(targetDisabledReason) || selectionPending || draftEditPending}
               onChange={(event) => selectTarget(event.target.value)}
             >
-              <option value="">Reselect exact Mac window…</option>
+              <option value="">Choose a window…</option>
               {macTargets.map((target) => (
                 <option key={target.targetId} value={target.targetId}>{target.label}</option>
               ))}
@@ -706,14 +745,14 @@ export function InactiveSchemaV2Workspace({
             <button
               className="icon-button"
               onClick={() => refreshTargets().catch(onError)}
-              aria-label="Refresh Mac targets"
-              title="Refresh Mac targets"
+              aria-label="Refresh the list of windows"
+              title="Refresh the list of windows"
               disabled={draftEditPending}
             >
               <RefreshCw size={16} />
             </button>
           </div>
-          <div className="transport" aria-label="Inactive macro transport">
+          <div className="transport" aria-label="Record and run">
             <button
               className="record-button"
               disabled={
@@ -727,7 +766,7 @@ export function InactiveSchemaV2Workspace({
               }
               aria-describedby={
                 !candidateRecordingActive && !candidateRecordingReady
-                  ? "inactive-native-reason"
+                  ? "mac-target-help"
                   : undefined
               }
               onClick={() => void toggleCandidateRecording()}
@@ -747,7 +786,7 @@ export function InactiveSchemaV2Workspace({
                 !selectionId ||
                 draft.target.kind !== "window"
               }
-              aria-describedby={!candidatePlaybackReady ? "inactive-native-reason" : undefined}
+              aria-describedby={!candidatePlaybackReady ? "mac-target-help" : undefined}
               onClick={() => void runCandidate()}
             >
               <Play size={16} /> Run
@@ -758,7 +797,16 @@ export function InactiveSchemaV2Workspace({
                 disabled={candidatePending}
                 onClick={() => void discardCandidateRecording()}
               >
-                <Ban size={16} /> Discard recording
+                <Ban size={16} /> Throw the recording away
+              </button>
+            )}
+            {candidateRecording?.draftRetained && candidateRecordingOwnsDraft && (
+              <button
+                className="primary-button"
+                disabled={candidatePending}
+                onClick={() => void toggleCandidateRecording()}
+              >
+                Keep the recording
               </button>
             )}
             <button
@@ -773,27 +821,16 @@ export function InactiveSchemaV2Workspace({
           </div>
         </div>
 
-        <div className="inactive-safety-note" role="status" aria-live="polite" aria-atomic="true">
-          <Ban size={20} />
-          <div>
-            <strong>
-              {candidateEnabled
-                ? localDevelopmentBuild
-                  ? "Local macOS development build · not distributable"
-                  : "Undistributed Final Phase validation candidate"
-                : "Native actions are disabled"}
-            </strong>
-            <p id="inactive-native-reason">
-              {candidateEnabled
-                ? "Native recording and explicitly selected-window playback are enabled for validation only. Global playback remains unavailable. This build is not release evidence."
-                : nativeDisabledReason}
-            </p>
-            <p id="mac-target-help">
-              Saved Mac targets are never trusted after launch. Refresh and explicitly reselect an
-              opaque candidate; failures never switch this profile to Global mode.
-            </p>
+        {!candidateEnabled && (
+          <div className="inactive-safety-note" role="status" aria-live="polite" aria-atomic="true">
+            <Ban size={20} />
+            <p id="mac-target-help">{nativeDisabledReason}</p>
           </div>
-        </div>
+        )}
+        <p id="mac-target-help" className="inline-help">
+          {candidateEnabled && (localDevelopmentBuild ? "This is a test build. " : "This is a build for testing only. ")}
+          Clicks and keys only go to the window you choose. Choose it again each time you open the app.
+        </p>
 
         <NativeStateStrip
           states={nativeSafetyStates(capabilities, pendingCapabilityRequests)}
@@ -810,19 +847,18 @@ export function InactiveSchemaV2Workspace({
         <IssueAlert issue={issue} />
         {selectionError && (
           <div className="status-alert" role="alert" aria-live="assertive">
-            <strong>Target:</strong><span>{selectionError}</span>
+            <span>{selectionError}</span>
           </div>
         )}
         {candidateRecordingBlocksNative && !candidateRecordingOwnsDraft && (
           <div className="status-alert" role="alert">
-            A {validationBuildLabel} recording for another macro is still active or retained.
-            Return to that macro to finish or discard it.
+            Another macro still has a recording that is not finished. Go back to it and keep the
+            recording or throw it away.
           </div>
         )}
 
         <div className="timeline-header">
           <div>
-            <span className="inactive-badge">Inactive schema v2 · {draft.platform}</span>
             <h2 id="inactive-macro-heading">{draft.name}</h2>
             <p>{schemaV2TargetLabel(draft.target)}</p>
           </div>
@@ -844,7 +880,7 @@ export function InactiveSchemaV2Workspace({
               </button>
             </>}
             <button className="secondary-button" disabled={externalBusy} onClick={() => onExportUnchanged().catch(onError)}>
-              <Download size={16} /> Export unchanged
+              <Download size={16} /> Save to a file
             </button>
             <button
               className="secondary-button"
@@ -852,47 +888,45 @@ export function InactiveSchemaV2Workspace({
               aria-describedby={!draftChanged ? "draft-export-reason" : undefined}
               onClick={() => onExportDraft(draft)}
             >
-              <Download size={16} /> Export draft
+              <Download size={16} /> Save the unsaved version to a file
             </button>
           </div>
         </div>
         {!draftChanged && (
           <span id="draft-export-reason" className="visually-hidden">
-            Change an advanced native field or explicitly reselect a target before exporting a draft.
+            Nothing has changed since you last saved.
           </span>
         )}
 
-        <div className="timeline schema-v2-timeline" aria-label="Schema v2 timeline">
-        <div className="timeline-editing-tools" aria-label="Draft editing">
+        <div className="timeline schema-v2-timeline" aria-label="Steps">
+        <div className="timeline-editing-tools" aria-label="Change the steps">
           <div className="button-row">
-            <button className="icon-button" aria-label="Undo draft timeline edit" title="Undo draft timeline edit (Ctrl/Cmd+Z)"
+            <button className="icon-button" aria-label="Undo" title="Undo (Command+Z)"
               disabled={draftEditingDisabled || !peekUndo(editHistory)} onClick={() => navigateDraftHistory("undo")}><Undo2 size={16} /></button>
-            <button className="icon-button" aria-label="Redo draft timeline edit" title="Redo draft timeline edit (Ctrl/Cmd+Shift+Z)"
+            <button className="icon-button" aria-label="Redo" title="Redo (Command+Shift+Z)"
               disabled={draftEditingDisabled || !peekRedo(editHistory)} onClick={() => navigateDraftHistory("redo")}><Redo2 size={16} /></button>
-            <button className="secondary-button" disabled={draftEditingDisabled || !selectedStep} onClick={() => void copyDraftInput()}>Copy draft input</button>
-            <button className="secondary-button" disabled={draftEditingDisabled || !inputClipboard.length} onClick={() => void insertDraftInput(false)}>Paste draft input</button>
-            <button className="secondary-button" disabled={draftEditingDisabled || !selectedStep} onClick={() => void insertDraftInput(true)}>Duplicate draft input</button>
-            <button className="secondary-button" disabled={draftEditingDisabled || !draft.steps.length} aria-expanded={timingOpen} onClick={() => setTimingOpen(!timingOpen)}>Draft bulk timing</button>
+            <button className="secondary-button" disabled={draftEditingDisabled || !selectedStep} onClick={() => void copyDraftInput()}>Copy</button>
+            <button className="secondary-button" disabled={draftEditingDisabled || !inputClipboard.length} onClick={() => void insertDraftInput(false)}>Paste</button>
+            <button className="secondary-button" disabled={draftEditingDisabled || !selectedStep} onClick={() => void insertDraftInput(true)}>Duplicate</button>
+            <button className="secondary-button" disabled={draftEditingDisabled || !draft.steps.length} aria-expanded={timingOpen} onClick={() => setTimingOpen(!timingOpen)}>Change the timing</button>
           </div>
-          <p className="inline-help">Edits stay in the draft until you save. Clipboard is app-local; visual conditions are not copied. Foreign profiles are read-only.</p>
-          {draftEditPending && <p role="status">Validating draft input…</p>}
+          {draftEditPending && <p role="status">Checking the steps.</p>}
           {timingOpen && <fieldset className="bulk-timing" disabled={draftEditingDisabled}>
-            <legend>Preview draft timing</legend>
-            <label className="checkbox-field"><input type="checkbox" checked={timingAll} onChange={(event) => setTimingAll(event.target.checked)} /> Apply to all draft steps</label>
+            <legend>Change the timing</legend>
+            <label className="checkbox-field"><input type="checkbox" checked={timingAll} onChange={(event) => setTimingAll(event.target.checked)} /> All steps</label>
             <div className="button-row">
-              <label className="field"><span>Draft timing operation</span><select value={timingKind} onChange={(event) => {
+              <label className="field"><span>What to do</span><select value={timingKind} onChange={(event) => {
                 const kind = event.target.value as BulkTimingChange["kind"];
                 setTimingKind(kind); setTimingValue(kind === "scale" ? "1" : "100");
-              }}><option value="scale">Scale</option><option value="cap">Cap long pauses</option><option value="set">Set timing</option></select></label>
-              <label className="field"><span>Draft timing fields</span><select value={timingFields} onChange={(event) => setTimingFields(event.target.value as BulkTimingChange["fields"])}><option value="both">Delays and waits</option><option value="delays">Input delays only</option><option value="waits">Wait durations only</option></select></label>
-              <label className="field"><span>{timingKind === "scale" ? "Draft timing multiplier" : "Draft timing milliseconds"}</span><input type="number" min="0" step={timingKind === "scale" ? "0.1" : "1"} value={timingValue} onChange={(event) => setTimingValue(event.target.value)} /></label>
+              }}><option value="scale">Make faster or slower</option><option value="cap">Shorten long waits</option><option value="set">Set every wait</option></select></label>
+              <label className="field"><span>Which waits</span><select value={timingFields} onChange={(event) => setTimingFields(event.target.value as BulkTimingChange["fields"])}><option value="both">All waits</option><option value="delays">Only waits before a step</option><option value="waits">Only wait steps</option></select></label>
+              <label className="field"><span>{timingKind === "scale" ? "Times as long" : "Milliseconds"}</span><input type="number" min="0" step={timingKind === "scale" ? "0.1" : "1"} value={timingValue} onChange={(event) => setTimingValue(event.target.value)} /></label>
             </div>
-            <p className="inline-help">Disabled steps are included. Input delays apply only in recorded timing; waits use duration, never their delay metadata.</p>
             {timingPreview?.error && <p className="field-error" role="alert">{timingPreview.error}</p>}
-            {timingPreview?.result && <p role="status">{timingPreview.result.changedCount} steps change · selected recorded timing {timingPreview.result.beforeMs} ms → {timingPreview.result.afterMs} ms</p>}
+            {timingPreview?.result && <p role="status">{timingPreview.result.changedCount} steps change. They take {shortTime(timingPreview.result.afterMs)} instead of {shortTime(timingPreview.result.beforeMs)}.</p>}
             <button className="primary-button" disabled={!timingPreview?.result?.changedCount} onClick={() => {
-              if (timingPreview?.result) void commitDraftSteps(timingPreview.result.steps, "Bulk timing adjusted").then((changed) => { if (changed) setTimingOpen(false); });
-            }}>Apply draft timing</button>
+              if (timingPreview?.result) void commitDraftSteps(timingPreview.result.steps, "Timing changed").then((changed) => { if (changed) setTimingOpen(false); });
+            }}>Change it</button>
           </fieldset>}
         </div>
 
@@ -908,7 +942,7 @@ export function InactiveSchemaV2Workspace({
                   setAdvancedKeyEdit(false);
                   setKeyCodeError(null);
                 }}
-                aria-label={`Inspect step ${index + 1}: ${presentation.title}`}
+                aria-label={`Step ${index + 1}: ${presentation.title}`}
               >
                 <span className="step-index">{index + 1}</span>
                 <span className="step-icon">
@@ -916,12 +950,10 @@ export function InactiveSchemaV2Workspace({
                 </span>
                 <span className="step-copy">
                   <strong>{presentation.title}</strong>
-                  <span>{presentation.detail}</span>
+                  <span>{stepDetail(step, presentation.detail)}</span>
                 </span>
-                <span className={`support-badge ${presentation.support}`}>
-                  {presentation.support}
-                </span>
-                {presentation.supportReason && (
+                {cannotRun(presentation.support) && <span className="support-badge unsupported">Can’t run here</span>}
+                {cannotRun(presentation.support) && presentation.supportReason && (
                   <span className="step-support-reason">{presentation.supportReason}</span>
                 )}
               </button>
@@ -930,9 +962,9 @@ export function InactiveSchemaV2Workspace({
         </div>
       </section>
 
-      <aside className="inspector schema-v2-inspector" tabIndex={0} aria-label="Schema v2 inspector">
+      <aside className="inspector schema-v2-inspector" tabIndex={0} aria-label="About this macro">
         <div className="inspector-heading">
-          <h2>Inspector</h2>
+          <h2>About this macro</h2>
           <span>{draft.steps.length} steps</span>
         </div>
         {localMacProfile && (
@@ -940,6 +972,9 @@ export function InactiveSchemaV2Workspace({
             <span>Macro name</span>
             <input
               value={draft.name}
+              autoCorrect="off"
+              autoCapitalize="none"
+              spellCheck={false}
               disabled={draftEditingDisabled}
               aria-invalid={!draft.name.trim()}
               onChange={(event) => {
@@ -952,15 +987,18 @@ export function InactiveSchemaV2Workspace({
         )}
         <MacroDiagnosticsPanel macro={draft} onSelectStep={setSelectedStepId} />
         <MacroPreviewPanel macro={draft} onSelectStep={setSelectedStepId} resetToken={emergencyGeneration} />
-        <dl className="inspection-list">
-          <div><dt>Platform</dt><dd>{draft.platform}</dd></div>
-          <div><dt>Schema</dt><dd>Version {draft.schemaVersion}</dd></div>
-          <div><dt>Trigger</dt><dd>{schemaV2TriggerLabel(draft.trigger, draft.platform)}</dd></div>
-          <div><dt>Target</dt><dd>{schemaV2TargetLabel(draft.target)}</dd></div>
-        </dl>
+        {localMacProfile && <fieldset disabled={draftEditingDisabled}>
+          <legend>How it runs</legend>
+          <NumberField label="How many times" value={draft.playback.repeatCount} min={1} max={4_294_967_295} whole
+            onChange={(value) => changePlayback({ repeatCount: schemaV2U32(value) })} />
+          <NumberField label="Seconds before it starts" value={draft.playback.initialDelayMs / 1_000} min={0} max={MAX_SECONDS}
+            onChange={(value) => changePlayback({ initialDelayMs: milliseconds(value) })} />
+          <NumberField label="Seconds between two runs" value={draft.playback.repeatDelayMs / 1_000} min={0} max={MAX_SECONDS}
+            onChange={(value) => changePlayback({ repeatDelayMs: milliseconds(value) })} />
+        </fieldset>}
 
         <div className="section-title"><Keyboard size={16} /> Selected step</div>
-        {!selectedStep && <div className="empty-state">Select a timeline step to inspect it.</div>}
+        {!selectedStep && <div className="empty-state">Click a step to see more about it.</div>}
         {selectedStep && (() => {
           const presentation = schemaV2StepPresentation(selectedStep as SchemaV2InputStep, draft.platform);
           const macKey = (selectedStep.type === "keyDown" || selectedStep.type === "keyUp") &&
@@ -968,26 +1006,25 @@ export function InactiveSchemaV2Workspace({
           return (
             <div className="selected-step-inspection">
               <strong>{presentation.title}</strong>
-              <p>{presentation.detail}</p>
-              {presentation.supportReason && <p className="field-error">{presentation.supportReason}</p>}
+              <p>{stepDetail(selectedStep, presentation.detail)}</p>
+              {cannotRun(presentation.support) && presentation.supportReason && <p className="field-error">{presentation.supportReason}</p>}
               {macKey && (
                 <details className="advanced-native-details" open={advancedKeyEdit}>
-                  <summary>Advanced native identity</summary>
-                  <p>Mac key identity is read-only until you explicitly edit the draft.</p>
+                  <summary>Change the key</summary>
                   {!advancedKeyEdit ? (
                     <>
-                      <code>CGKeyCode {macKey.keyCode}</code>
+                      <p>{macKeyName(macKey)} has the Mac key code {macKey.keyCode}.</p>
                       <button
                         className="secondary-button"
                         disabled={draftEditingDisabled}
                         aria-describedby={!localMacProfile ? "foreign-key-edit-reason" : undefined}
                         onClick={beginAdvancedKeyEdit}
                       >
-                        Edit draft key code
+                        Change the key code
                       </button>
                       {!localMacProfile && (
                         <span id="foreign-key-edit-reason" className="inline-help">
-                          Foreign-platform native identity remains read-only.
+                          This macro was not made on a Mac.
                         </span>
                       )}
                     </>
@@ -1009,7 +1046,7 @@ export function InactiveSchemaV2Workspace({
                       {keyCodeError && <div className="field-error" role="alert">{keyCodeError}</div>}
                       <div className="button-row">
                         <button className="secondary-button" onClick={() => setAdvancedKeyEdit(false)}>Cancel</button>
-                        <button className="primary-button" disabled={draftEditingDisabled} onClick={applyAdvancedKeyEdit}>Apply to draft</button>
+                        <button className="primary-button" disabled={draftEditingDisabled} onClick={applyAdvancedKeyEdit}>Change it</button>
                       </div>
                     </div>
                   )}
@@ -1021,13 +1058,13 @@ export function InactiveSchemaV2Workspace({
 
         {draft.platform === "macos" && <MacChecksPanel macroId={draft.id} steps={draft.steps} target={draft.target} disabled={candidatePending || Boolean(candidateRecording?.active) || playback.state!=="idle"} emergencyGeneration={emergencyGeneration} />}
         <label className="field fill">
-          <span>Notes (read-only)</span>
+          <span>Notes</span>
           <textarea value={draft.notes} readOnly />
         </label>
         <p className="playback-help">
           {localMacProfile
-            ? "Recordings and edits stay in the draft until you choose Save."
-            : "This macro belongs to another platform, so it can only be viewed and exported."}
+            ? "Nothing is kept until you press Save."
+            : "This macro was not made on a Mac, so you can only look at it and save it to a file."}
         </p>
       </aside>
     </>

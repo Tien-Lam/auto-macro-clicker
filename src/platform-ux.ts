@@ -1,3 +1,4 @@
+import { macKeyName } from "./mac-keys";
 import { shortcutDisplayCombo, parseShortcut } from "./shortcut";
 import type {
   CapabilityRequestKind,
@@ -122,10 +123,10 @@ export function platformProductLabel(platform: PlatformCapabilitySnapshot["platf
 
 export function schemaV2TargetLabel(target: SchemaV2TargetSpec): string {
   if (target.kind === "global") {
-    return target.platform === "macos" ? "Global target · unsupported on macOS" : "Global target";
+    return target.platform === "macos" ? "No window chosen" : "Global target";
   }
   if (target.platform === "macos") {
-    return target.title ? `${target.title} · saved Mac target (reselection required)` : "Saved Mac target · reselection required";
+    return target.title ? `Recorded in “${target.title}”` : "Recorded in one window";
   }
   return `${target.title} · ${target.exeName}`;
 }
@@ -167,8 +168,8 @@ function keyPresentation(
   }
   if (key.platform === "macos") {
     return {
-      title: `Key ${direction} ${key.label}`,
-      detail: `Mac key code ${key.keyCode}`,
+      title: direction === "down" ? `Press ${macKeyName(key)}` : `Let go of ${macKeyName(key)}`,
+      detail: "",
       support: "supported",
       supportReason: null,
     };
@@ -179,6 +180,14 @@ function keyPresentation(
     support: "supported",
     supportReason: null,
   };
+}
+
+const place = ({ x, y }: { readonly x: number; readonly y: number }) => `at ${Math.round(x)}, ${Math.round(y)}`;
+
+function scrollTitle({ axis, unit, delta }: Extract<SchemaV2InputStep, { type: "scroll" }>["scroll"]): string {
+  const direction = axis === "vertical" ? (delta > 0 ? "up" : "down") : (delta > 0 ? "left" : "right");
+  const amount = Math.abs(delta);
+  return `Scroll ${direction} by ${amount} ${unit}${amount === 1 ? "" : "s"}`;
 }
 
 export function schemaV2StepPresentation(
@@ -192,38 +201,38 @@ export function schemaV2StepPresentation(
       return keyPresentation("up", step.key, profilePlatform);
     case "pointerMove":
       return {
-        title: "Move pointer",
-        detail: `${step.position.x}, ${step.position.y} Quartz points · ${step.position.topology.fingerprint}`,
+        title: "Move the pointer",
+        detail: place(step.position),
         support: profilePlatform === "macos" ? "unverified" : "foreign",
         supportReason: profilePlatform === "macos"
-          ? "Current display topology is revalidated natively before playback."
-          : "Quartz pointer identity is macOS-only.",
+          ? "Works only while your screens are arranged as they were."
+          : "This works only on a Mac.",
       };
     case "buttonDown":
     case "buttonUp":
       return {
-        title: `${step.button} button ${step.type === "buttonDown" ? "down" : "up"}`,
-        detail: `${step.position.x}, ${step.position.y} Quartz points`,
+        title: `${step.type === "buttonDown" ? "Press" : "Let go of"} the ${step.button} button`,
+        detail: place(step.position),
         support: profilePlatform === "macos" ? "unverified" : "foreign",
         supportReason: profilePlatform === "macos"
-          ? "Current display topology is revalidated natively before playback."
-          : "Quartz pointer identity is macOS-only.",
+          ? "Works only while your screens are arranged as they were."
+          : "This works only on a Mac.",
       };
     case "scroll": {
       const status = step.scroll.support.status;
       return {
-        title: `${step.scroll.axis} ${step.scroll.unit} scroll`,
-        detail: `${step.scroll.delta} at ${step.position.x}, ${step.position.y}`,
+        title: scrollTitle(step.scroll),
+        detail: place(step.position),
         support: profilePlatform !== "macos" ? "foreign" : status,
         supportReason: profilePlatform !== "macos"
-          ? "Quartz scroll identity is macOS-only."
+          ? "This works only on a Mac."
           : status === "supported" ? null : step.scroll.support.reason,
       };
     }
     case "wait":
       return {
-        title: "Wait",
-        detail: `${step.durationMs} ms`,
+        title: `Wait ${step.durationMs / 1_000} s`,
+        detail: "",
         support: "supported",
         supportReason: null,
       };
@@ -237,14 +246,14 @@ export function validateMacosKeyCode(value: number): string | null {
 }
 
 const targetFailureLabels: Record<TargetSelectionFailureKind, string> = {
-  staleTarget: "Saved target is stale. Refresh and explicitly reselect the exact window.",
-  missingTarget: "Target is missing. Refresh and choose an available window.",
-  ambiguousTarget: "Target identity is ambiguous. Choose a uniquely identified window.",
-  focusRefused: "The application refused exact-window focus.",
-  permissionLost: "Accessibility permission was lost. Reauthorize target control.",
-  protectedDestination: "The destination is protected and cannot receive input.",
-  unsupported: "Target selection is unsupported on this host.",
-  backendError: "The native target backend failed.",
+  staleTarget: "That window has changed. Refresh the list and choose it again.",
+  missingTarget: "That window is gone. Refresh the list and choose another one.",
+  ambiguousTarget: "Two windows look the same, so the right one can’t be told apart. Close one of them, or choose another window.",
+  focusRefused: "That app did not let its window come to the front.",
+  permissionLost: "Your Mac no longer lets this app bring windows to the front. Turn it on under Accessibility.",
+  protectedDestination: "That window is protected, so nothing can be sent to it.",
+  unsupported: "Windows can’t be chosen on this computer.",
+  backendError: "Your Mac could not check that window.",
 };
 
 export function targetSelectionFailureLabel(reason: TargetSelectionFailureKind): string {

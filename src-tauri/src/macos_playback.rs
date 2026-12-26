@@ -10,11 +10,12 @@
 #![allow(dead_code)]
 
 use std::{
+    cell::Cell,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use parking_lot::{Condvar, Mutex};
@@ -33,6 +34,10 @@ use crate::{
 
 const SOURCE_ID: u64 = SYNTHETIC_EVENT_MARKER;
 const CLEANUP_ATTEMPTS: usize = 2;
+/// How often a run that holds input looks whether its window is still in front.
+const FRONT_CHECK_INTERVAL: Duration = Duration::from_millis(50);
+/// The second failure in a row counts, so that one slow answer does not end a run.
+const FRONT_CHECK_FAILURES: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DispatchEvidence {
@@ -136,6 +141,12 @@ pub(crate) trait MacosPlaybackAdapter {
         event: &MacosEvent,
         control: &PlaybackControl,
     ) -> Result<DispatchEvidence, DispatchFailure>;
+    /// Whether the window still has the keyboard.
+    fn require_in_front(
+        &self,
+        target: &SchemaV2WindowTarget,
+        control: &PlaybackControl,
+    ) -> Result<(), String>;
     /// Cleanup deliberately has no target or ordinary permission argument.
     /// It must try to release synthetic ownership even after destination loss.
     fn commit_cleanup(&self, event: &MacosEvent) -> Result<DispatchEvidence, String>;
@@ -167,6 +178,14 @@ struct PlaybackState {
     active_cancel: Option<Arc<AtomicBool>>,
     cleanup_unverified: bool,
     held: Vec<HeldInput>,
+}
+
+/// What a run last saw of its window while it held input.
+#[derive(Default)]
+struct FrontWatch {
+    checked: Cell<Option<Instant>>,
+    failures: Cell<u32>,
+    lost: Cell<bool>,
 }
 
 pub(crate) struct StopRequest<'a> {
@@ -326,6 +345,11 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
         StopRequest { state: &self.state }
     }
 
+    /// Whether a stop is under way that still releases held input itself.
+    pub(crate) fn stop_is_pending(&self) -> bool {
+        self.state.lock().stop_requests != 0
+    }
+
     /// Announces the shutdown. Call it before cancelling a run in any other way, and
     /// `shutdown` afterwards, which releases held input.
     pub(crate) fn begin_shutdown(&self) {
@@ -382,7 +406,19 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
         control.require_current()?;
         self.adapter.focus(target, control)?;
 
-        let cancelled = || control.require_current().is_err();
+        let front = FrontWatch::default();
+        let cancelled = || {
+            control.require_current().is_err()
+                || self.lost_window_while_holding(target, control, &front)
+        };
+        // A wait ends early when the user stops the run or its window went away.
+        let interrupted = || {
+            if front.lost.get() {
+                Err("The chosen window was no longer in front, so every key and button was let go and the run ended.".to_string())
+            } else {
+                Ok(())
+            }
+        };
         let mut initial_clock = ActiveClock::new(control.paused.load(Ordering::SeqCst));
         if !playback::wait_with_control_probe(
             profile.playback.initial_delay_ms.get(),
@@ -391,7 +427,7 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
             &mut initial_clock,
             None,
         ) {
-            return Ok(());
+            return interrupted();
         }
         let duration_limit = profile
             .playback
@@ -425,7 +461,7 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
                     &mut clock,
                     duration_limit,
                 ) {
-                    return Ok(());
+                    return interrupted();
                 }
                 let step_visual = visual.filter(|v| v.has_condition(step.id()));
                 let guarded = PlaybackControl {
@@ -441,8 +477,11 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
                         if deadline.is_some_and(|end| std::time::Instant::now() >= end) {
                             out_of_time.set(true);
                         }
-                        guarded.require_current().is_err() || out_of_time.get()
+                        guarded.require_current().is_err()
+                            || out_of_time.get()
+                            || self.lost_window_while_holding(target, control, &front)
                     });
+                    interrupted()?;
                     guarded.require_current()?;
                     if decision.is_err() && out_of_time.get() {
                         return Ok(());
@@ -479,7 +518,7 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
                         &mut clock,
                         duration_limit,
                     ) {
-                        return Ok(());
+                        return interrupted();
                     }
                     guarded.require_current()?;
                 }
@@ -491,7 +530,7 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
                         &mut clock,
                         duration_limit,
                     ) {
-                        return Ok(());
+                        return interrupted();
                     }
                 } else {
                     self.dispatch_step(target, step, &guarded)?;
@@ -507,11 +546,40 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
                     &mut clock,
                     duration_limit,
                 ) {
-                    return Ok(());
+                    return interrupted();
                 }
             }
         }
         Ok(())
+    }
+
+    /// Input that is still held would go to whatever is in front now.
+    fn lost_window_while_holding(
+        &self,
+        target: &SchemaV2WindowTarget,
+        control: &PlaybackControl,
+        front: &FrontWatch,
+    ) -> bool {
+        if front.lost.get() {
+            return true;
+        }
+        if self.state.lock().held.is_empty()
+            || front
+                .checked
+                .get()
+                .is_some_and(|at| at.elapsed() < FRONT_CHECK_INTERVAL)
+        {
+            return false;
+        }
+        let result = self.adapter.require_in_front(target, control);
+        front.checked.set(Some(Instant::now()));
+        if result.is_ok() || control.require_current().is_err() {
+            front.failures.set(0);
+            return false;
+        }
+        front.failures.set(front.failures.get() + 1);
+        front.lost.set(front.failures.get() >= FRONT_CHECK_FAILURES);
+        front.lost.get()
     }
 
     fn dispatch_step(
@@ -708,6 +776,8 @@ mod tests {
         cursor: Arc<Mutex<(f64, f64)>>,
         commits: Arc<Mutex<VecDeque<Result<DispatchEvidence, DispatchFailure>>>>,
         cleanups: Arc<Mutex<VecDeque<Result<DispatchEvidence, String>>>>,
+        /// Set once the window is no longer in front.
+        window_lost: Arc<AtomicBool>,
         cancel_during_focus: Option<Arc<AtomicBool>>,
         cancel_at_commit: Option<Arc<AtomicBool>>,
         commit_pause: Arc<Mutex<Option<Arc<Barrier>>>>,
@@ -722,6 +792,7 @@ mod tests {
                 cursor: Arc::new(Mutex::new((25.0, 30.0))),
                 commits: Arc::new(Mutex::new(VecDeque::new())),
                 cleanups: Arc::new(Mutex::new(VecDeque::new())),
+                window_lost: Arc::new(AtomicBool::new(false)),
                 cancel_during_focus: None,
                 cancel_at_commit: None,
                 commit_pause: Arc::new(Mutex::new(None)),
@@ -813,6 +884,18 @@ mod tests {
                 *self.cursor.lock() = (x, y);
             }
             outcome
+        }
+
+        fn require_in_front(
+            &self,
+            _target: &SchemaV2WindowTarget,
+            _control: &PlaybackControl,
+        ) -> Result<(), String> {
+            if self.window_lost.load(Ordering::SeqCst) {
+                Err("another window is in front".into())
+            } else {
+                Ok(())
+            }
         }
 
         fn commit_cleanup(&self, event: &MacosEvent) -> Result<DispatchEvidence, String> {
@@ -1303,6 +1386,41 @@ mod tests {
             .collect();
         assert_eq!(cleanups, ["cleanup:button:Left:up", "cleanup:key:0:up"]);
         assert_eq!(core.cleanup_state(), CleanupState::Verified);
+    }
+
+    #[test]
+    fn a_lost_window_ends_a_wait_only_while_input_is_held() {
+        let wait = |ms: u64| {
+            json!({
+                "type": "wait", "id": "wait", "enabled": true,
+                "delayMs": 0, "durationMs": ms
+            })
+        };
+        let run = |steps: Vec<Value>| {
+            let adapter = ObserverAdapter::new(topology(1));
+            adapter.window_lost.store(true, Ordering::SeqCst);
+            let core = MacosPlaybackCore::new(adapter.clone());
+            let started = Instant::now();
+            let result = core.execute(
+                &profile(window_target(), steps),
+                control(
+                    Arc::new(AtomicU64::new(1)),
+                    Arc::new(AtomicBool::new(false)),
+                ),
+            );
+            assert_eq!(core.cleanup_state(), CleanupState::Verified);
+            (result, adapter.events(), started.elapsed())
+        };
+
+        let (result, events, took) = run(vec![key_step("keyDown", "down", 0, "A"), wait(20_000)]);
+        assert!(result.unwrap_err().contains("no longer in front"));
+        assert_eq!(events.last().unwrap(), "cleanup:key:0:up");
+        assert!(took < Duration::from_secs(5));
+
+        // Nothing is held, so the next step decides.
+        let (result, events, _) = run(vec![wait(150)]);
+        result.unwrap();
+        assert!(!events.iter().any(|event| event.starts_with("cleanup")));
     }
 
     #[test]
@@ -1993,6 +2111,7 @@ mod native {
             atomic::{AtomicBool, AtomicU64, Ordering},
             Arc,
         },
+        time::{Duration, Instant},
     };
 
     use super::{
@@ -2010,7 +2129,8 @@ mod native {
         CGEvent, CGEventField, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
         CGEventType, CGMouseButton, CGScrollEventUnit,
     };
-    use parking_lot::Mutex;
+    const RELEASE_OBSERVATION_TIMEOUT: Duration = Duration::from_millis(250);
+    const RELEASE_OBSERVATION_POLL: Duration = Duration::from_millis(2);
 
     /// Complete native composition kept private while the production backend is
     /// disabled. Every ordinary post is supplied as a closure to the retained
@@ -2148,23 +2268,32 @@ mod native {
             Ok(DispatchEvidence::PostIssuedTargetObserved)
         }
 
+        fn require_in_front(
+            &self,
+            target: &SchemaV2WindowTarget,
+            control: &PlaybackControl,
+        ) -> Result<(), String> {
+            self.environment
+                .observe_exact_playback_focus(target.clone(), Self::cancellation_probe(control))
+        }
+
         fn commit_cleanup(&self, event: &MacosEvent) -> Result<DispatchEvidence, String> {
-            let observed = Arc::new(Mutex::new(None));
-            let captured_observed = observed.clone();
             let descriptor = event.clone();
             let source_session = self.source_session;
             self.environment
                 .dispatch_unconditional_playback_cleanup(Box::new(move || {
-                    with_native_poster(source_session, |poster| {
-                        poster.post(&descriptor)?;
-                        *captured_observed.lock() = Some(poster.release_observed(&descriptor)?);
-                        Ok(())
-                    })
+                    with_native_poster(source_session, |poster| poster.post(&descriptor))
                 }))?;
-            if observed.lock().unwrap_or(false) {
-                Ok(DispatchEvidence::PostIssuedTargetObserved)
-            } else {
-                Ok(DispatchEvidence::PostIssuedUnobserved)
+            // macOS delivers the event a little later than the post returns.
+            let deadline = Instant::now() + RELEASE_OBSERVATION_TIMEOUT;
+            loop {
+                if release_observed(event)? {
+                    return Ok(DispatchEvidence::PostIssuedTargetObserved);
+                }
+                if Instant::now() >= deadline {
+                    return Ok(DispatchEvidence::PostIssuedUnobserved);
+                }
+                std::thread::sleep(RELEASE_OBSERVATION_POLL);
             }
         }
     }
@@ -2268,26 +2397,26 @@ mod native {
             CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
             Ok(())
         }
+    }
 
-        fn release_observed(&self, descriptor: &MacosEvent) -> Result<bool, String> {
-            match descriptor.kind {
-                MacosEventKind::Key {
-                    key_code,
-                    down: false,
-                } => Ok(!CGEventSource::key_state(
-                    CGEventSourceStateID::CombinedSessionState,
-                    key_code,
-                )),
-                MacosEventKind::Button {
-                    button,
-                    down: false,
-                    ..
-                } => Ok(!CGEventSource::button_state(
-                    CGEventSourceStateID::CombinedSessionState,
-                    mouse_event(button, false).1,
-                )),
-                _ => Err("release observation requires a key-up or button-up event".into()),
-            }
+    fn release_observed(descriptor: &MacosEvent) -> Result<bool, String> {
+        match descriptor.kind {
+            MacosEventKind::Key {
+                key_code,
+                down: false,
+            } => Ok(!CGEventSource::key_state(
+                CGEventSourceStateID::CombinedSessionState,
+                key_code,
+            )),
+            MacosEventKind::Button {
+                button,
+                down: false,
+                ..
+            } => Ok(!CGEventSource::button_state(
+                CGEventSourceStateID::CombinedSessionState,
+                mouse_event(button, false).1,
+            )),
+            _ => Err("release observation requires a key-up or button-up event".into()),
         }
     }
 

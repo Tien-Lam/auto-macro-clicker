@@ -172,6 +172,10 @@ pub(crate) struct RawCaptureEvent {
     pub(crate) source_pid: u32,
     pub(crate) source_user_data: u64,
     pub(crate) over_app_window: bool,
+    /// The window under the pointer, when it is known not to be the chosen one.
+    pub(crate) other_window: Option<u32>,
+    /// A click on a window that is known to belong to another app than the chosen one.
+    pub(crate) click_on_other_app: bool,
     pub(crate) x: f64,
     pub(crate) y: f64,
     pub(crate) topology: SchemaV2DisplayTopology,
@@ -313,6 +317,7 @@ mod native_event_tap {
         topology: SchemaV2DisplayTopology,
         own_pid: u32,
         own_window_ids: Arc<HashSet<u32>>,
+        target_window_id: Option<u32>,
         app_frontmost: Arc<AtomicBool>,
         pressed_modifiers: AtomicU64,
         origin_timestamp_ns: AtomicU64,
@@ -345,6 +350,7 @@ mod native_event_tap {
         topology: SchemaV2DisplayTopology,
         own_pid: u32,
         own_window_ids: Arc<HashSet<u32>>,
+        target_window_id: Option<u32>,
         app_frontmost: Arc<AtomicBool>,
     }
 
@@ -361,8 +367,16 @@ mod native_event_tap {
                 topology,
                 own_pid,
                 own_window_ids,
+                target_window_id: None,
                 app_frontmost,
             }
+        }
+
+        /// The chosen window. A run can move the pointer only over this one.
+        #[cfg_attr(not(feature = "macos-final-candidate"), allow(dead_code))]
+        pub(crate) fn with_target_window(mut self, window_id: Option<u32>) -> Self {
+            self.target_window_id = window_id;
+            self
         }
 
         fn command(
@@ -395,6 +409,7 @@ mod native_event_tap {
                 topology: self.topology.clone(),
                 own_pid: self.own_pid,
                 own_window_ids: self.own_window_ids.clone(),
+                target_window_id: self.target_window_id,
                 app_frontmost: self.app_frontmost.clone(),
                 pressed_modifiers: AtomicU64::new(0),
                 origin_timestamp_ns: AtomicU64::new(0),
@@ -507,7 +522,8 @@ mod native_event_tap {
         let context_ptr = (&mut *context as *mut NativeTapContext).cast::<c_void>();
         let Some(tap) = (unsafe {
             CGEvent::tap_create(
-                CGEventTapLocation::SessionEventTap,
+                // Only here do events already name the window under the pointer.
+                CGEventTapLocation::AnnotatedSessionEventTap,
                 CGEventTapPlacement::TailAppendEventTap,
                 CGEventTapOptions::ListenOnly,
                 capture_event_mask(),
@@ -736,7 +752,7 @@ mod native_event_tap {
             let key_code = key_code()?;
             RawCaptureKind::KeyDown {
                 key_code,
-                label: key_label(key_code),
+                label: key_label(key_code, event),
                 autorepeat: CGEvent::integer_value_field(
                     Some(event),
                     CGEventField::KeyboardEventAutorepeat,
@@ -746,7 +762,7 @@ mod native_event_tap {
             let key_code = key_code()?;
             RawCaptureKind::KeyUp {
                 key_code,
-                label: key_label(key_code),
+                label: key_label(key_code, event),
             }
         } else if event_type == CGEventType::FlagsChanged {
             let key_code = key_code()?;
@@ -812,7 +828,8 @@ mod native_event_tap {
             Some(event),
             CGEventField::MouseEventWindowUnderMousePointer,
         ))
-        .ok();
+        .ok()
+        .filter(|id| *id != 0);
         let pointer_event = matches!(
             kind,
             RawCaptureKind::PointerMove
@@ -825,6 +842,15 @@ mod native_event_tap {
         } else {
             context.app_frontmost.load(Ordering::Acquire)
         };
+        let other_window = window_id.filter(|id| {
+            pointer_event && context.target_window_id.is_some_and(|target| target != *id)
+        });
+        // Looked up now, because the Dock may hide itself again after the click.
+        let click_on_other_app = matches!(kind, RawCaptureKind::ButtonDown(_))
+            && context
+                .target_window_id
+                .zip(other_window)
+                .is_some_and(|(target, clicked)| belong_to_different_apps(target, clicked));
         let absolute_timestamp = CGEvent::timestamp(Some(event));
         let origin = context.origin_timestamp_ns.load(Ordering::Acquire);
         let origin = if origin == 0 {
@@ -854,6 +880,8 @@ mod native_event_tap {
             ))
             .unwrap_or(0),
             over_app_window,
+            other_window,
+            click_on_other_app,
             x: location.x,
             y: location.y,
             topology: context.topology.clone(),
@@ -861,8 +889,47 @@ mod native_event_tap {
         })
     }
 
-    fn key_label(key_code: u16) -> String {
-        format!("macOS key code {key_code}")
+    #[cfg(feature = "macos-final-candidate")]
+    fn belong_to_different_apps(one: u32, other: u32) -> bool {
+        crate::platform::windows_belong_to_different_apps(one, other)
+    }
+
+    #[cfg(not(feature = "macos-final-candidate"))]
+    fn belong_to_different_apps(_one: u32, _other: u32) -> bool {
+        false
+    }
+
+    /// What the key types in the current layout. The screen names the other keys.
+    fn key_label(key_code: u16, event: &CGEvent) -> String {
+        const CHANGES_THE_CHARACTER: u64 = 0x0002_0000 | 0x0004_0000 | 0x0008_0000;
+        let mut units = [0_u16; 4];
+        let mut length = 0;
+        // SAFETY: the event is valid here, and the buffer holds the stated length.
+        unsafe {
+            CGEvent::keyboard_get_unicode_string(
+                Some(event),
+                units.len() as _,
+                &mut length,
+                units.as_mut_ptr(),
+            );
+        }
+        let typed = String::from_utf16_lossy(
+            &units[..usize::try_from(length).unwrap_or(0).min(units.len())],
+        );
+        let plain = CGEvent::flags(Some(event)).bits() & CHANGES_THE_CHARACTER == 0;
+        readable_key(&typed, plain).unwrap_or_else(|| format!("macOS key code {key_code}"))
+    }
+
+    /// The name of a key that types one visible character.
+    fn readable_key(typed: &str, plain: bool) -> Option<String> {
+        let mut characters = typed.chars();
+        let character = characters.next()?;
+        // macOS reports arrows and function keys as private characters.
+        let visible = !character.is_control()
+            && !character.is_whitespace()
+            && !('\u{e000}'..='\u{f8ff}').contains(&character);
+        (plain && visible && characters.next().is_none())
+            .then(|| character.to_uppercase().collect())
     }
 
     fn mouse_button(event_type: CGEventType, event: &CGEvent) -> RawMouseButton {
@@ -947,6 +1014,16 @@ mod native_event_tap {
             ));
             assert!(!modifier_pressed(0x38, DEVICE_RIGHT_SHIFT, &pressed));
             assert!(!modifier_pressed(0x3c, 0, &pressed));
+        }
+
+        #[test]
+        fn only_a_plain_visible_character_names_a_key() {
+            assert_eq!(readable_key("x", true).as_deref(), Some("X"));
+            assert_eq!(readable_key("7", true).as_deref(), Some("7"));
+            assert_eq!(readable_key("!", false), None);
+            for typed in ["", " ", "\r", "\u{1b}", "\u{f700}", "ab"] {
+                assert_eq!(readable_key(typed, true), None);
+            }
         }
 
         #[test]
@@ -1054,6 +1131,9 @@ struct CaptureState {
     held_buttons: HashSet<SchemaV2MouseButton>,
     last_timestamp_ns: Option<u64>,
     pointer_window: Option<PointerCoalescingWindow>,
+    /// The first of the clicks on another app with nothing after them, such as the
+    /// click on the Dock that brings this app back.
+    trailing_click: Option<usize>,
     keyboard_layout: Option<String>,
 }
 
@@ -1077,6 +1157,7 @@ impl Default for CaptureState {
             held_buttons: HashSet::new(),
             last_timestamp_ns: None,
             pointer_window: None,
+            trailing_click: None,
             keyboard_layout: None,
         }
     }
@@ -1145,6 +1226,7 @@ impl<A: MacosCaptureAdapter> MacosRecorderCore<A> {
             state.held_buttons.clear();
             state.last_timestamp_ns = None;
             state.pointer_window = None;
+            state.trailing_click = None;
             state.keyboard_layout = keyboard_layout;
             (state.accepting.clone(), state.discontinuity.clone())
         };
@@ -1276,6 +1358,10 @@ impl<A: MacosCaptureAdapter> MacosRecorderCore<A> {
             ));
         }
         Ok(state.steps.clone())
+    }
+
+    pub(crate) fn trailing_click(&self) -> Option<usize> {
+        self.state.lock().trailing_click
     }
 
     pub(crate) fn complete_finalization(&self) -> Result<(), String> {
@@ -1497,7 +1583,9 @@ fn translate_event(
             }
         }
         RawCaptureKind::PointerMove => {
-            if app_control {
+            // On the way to or from the chosen window. A drag may leave it.
+            let passing = event.other_window.is_some() && state.held_buttons.is_empty();
+            if app_control || passing {
                 return Ok(());
             }
             let position = position()?;
@@ -1613,6 +1701,13 @@ fn translate_event(
     }
 
     if let Some(step) = captured {
+        state.trailing_click = match &step {
+            SchemaV2InputStep::ButtonDown { .. } if event.click_on_other_app => {
+                state.trailing_click.or(Some(state.steps.len()))
+            }
+            SchemaV2InputStep::ButtonUp { .. } => state.trailing_click,
+            _ => None,
+        };
         state.steps.push(step);
         state.last_timestamp_ns = Some(event.timestamp_ns);
     }
@@ -1763,6 +1858,8 @@ mod tests {
             source_pid: 77,
             source_user_data: 0,
             over_app_window: false,
+            other_window: None,
+            click_on_other_app: false,
             x: 100.0,
             y: 200.0,
             topology: topology(),
@@ -2001,6 +2098,37 @@ mod tests {
         assert_eq!(steps.len(), 2);
         assert!(matches!(steps[0], SchemaV2InputStep::ButtonDown { .. }));
         assert!(matches!(steps[1], SchemaV2InputStep::ButtonUp { .. }));
+        recorder.discard().unwrap();
+    }
+
+    #[test]
+    fn passing_moves_are_left_out_and_a_trailing_click_elsewhere_is_known() {
+        let (recorder, adapter, session_id) = started();
+        let callback = callback(&adapter);
+        let send = |at: u64, other_window: Option<u32>, kind: RawCaptureKind| {
+            let mut raw = event(&session_id, at * 1_000_000, kind);
+            raw.other_window = other_window;
+            raw.click_on_other_app = other_window == Some(7);
+            callback.enqueue(raw).unwrap();
+        };
+        let left = RawMouseButton::Left;
+        send(0, Some(9), RawCaptureKind::PointerMove);
+        send(100, None, RawCaptureKind::PointerMove);
+        send(200, None, RawCaptureKind::ButtonDown(left));
+        send(300, Some(9), RawCaptureKind::PointerMove);
+        send(400, Some(9), RawCaptureKind::ButtonUp(left));
+        flush();
+        assert_eq!(recorder.trailing_click(), None);
+        assert_eq!(recorder.preview_steps(&session_id).unwrap().len(), 4);
+
+        send(500, Some(7), RawCaptureKind::ButtonDown(left));
+        send(600, Some(7), RawCaptureKind::ButtonUp(left));
+        flush();
+        assert_eq!(recorder.trailing_click(), Some(4));
+
+        send(700, None, RawCaptureKind::PointerMove);
+        flush();
+        assert_eq!(recorder.trailing_click(), None);
         recorder.discard().unwrap();
     }
 

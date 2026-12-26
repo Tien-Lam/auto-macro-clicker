@@ -2515,10 +2515,17 @@ fn spawn_safety_stop_thread(
                     &request.cause,
                     SafetyStopCause::PermissionLoss(_) | SafetyStopCause::RecordingDiscontinuity(_)
                 );
-                match recording
-                    .final_candidate
-                    .stop_recording_for_safety(retain_candidate_draft)
-                {
+                let stopped = if matches!(&request.cause, SafetyStopCause::EmergencyHotkey) {
+                    recording
+                        .final_candidate
+                        .finish_recording_with_stop_keys()
+                        .map(|kept| (false, kept))
+                } else {
+                    recording
+                        .final_candidate
+                        .stop_recording_for_safety(retain_candidate_draft)
+                };
+                match stopped {
                     Ok((stopped, retained)) => {
                         recording_stopped |= stopped;
                         recording_draft_retained |= retained;
