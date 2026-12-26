@@ -1778,6 +1778,15 @@ mod native_scaffolding {
     }
 
     #[cfg(feature = "macos-final-candidate")]
+    pub(crate) fn window_owner_for_final_candidate(window_id: u32) -> Option<u32> {
+        query_window_observations()
+            .ok()?
+            .into_iter()
+            .find(|observation| observation.window_id == window_id)
+            .map(|observation| observation.owner_pid)
+    }
+
+    #[cfg(feature = "macos-final-candidate")]
     pub(crate) fn current_app_active_for_final_candidate() -> bool {
         NSRunningApplication::currentApplication().isActive()
     }
@@ -4799,4 +4808,5 @@ pub(crate) use native_scaffolding::Environment;
 #[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
 pub(crate) use native_scaffolding::{
     current_app_active_for_final_candidate, current_own_window_ids_for_final_candidate,
+    window_owner_for_final_candidate,
 };

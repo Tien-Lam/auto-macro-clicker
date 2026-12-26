@@ -61,8 +61,36 @@
   background: var(--bg);
 }
 
+.mac-room .target-control {
+  flex: 1 1 260px;
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+
 .mac-room .target-control select {
-  width: 260px;
+  flex: 1;
+  min-width: 0;
+  max-width: 420px;
+  text-overflow: ellipsis;
+}
+
+.mac-room .inspector :is(input, select, textarea) {
+  width: 100%;
+  min-width: 0;
+}
+
+.mac-room .inspector input:is([type="checkbox"], [type="radio"], [type="color"]) {
+  width: auto;
+}
+
+/* Long names, texts and buttons break instead of running out of the panel. */
+.mac-room .inspector {
+  overflow-wrap: anywhere;
+}
+
+.mac-room .inspector .chips button {
+  max-width: 100%;
+  white-space: normal;
 }
 
 .mac-room .timeline-header {

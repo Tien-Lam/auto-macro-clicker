@@ -621,6 +621,7 @@ pub(crate) use selected::with_background_target;
 #[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
 pub(crate) use selected::{
     current_app_active_for_final_candidate, current_own_window_ids_for_final_candidate,
+    window_owner_for_final_candidate,
 };
 
 #[cfg(test)]
