@@ -96,7 +96,7 @@ Use `bundle.windows.signCommand` instead when the certificate is only available 
 
 ## Release Checklist
 
-- Update `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml` versions together.
+- Update the version in `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and `src-tauri/Cargo.lock` together.
 - Run `bun run test`, `cargo test --manifest-path src-tauri/Cargo.toml`, and `bun run build`.
 - Record the opt-in Windows native-harness result separately from the live-desktop checklist in `docs/native-input-acceptance.md`. Do not represent automated evidence as a completed manual pass.
 - Use the reusable [Windows Installer Acceptance](windows-installer-acceptance.md) document for manual release evidence.

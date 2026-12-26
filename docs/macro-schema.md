@@ -28,7 +28,7 @@ be reused after resume. A `variable` or `chance` rule without `wait` looks at no
 change, so pausing there only pauses. Start a new run to evaluate the current screen again.
 The renderer saves the steps and their conditions together, so conditions never point
 at steps that are not saved yet. The editor for Mac macros still keeps condition drafts
-until its explicit Save conditions action. Session recovery after a restart is described
+until its explicit **Save checks** action. Session recovery after a restart is described
 [below](#unsaved-session-recovery) and never authorizes native work. Preview commands carry the caller's emergency
 generation; stale commands and operations interrupted by shutdown are cancelled.
 
@@ -194,7 +194,7 @@ limited to 32 MiB, 128 entries, and 10,000 steps per macro. Unknown fields, dupl
 JSON fields, unsupported behavior, invalid references, and missing condition
 attachments are errors. Validation covers the whole file, including entries not
 selected for import. Arbitrary unsupported stored profiles stay outside bundles;
-ordinary Export all remains their byte-preserving recovery path.
+**Export raw data** remains their byte-preserving recovery path.
 
 Import previews expose identity/name conflicts before an explicit selection.
 Imports always create new copies: macro, step, and condition IDs are regenerated,
@@ -303,7 +303,7 @@ These steps were added after 1.1.0 under the same rules as the steps above, and 
 - Imported editable schema-version 1 macros always receive a new local `id`,
   `createdAt`, and `updatedAt`.
 - Imported editable schema-version 1 steps always receive new local step IDs.
-- A JSON list, as written by **Export all**, is imported one entry at a time. An
+- A JSON list, as written by **Export raw data**, is imported one entry at a time. An
   entry with missing, unknown or duplicate fields is refused and reported by name
   without blocking the others. Editable copies get a Manual trigger, and the list
   carries no visual conditions; use a complete macro bundle to keep them.
@@ -425,13 +425,13 @@ Opening the store alone never rewrites or normalizes the file. Import validation
 remains a separate strict boundary and must reject unsupported behavior without
 mutating the store.
 
-Known foreign Windows-v1 entries are listed read-only on a Mac. Their inspector
+Known foreign Windows-v1 entries are listed read-only on a Mac. Their page
 receives a validated canonical view (including known legacy aliases/defaults),
-while Export unchanged still returns the retained raw JSON. They are never loaded
+while exporting one still returns the retained raw JSON. They are never loaded
 into the active editor or native trigger/runtime list. Complete bundle export can
 transfer them using an explicit current v1 contract without rewriting the source.
 
-The **Export all** action is the recovery path for arbitrary inactive entries. It asks the
+The **Export raw data** action is the recovery path for arbitrary inactive entries. It asks the
 backend to serialize the complete ordered store rather than rebuilding an export
 from the editable list. Unsupported entries are emitted from retained raw JSON
 fragments, preserving numeric lexemes even when they are outside the integer or
@@ -440,7 +440,7 @@ floating-point domains understood by the current application.
 A stored entry that passes the complete strict schema-v2 validator is also shown
 in the library through display-only metadata: name, ID, schema, platform, and the
 reason it is inactive. Foreign-platform profiles remain read-only. On a Mac,
-**Create macro** stores an empty v2 Mac profile through the same strict import
+**Record what I do** stores an empty v2 Mac profile through the same strict import
 path, because the store refuses Windows v1 profiles there.
 Explicit inspection of a known local Mac profile opens a validated
 draft with input editing, undo/redo, duplication/copy/paste, and bulk timing
@@ -456,8 +456,8 @@ storage activation or permission inferred from an edit.
 The per-profile export command addresses the entry through a verified opaque
 storage key and returns its retained raw JSON exactly; draft export is a separate
 action that serializes validated in-memory changes. Entries with unknown or
-malformed behavior never become renderer profile objects and remain export-all
-only.
+malformed behavior never become renderer profile objects and can only be exported
+as raw data.
 
 ## Pre-v2 Backup and Recovery
 
@@ -471,8 +471,8 @@ unchanged; a corrupt or already-v2 backup blocks the write. A missing active fil
 is represented by a valid empty store backup.
 
 If an active store already contains v2 data but has no protected backup, the app
-shows the one-way warning and disables automatic restore. It refuses to create a
-backup from those already-upgraded bytes; export-all is the remaining recovery
+offers no restore. It refuses to create a
+backup from those already-upgraded bytes; raw data export is the remaining recovery
 path.
 
 Backup failure aborts the v2 write before the active-store staging file is
@@ -481,8 +481,7 @@ the in-memory sequence and original active file unchanged; the completed backup
 remains available, and a later retry may replace stale staging data. Automated
 fault tests cover all three interruption points.
 
-When the backup exists, the workbench shows the one-way-upgrade warning, exact
-backup path, and recovery action. Recovery requires confirmation, is refused
+When the backup exists, **Files and settings** offers to restore it. Recovery requires confirmation, is refused
 while recording or playback is active, validates the backup before mutation,
 atomically replaces the active file, reloads memory, and refreshes trigger
 registrations. The protected backup is never consumed or overwritten. Export

@@ -2,6 +2,12 @@
 
 Status: staged implementation approved 2026-07-20; macOS is not yet supported.
 
+The opt-in [local development build](MACOS_DISTRIBUTION.md#local-native-development-build)
+records and plays in a chosen window on Apple silicon. What that build can do is
+in the [user guide](USER_GUIDE.md#on-a-mac). Live validation is tracked in
+[#219](https://github.com/Tien-Lam/auto-macro-clicker/issues/219), and signing in
+[#224](https://github.com/Tien-Lam/auto-macro-clicker/issues/224).
+
 This document plans a safety-preserving macOS port of Auto Macro Clicker. It is
 not a claim that macOS is supported today. Windows remains the only supported
 native-input platform until every release gate in this plan passes.
@@ -41,7 +47,7 @@ The macOS release is intended to reach parity for:
   `Control+Option+Escape` without changing its canonical stored identity;
 - local JSON persistence and safe import/export;
 - repeat, duration, pause, stop, recording edit, and single-instance behavior;
-- light, dark, and OLED themes in the existing three-pane workbench;
+- light, dark, and OLED themes in the shared app frame;
 - signed and notarized Apple Silicon and Intel delivery, subject to the hardware
   validation gate below.
 
@@ -200,7 +206,9 @@ acceptance and keeps the remaining manual and hardware cases open.
   destination changes remain unproven, so Global playback is excluded and macOS
   support remains disabled.
 
-## Current Architecture Audit
+## Architecture Audit Before the Port
+
+This audit records the state from which the plan started. Several rows are now done.
 
 The renderer, storage layer, scheduler, and lifecycle state machine are reusable,
 but the current native and persisted contracts are Windows-shaped.
@@ -775,7 +783,7 @@ Requirements:
 
 ## Renderer and IPC
 
-Keep the existing three-pane workbench. Add capability-driven states without
+Keep the Mac macro editor inside the shared app frame. Add capability-driven states without
 turning the app into an onboarding page:
 
 - replace `hwnd`-based selection values with opaque target IDs;

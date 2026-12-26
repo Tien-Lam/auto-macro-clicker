@@ -60,7 +60,7 @@ macOS job uses the declared mise-managed Bun and Rust versions to audit
 dependencies; run native-host Clippy and Rust tests; and build the renderer into
 unsigned release `.app` and DMG fixtures for Apple Silicon. The bounded app-bundle smoke validates metadata and executable layout, rejects a
 provisioning profile or certificate-backed signature, launches the bundled
-executable, requires the React workbench to mount and complete IPC hydration in
+executable, requires the React app to mount and complete IPC hydration in
 the main production WKWebView, writes an automated readiness receipt, and
 requires bounded termination. It does not use
 AppleScript, request TCC permissions, post native events, or establish live
@@ -84,7 +84,8 @@ classification, the state-machine response to workspace lifecycle events, and
 pure window-discovery filtering/opaque-identity policy. Renderer E2E verifies
 that macOS discovery exposes only opaque IDs and labels, exact selection returns
 a typed outcome, stale or unsafe outcomes require explicit reselection, and no
-failure falls back to Global input. Native schema-v2 playback remains disabled.
+failure falls back to Global input. Native schema-v2 playback remains disabled
+in ordinary builds.
 These are noninteractive contract tests: they never call a permission-request
 API or open System Settings, and they do not synthesize a real permission
 change, login transition, screen lock, Fast User Switch, sleep/wake cycle, or
@@ -110,7 +111,7 @@ attaches separate receipts rather than rewriting these generated results.
 The Phase 4 emergency/recording matrix is stored at
 `src-tauri/tests/fixtures/macos-emergency-recording-matrix.json`. Required CI
 runs its autonomous contracts and provenance check, while the event-tap
-observer remains ignored and assigned to TIE-264. A later live run must use the
+observer remains ignored and assigned to [#223](https://github.com/Tien-Lam/auto-macro-clicker/issues/223) (TIE-264). A later live run must use the
 exact clean-commit test executable signed by a certificate-backed identity and
 pin `AMC_MACOS_SIGNING_IDENTIFIER`, `AMC_MACOS_TEAM_IDENTIFIER`, and
 `AMC_MACOS_DESIGNATED_REQUIREMENT_SHA256` to the reviewed candidate. Its

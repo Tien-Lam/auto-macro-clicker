@@ -20,11 +20,12 @@ See [the macro schema](docs/macro-schema.md) for compatibility rules and [native
 ## Repository map
 
 - `src/`: React renderer. `App.tsx` picks the screen; `app/workspace.ts` holds everything the app knows and does, without React; the other files in `app/` are the screens and their wording; `ipc.ts` is the Tauri boundary; `ipc.mock.ts` supports browser tests; `macro-utils.ts` contains pure helpers; `styles.css` owns shared tokens and layout.
-- `src-tauri/src/`: Rust application. `lib.rs` exposes commands and lifecycle policy, `model.rs` defines contracts, `storage.rs` persists macros, `playback.rs` schedules replay, and `platform.rs`/`windows_impl.rs` isolate native behavior.
+- `src-tauri/src/`: Rust application. `lib.rs` exposes commands and lifecycle policy, `model.rs` defines contracts, `storage.rs` persists macros, `playback.rs` schedules replay, `detectors/` and `visual.rs` check the screen, and `platform.rs` isolates native behavior in `windows_impl.rs` and `macos_impl.rs`. `macos_recording.rs`, `macos_playback.rs` and `final_candidate.rs` hold the Mac recorder and player, which only the opt-in Mac builds include.
 - `tests/unit/`: TypeScript policy and helper tests.
 - `tests/e2e/`: Playwright workflows against mocked Tauri IPC, including accessibility.
 - `src-tauri/tests/`: Rust contract tests and the opt-in interactive Windows harness.
-- `scripts/`: PowerShell lint and installer-smoke tooling.
+- `scripts/`: CI job planning, lint, Windows installer smoke, and macOS build and evidence tooling.
+- `docs/`: `USER_GUIDE.md` describes the app for the people who use it; the other files are for development, testing and release. `docs/images/` holds the README screenshots, in light and dark.
 
 Keep Rust models, renderer types, IPC wrappers, the browser mock, and contract tests synchronized when a command or payload changes. Do not hand-edit generated output in `dist/`, `test-results/`, `src-tauri/gen/`, or Cargo target directories.
 
@@ -65,7 +66,7 @@ GitHub Issues and GitHub Projects own planning, priority, ownership, decisions a
 
 ## Documentation discipline
 
-Repository docs should describe behavior or procedures that remain useful across issues. Prefer tests and code for implementation detail, workflow files for CI truth, and GitHub releases for release history. Update an existing canonical document instead of adding a second checklist or status report.
+Repository docs should describe behavior or procedures that remain useful across issues. Prefer tests and code for implementation detail, workflow files for CI truth, and GitHub releases for release history. Update an existing canonical document instead of adding a second checklist or status report. When a change alters what people see or can do, update [the user guide](docs/USER_GUIDE.md) in the same pull request, and the README and its screenshots if they no longer match.
 
 ## GitHub products and documentation
 

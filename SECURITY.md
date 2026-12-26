@@ -28,7 +28,7 @@ maintenance warnings require an explicit disposition; they never authorize a
 future vulnerability. The generator also rejects license expressions outside
 the reviewed exact allowlist. MPL-2.0 dependencies remain explicit
 source-notice obligations; Final Phase legal and notice approval is tracked by
-TIE-265 and is not implied by the automated inventory.
+[#224](https://github.com/Tien-Lam/auto-macro-clicker/issues/224) (TIE-265) and is not implied by the automated inventory.
 
 ## Known Target-Specific Alerts
 

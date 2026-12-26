@@ -60,7 +60,7 @@ the instructions, magnifier and crosshair are readable on every display, and a
 picked point matches where playback then clicks. Pick a capture area for a
 visual condition and confirm the reference shows exactly that area, also where the app
 itself was in front of it. Pick a color for a color condition
-and for both colors of a bar condition, and confirm that Test finds them there. Repeat with the arrow keys,
+and for both colors of a bar condition, and confirm that **Check the screen now** finds them there. Repeat with the arrow keys,
 Tab and Enter only. Confirm that Esc, `Ctrl+Alt+Esc`, Alt+Tab and disconnecting a
 display each close the picker without changing the step, that the app window
 comes back in its earlier size (behind the other window after Alt+Tab), and that a held Enter or Esc does

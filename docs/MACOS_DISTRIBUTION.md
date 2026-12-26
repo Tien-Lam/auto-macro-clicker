@@ -3,7 +3,8 @@
 macOS distribution automation is staged but disabled. Windows remains the only
 supported release platform. The checked-in macOS path produces test fixtures and
 can prepare a private candidate; it does not establish a public support claim or
-publish a release.
+publish a release. Signing with an Apple Developer account is deferred in
+[#224](https://github.com/Tien-Lam/auto-macro-clicker/issues/224), imported as `TIE-265`.
 
 ## Intended support envelope
 

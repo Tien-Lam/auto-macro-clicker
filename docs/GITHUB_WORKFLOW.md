@@ -16,7 +16,7 @@ Use the following GitHub products for **Auto Macro Clicker**. [The migration ind
 
 - Read the issue and discussion before implementing. Confirm workstream, milestone, parent gate, labels, priority, acceptance criteria and native blocked-by relations.
 - Keep independently deliverable work in native sub-issues. Add native issue dependencies for prerequisites; do not start work while required blockers remain unfinished.
-- Assign active work and set Project Status to In Progress. Use a short-lived codex/ branch containing the GitHub issue number.
+- Assign active work and set Project Status to In Progress. Use a short-lived branch and name the GitHub issue in the pull request title.
 - Record scope changes, decisions and blockers on the GitHub issue. Keep acceptance evidence and capability limits explicit. A migration or merge alone does not satisfy acceptance.
 - Commit intended files and record exact commit/tree SHAs plus appropriate verification before In Review. Use the repository’s independent review requirements and resolve findings.
 - Close as completed and set Done only after required acceptance, checks, review and merge. Canceled work closes as not planned; retain its reason and replacement. Keep unresolved acceptance gaps open.
