@@ -213,7 +213,9 @@ fn signed_harness_is_provenance_bound_and_production_remains_disabled() {
     assert!(MACOS_PLATFORM_SOURCE
         .contains("pub type NativeRecorder = UnavailableRecorder<SchemaV2InputStep>"));
     assert!(RECORDING_SOURCE.contains("CGEventTapOptions::ListenOnly"));
-    assert!(RECORDING_SOURCE.contains("CGEventTapLocation::SessionEventTap"));
+    // Still inside the session, never at the HID level.
+    assert!(RECORDING_SOURCE.contains("CGEventTapLocation::AnnotatedSessionEventTap"));
+    assert!(!RECORDING_SOURCE.contains("CGEventTapLocation::HIDEventTap"));
 }
 
 #[test]

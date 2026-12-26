@@ -631,7 +631,8 @@ become stale.
 
 ## Recorder Backend
 
-Use a listen-only session event tap on a dedicated native run-loop thread. Startup
+Use a listen-only annotated session event tap, whose events name the window under
+the pointer, on a dedicated native run-loop thread. Startup
 must have the same handshake and timeout semantics as the Windows hook thread:
 `start_recording` succeeds only after the tap and run-loop source are active.
 
