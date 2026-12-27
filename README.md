@@ -9,6 +9,12 @@ It is a desktop app for Windows, with a smaller [Mac version](#on-a-mac) that yo
   <img alt="A macro page: the steps from top to bottom, with a check that waits for a color, and its settings on the right" src="docs/images/macro-light.png">
 </picture>
 
+## Download
+
+**[Download the latest version for Windows](https://github.com/Tien-Lam/auto-macro-clicker/releases/latest)** (64-bit). Take the file that ends in `-setup.exe`. It installs for your user only and doesn't need administrator rights.
+
+The installer is not code-signed, so Windows will probably warn you. The release notes explain how to check the file first.
+
 ## What it can do
 
 This list describes the Windows app. The Mac version does [part of it](#on-a-mac).
@@ -45,12 +51,10 @@ Macros made on Windows can be opened and exported on a Mac, but not run there. T
 
 | System | State |
 | --- | --- |
-| Windows, 64-bit | Supported. |
+| Windows, 64-bit | Supported. [Download it](#download). |
 | Mac with Apple silicon, macOS 14 or newer | In testing. Works if you build it yourself, with [fewer features](#on-a-mac). |
 | Intel Mac | Not tested or supported. |
 | Linux | Not supported. |
-
-Published versions appear under [Releases](https://github.com/Tien-Lam/auto-macro-clicker/releases). If there is none for your system, build the app yourself.
 
 ## Build it
 
