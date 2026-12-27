@@ -319,6 +319,20 @@ fn carry_on_goes_back_to_the_chosen_window_once() {
 }
 
 #[test]
+fn a_window_that_has_just_come_to_the_front_gets_a_moment_first() {
+    for front in [Front::Elsewhere, Front::ThisApp] {
+        let run = start(two_presses(true), Desk::new(front));
+        until("focus", || run.desk.focused.load(Ordering::SeqCst) == 1);
+        *run.desk.front.lock() = Front::Target;
+        let in_front = Instant::now();
+        until("input", || !run.desk.sent.lock().is_empty());
+        assert!(in_front.elapsed() >= SETTLE_TIME - Duration::from_millis(50));
+        run.thread.join().unwrap().unwrap();
+        assert_eq!(run.desk.sent.lock().len(), 4);
+    }
+}
+
+#[test]
 fn a_paused_run_stays_paused_when_another_app_comes_to_the_front() {
     let run = start(two_presses(false), Desk::new(Front::ThisApp));
     until("waiting", || run.desk.waiting.lock().last() == Some(&true));

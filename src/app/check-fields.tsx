@@ -12,6 +12,7 @@ import { variableNameProblem } from "../flow-steps";
 import { invoke } from "../ipc";
 import { pickedColor, ScreenPickButton } from "../screen-picker";
 import type { VisualOutcome, VisualRect, VisualReference, VisualRule, VisualScope, VisualTarget } from "../visual-conditions";
+import { useApp } from "./app-context";
 import { enclosingLoopEnd, jumpTargets } from "./flow-model";
 import { RememberedValue } from "./step-fields";
 import { CheckedField, Chips, NumberField, SecondsField, Toggle } from "./ui";
@@ -121,13 +122,14 @@ function OutcomeFields({ rule, steps, nameOf, at, field, label, outcome, onChang
 
 /** Looks once, now, without clicking or typing. */
 function TryNow({ rule, target, generation }: Access & { rule: VisualRule }) {
+  const { store } = useApp();
   const [result, setResult] = useState<{ text: string; failed: boolean } | null>(null);
   const [looking, setLooking] = useState(false);
   async function look() {
     if (looking) return;
     setLooking(true);
     try {
-      setResult({ text: describeDetection(rule.detector.kind, await invoke<Detection>("test_visual_condition", { rule, target, expectedEmergencyGeneration: generation })), failed: false });
+      setResult({ text: describeDetection(rule.detector.kind, await store.whileUsingScreen(() => invoke<Detection>("test_visual_condition", { rule, target, expectedEmergencyGeneration: generation }))), failed: false });
     } catch (error) {
       setResult({ text: error instanceof Error ? error.message : String(error), failed: true });
     } finally { setLooking(false); }
@@ -202,6 +204,7 @@ function pictureUrl({ width, height, rgbaBase64 }: VisualReference): string {
 }
 
 function ImageFields({ detector, onChange, ...access }: FieldsOf<ImageDetector>) {
+  const { store } = useApp();
   const { reference, scope } = detector;
   const picture = useMemo(() => pictureUrl(reference), [reference]);
   const [area, setArea] = useState<VisualRect>({ ...("rect" in scope ? scope.rect : FIRST_AREA), width: reference.width, height: reference.height });
@@ -210,7 +213,7 @@ function ImageFields({ detector, onChange, ...access }: FieldsOf<ImageDetector>)
     onChange({ ...detector, reference: next, scope: scope.kind === "location" ? { kind: "location", rect } : scope }, `picture:${rect.x}:${rect.y}`);
   async function take(rect: VisualRect) {
     setError("");
-    try { keep(rect, await captureReference(rect, access)); } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    try { keep(rect, await store.whileUsingScreen(() => captureReference(rect, access))); } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
   }
   return <>
     <img className="kept" src={picture} alt="The picture to look for" />

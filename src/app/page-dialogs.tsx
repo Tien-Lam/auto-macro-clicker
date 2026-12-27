@@ -68,7 +68,7 @@ function CheckKinds({ at }: { at: number }) {
     const { create } = detectorKinds[kind];
     if (create) return add(create(FIRST_AREA));
     try {
-      const picture = await invoke<Extract<ScreenSelection, { kind: "picture" }> | null>("pick_from_screen", { mode: "picture", expectedEmergencyGeneration: access.generation });
+      const picture = await store.whileUsingScreen(() => invoke<Extract<ScreenSelection, { kind: "picture" }> | null>("pick_from_screen", { mode: "picture", expectedEmergencyGeneration: access.generation }));
       if (picture) add({ kind: "image", scope: { kind: "location", rect: picture.rect }, reference: picture.reference, thresholdPercent: 95 });
     } catch (error) { store.fail(`The picture was not taken. ${errorText(error)}`); }
   }

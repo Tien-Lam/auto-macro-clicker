@@ -442,6 +442,14 @@ export class Workspace {
     }
   }
   async retrySave(id: string): Promise<void> { await this.flush(id); }
+  /** The engine refuses to save while it uses the screen, so save before that, and again after it. */
+  async whileUsingScreen<T>(action: () => Promise<T>): Promise<T> {
+    await this.flushAll();
+    try { return await action(); } finally { await this.flushAll(); }
+  }
+  private async flushAll(): Promise<void> {
+    for (const { id } of this.current.macros) await this.flush(id);
+  }
 
   /** Keeps unsaved changes where they survive a crash. */
   private protect(id: string): void {

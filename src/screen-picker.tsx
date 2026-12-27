@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useApp } from "./app/app-context";
 import { invoke } from "./ipc";
 import type { ScreenPickMode, ScreenSelection } from "./types";
 
@@ -28,6 +29,7 @@ export function ScreenPickButton<Mode extends ScreenPickMode>({ mode, label = la
   emergencyGeneration: number;
   onPick: (selection: SelectionOf<Mode>) => void;
 }) {
+  const { store } = useApp();
   const [picking, setPicking] = useState(false);
   const [error, setError] = useState("");
   // The form can change or close while the picker is open.
@@ -42,10 +44,10 @@ export function ScreenPickButton<Mode extends ScreenPickMode>({ mode, label = la
     setPicking(true);
     setError("");
     try {
-      const selection = await invoke<SelectionOf<Mode> | null>("pick_from_screen", {
+      const selection = await store.whileUsingScreen(() => invoke<SelectionOf<Mode> | null>("pick_from_screen", {
         mode,
         expectedEmergencyGeneration: emergencyGeneration,
-      });
+      }));
       if (selection) latestPick.current?.(selection);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));

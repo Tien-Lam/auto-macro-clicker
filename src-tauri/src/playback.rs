@@ -892,6 +892,8 @@ fn run_profile_inner<M: PlaybackMechanics>(
     held_inputs: &mut Vec<HeldInput>,
     before_input: &mut impl FnMut(&InputStep) -> Result<(), String>,
 ) -> Result<(), String> {
+    let was_in_front = !matches!(profile.target, crate::model::TargetSpec::Window { .. })
+        || mechanics.front(&profile.target) == Front::Target;
     if !cancel.run_if_not_cancelled(|| mechanics.focus(&profile.target))? {
         return Ok(());
     }
@@ -901,8 +903,14 @@ fn run_profile_inner<M: PlaybackMechanics>(
         watch.starts_in(Duration::from_millis(profile.playback.initial_delay_ms));
     }
     let mut initial_delay_clock = ActiveClock::new(paused.load(Ordering::SeqCst));
+    let start_delay_ms = if was_in_front {
+        profile.playback.initial_delay_ms
+    } else {
+        let settle_ms = SETTLE_TIME.as_millis() as u64;
+        profile.playback.initial_delay_ms.max(settle_ms)
+    };
     if !wait_with_controls(
-        profile.playback.initial_delay_ms,
+        start_delay_ms,
         cancel.flag(),
         &paused,
         &mut initial_delay_clock,
@@ -1398,8 +1406,9 @@ fn wait_in_run<M: PlaybackMechanics>(
     }
 }
 
-/// How long another app has to stay in front before a run without a chosen window
-/// goes on. The user may only be passing through it.
+/// How long a window has to be in front before it gets input. A window that has
+/// just come to the front can get the first character wrong, and without a chosen
+/// window the user may only be passing through it.
 const SETTLE_TIME: Duration = Duration::from_millis(300);
 
 /// Waits while a window of this app is in front, so that the user can look
@@ -1448,17 +1457,17 @@ fn wait_while_in_app<M: PlaybackMechanics>(
         if !paused.load(Ordering::SeqCst) {
             if mechanics.front(target) == Front::Target && !on_the_way() {
                 let since = *in_front_since.get_or_insert_with(Instant::now);
-                if has_window || since.elapsed() >= SETTLE_TIME {
+                if since.elapsed() >= SETTLE_TIME {
                     break true;
                 }
             } else {
                 in_front_since = None;
             }
-            if has_window && mechanics.watch().is_some_and(RunWatch::take_carry_on) {
-                let focused = cancel.run_if_not_cancelled(|| mechanics.focus(target))?;
-                if !focused || !on_the_way() {
-                    break focused;
-                }
+            if has_window
+                && mechanics.watch().is_some_and(RunWatch::take_carry_on)
+                && !cancel.run_if_not_cancelled(|| mechanics.focus(target))?
+            {
+                break false;
             }
             mechanics.show_waiting(true);
         } else {
