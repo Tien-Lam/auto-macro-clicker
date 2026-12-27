@@ -28,7 +28,7 @@ Link the owning GitHub issue and summarize the concrete outcome, verification, r
 
 ## Documentation
 
-Keep README.md, AGENTS.md and repository Markdown documentation (normally docs/) canonical and review changes through GitHub Pull Requests. Update the existing document alongside the related implementation; keep specifications, architecture, setup, testing, review and publishing procedures with the source. Operational runbooks belong in Tien-Lam/runbooks. An existing GitHub Wiki is a navigation index linking to these documents, GitHub Issues and GitHub Projects; do not duplicate specifications, workflows or live task status there. Put temporary plans, full QA captures and full review reports in ignored local work folders, and concise durable acceptance evidence on the issue and PR.
+Keep README.md, AGENTS.md and repository Markdown documentation (normally docs/) canonical and review changes through GitHub Pull Requests. Update the existing document alongside the related implementation; keep specifications, architecture, setup, testing, review and publishing procedures with the source. An existing GitHub Wiki is a navigation index linking to these documents, GitHub Issues and GitHub Projects; do not duplicate specifications, workflows or live task status there. Put temporary plans, full QA captures and full review reports in ignored local work folders, and concise durable acceptance evidence on the issue and PR.
 
 GitHub Issues and GitHub Projects own current work. Do not create or update Linear tasks or mirror contributor reports into Linear. Keep the imported IDs, attribution and dated evidence on the issues unchanged.
 
