@@ -5,7 +5,7 @@ Use the following GitHub products for **Auto Macro Clicker**.
 | Product                                                                                   | Responsibility                                                                                      |
 | ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
 | [GitHub Issues](https://github.com/Tien-Lam/auto-macro-clicker/issues)                    | Scope, bugs/features, ownership, decisions, native sub-issues/dependencies and acceptance evidence. |
-| [GitHub Projects — Auto Macro Clicker](https://github.com/users/Tien-Lam/projects/4)      | Status, priority and workstream. Use this existing board for the repository.                        |
+| [GitHub Projects — Auto Macro Clicker](https://github.com/users/Tien-Lam/projects/4)      | Status, priority and workstream. The maintainer's private board; visitors use the issues instead.   |
 | [GitHub repository milestones](https://github.com/Tien-Lam/auto-macro-clicker/milestones) | Delivery phases and their exit gates.                                                               |
 | [GitHub Pull Requests](https://github.com/Tien-Lam/auto-macro-clicker/pulls)              | Review and merge of code and Markdown documentation.                                                |
 | [GitHub Actions](https://github.com/Tien-Lam/auto-macro-clicker/actions)                  | Automated checks, builds and authorized publication through the repository's existing workflows.    |

@@ -105,7 +105,7 @@ bun run test
 | [Security](SECURITY.md) | Reporting a problem, supported targets, dependency alerts and privacy |
 | [GitHub workflow](docs/GITHUB_WORKFLOW.md) | Issues, pull requests and documentation rules |
 
-Work is tracked in [GitHub Issues](https://github.com/Tien-Lam/auto-macro-clicker/issues) and on the [project board](https://github.com/users/Tien-Lam/projects/4).
+Work is tracked in [GitHub Issues](https://github.com/Tien-Lam/auto-macro-clicker/issues).
 
 ## License
 
