@@ -70,6 +70,33 @@ describe("saving by itself", () => {
     app.redo("one");
     expect(macro().name).toBe("New");
   });
+  it("saves before the screen is used, and again what was refused meanwhile", async () => {
+    let screenInUse = false;
+    engine.answers.save_macro = (args) => {
+      if (screenInUse) throw new Error("wait for the screen picker");
+      return clone(args.macroProfile);
+    };
+    app.edit("one", { name: "Before" });
+    const picked = await app.whileUsingScreen(async () => {
+      expect(saves().map(({ name }) => name)).toEqual(["Before"]);
+      screenInUse = true;
+      app.edit("one", { name: "Meanwhile" });
+      await settle();
+      expect(save()?.state).toBe("failed");
+      screenInUse = false;
+      return "a place";
+    });
+    expect(picked).toBe("a place");
+    expect(save()?.state).toBe("saved");
+    expect(saves().map(({ name }) => name).pop()).toBe("Meanwhile");
+  });
+  it("saves what was refused also when the pick fails", async () => {
+    await expect(app.whileUsingScreen(async () => {
+      app.edit("two", { name: "Kept" });
+      throw new Error("The picker did not open");
+    })).rejects.toThrow("did not open");
+    expect(save("two")?.state).toBe("saved");
+  });
   it("does not lose a change that is made while an older one is being saved", async () => {
     let finish = () => {};
     engine.answers.save_macro = (args) => new Promise((resolve) => { finish = () => resolve(clone(args.macroProfile)); });
