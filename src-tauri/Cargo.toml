@@ -4,6 +4,7 @@ version = "1.2.0"
 description = "Desktop macro recorder with Windows support and staged macOS validation"
 authors = ["Auto Macro Clicker"]
 edition = "2021"
+license = "MIT"
 rust-version = "1.88"
 
 [lib]
