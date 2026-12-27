@@ -1,5 +1,14 @@
 # Security
 
+## Report a problem
+
+Please don't describe a security problem in a public issue. Open the repository's
+[Security page](https://github.com/Tien-Lam/auto-macro-clicker/security) and choose
+**Report a vulnerability**, which only the maintainer can read. Say which version
+you use, what happens, and how to repeat it. Leave out passwords and private macros.
+
+Fixes go into the newest version. Older versions are not updated.
+
 ## Supported Targets
 
 Windows is the only supported release target. The macOS implementation and
