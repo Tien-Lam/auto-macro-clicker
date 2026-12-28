@@ -88,7 +88,7 @@ const REASONS: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "The pointer was moved by something else",
+        "The mouse was moved while a click was due",
         &[
             "macOS cursor was displaced",
             "macOS cursor readback did not match",
@@ -119,7 +119,7 @@ const REASONS: &[(&str, &[&str])] = &[
         &["macOS post was issued but destination observation"],
     ),
     (
-        "The run was stopped or paused in the middle of a step",
+        STOPPED,
         &[
             "macOS playback was cancelled",
             "macOS pointer action was cancelled",
@@ -129,6 +129,7 @@ const REASONS: &[(&str, &[&str])] = &[
     ),
 ];
 
+const STOPPED: &str = "The run was stopped or paused in the middle of a step";
 const CLEANUP: &str = "macOS held-input cleanup is unverified";
 
 fn reason(error: &str) -> Option<&'static str> {
@@ -141,6 +142,12 @@ fn reason(error: &str) -> Option<&'static str> {
 /// An error about the window while nothing runs. A text it does not know stays as it is.
 pub(crate) fn window_error(error: String) -> String {
     reason(&error).map_or(error, |words| format!("{words}."))
+}
+
+/// Whether a step only ended because the run was stopped, with all input let go.
+#[cfg_attr(not(feature = "macos-final-candidate"), allow(dead_code))]
+pub(crate) fn is_plain_stop(error: &str) -> bool {
+    !error.contains(CLEANUP) && reason(error) == Some(STOPPED)
 }
 
 /// Why a run ended. It says that input was let go only when that is certain.
@@ -220,6 +227,14 @@ mod tests {
             assert!(words.contains("may still be held down"), "{words}");
             assert!(!words.contains("was let go"), "{words}");
         }
+    }
+
+    #[test]
+    fn only_a_stop_that_let_everything_go_needs_no_words() {
+        let stop = "main-thread operation was cancelled before it started";
+        assert!(is_plain_stop(stop));
+        assert!(!is_plain_stop(&format!("{stop}; {CLEANUP}")));
+        assert!(!is_plain_stop("AXWindows failed with AX error -25204"));
     }
 
     #[test]
