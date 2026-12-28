@@ -32,8 +32,7 @@ import { NativeStateStrip } from "./native-state-strip";
 import { useSessionRecovery } from "./session-recovery-provider";
 import { recoverySourceRevision } from "./session-recovery";
 import { MacChecksPanel } from "./mac-checks-panel";
-import { MacroDiagnosticsPanel } from "./macro-diagnostics-panel";
-import { MacroPreviewPanel } from "./macro-preview-panel";
+import { MacProblemsPanel, MacWalkPanel } from "./mac-review-panels";
 import {
   nativeSafetyStates,
   schemaV2StepPresentation,
@@ -625,7 +624,8 @@ export function InactiveSchemaV2Workspace({
       if (outcome.status === "rejected") {
         setSelectionId("");
         setDraft((current) => current ? { ...current, target: original.target } : current);
-        setSelectionError(`${targetSelectionFailureLabel(outcome.reason)} ${outcome.detail}`);
+        // The detail says more only when the reason is not known.
+        setSelectionError([targetSelectionFailureLabel(outcome.reason), outcome.reason === "backendError" ? outcome.detail : ""].filter(Boolean).join(" "));
         return;
       }
       setSelectionId(outcome.selectionId);
@@ -1012,8 +1012,8 @@ export function InactiveSchemaV2Workspace({
             />
           </label>
         )}
-        <MacroDiagnosticsPanel macro={draft} onSelectStep={setSelectedStepId} />
-        <MacroPreviewPanel macro={draft} onSelectStep={setSelectedStepId} resetToken={emergencyGeneration} />
+        <MacProblemsPanel macro={draft} onSelectStep={setSelectedStepId} />
+        <MacWalkPanel macro={draft} onSelectStep={setSelectedStepId} resetToken={emergencyGeneration} />
         {localMacProfile && <fieldset disabled={draftEditingDisabled}>
           <legend>How it runs</legend>
           {!clicker && <label className="checkbox-field"><input type="checkbox" checked={Boolean(draft.playback.runUntilStopped)} onChange={(event) => changePlayback({ runUntilStopped: event.target.checked })} /> Run until I stop it</label>}

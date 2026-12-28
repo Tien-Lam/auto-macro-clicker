@@ -138,8 +138,7 @@
 }
 
 .mac-room .icon-button:hover:not(:disabled),
-.mac-room .secondary-button:hover:not(:disabled),
-.mac-room .preview-trace button:hover {
+.mac-room .secondary-button:hover:not(:disabled) {
   background: var(--body);
 }
 
@@ -279,30 +278,7 @@
   font-weight: 600;
 }
 
-.mac-room .inspection-list {
-  margin: 0;
-  display: grid;
-  gap: 4px;
-}
-
-.mac-room .inspection-list div {
-  display: flex;
-  gap: 12px;
-}
-
-.mac-room .inspection-list dt {
-  flex: 0 0 80px;
-  color: var(--mut);
-}
-
-.mac-room .inspection-list dd {
-  margin: 0;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.mac-room .diagnostic-findings,
-.mac-room .preview-trace ol {
+.mac-room .findings {
   margin: 0;
   padding: 0;
   list-style: none;
@@ -310,8 +286,7 @@
   gap: 6px;
 }
 
-.mac-room .preview-trace button,
-.mac-room .diagnostic-findings button {
+.mac-room .findings button {
   min-height: 32px;
   padding: 4px 8px;
   text-align: left;

@@ -8,6 +8,8 @@ mod final_candidate;
 mod kept_macros;
 mod lifecycle;
 mod loops;
+#[cfg(any(target_os = "macos", test))]
+mod mac_words;
 mod macos_playback;
 mod macos_recording;
 pub mod model;
@@ -778,7 +780,7 @@ fn select_macos_target(
         },
         Err(detail) => Ok(TargetSelectionOutcome::Rejected {
             reason: classify_target_selection_failure(&detail),
-            detail,
+            detail: mac_words::window_error(detail),
         }),
     }
 }
@@ -2917,6 +2919,12 @@ fn visual_capture_permission(state: State<'_, AppState>, request: bool) -> Resul
     ensure_visual_idle(&state)?;
     Ok(visual_capture::permission(request))
 }
+/// While a check is edited, the chosen window of a Mac can be gone as well.
+fn plain_capture_error(error: String) -> String {
+    #[cfg(target_os = "macos")]
+    let error = mac_words::window_error(error);
+    error
+}
 #[tauri::command]
 async fn capture_visual_reference(
     state: State<'_, AppState>,
@@ -2942,6 +2950,7 @@ async fn capture_visual_reference(
     })
     .await
     .map_err(|e| e.to_string())?
+    .map_err(plain_capture_error)
 }
 #[tauri::command]
 async fn test_visual_condition(
@@ -2971,6 +2980,7 @@ async fn test_visual_condition(
     })
     .await
     .map_err(|e| e.to_string())?
+    .map_err(plain_capture_error)
 }
 #[tauri::command]
 async fn pick_from_screen(

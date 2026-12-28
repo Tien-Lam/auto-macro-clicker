@@ -49,7 +49,7 @@ export function MacChecksPanel({ macroId, steps, target, disabled, emergencyGene
       choices={plan.rules.map((item) => ({ value: item.id, label: `Before step ${numberOf(item.beforeStepId) || "that is gone"}: ${checkTitle(item)}` }))} />}
     {rule && plan && <fieldset disabled={locked}><legend>{checkTitle(rule)}</legend>
       <CheckFields rule={rule} steps={steps} names={[]} nameOf={(at) => steps[at].type} {...access} onChange={change} />
-      <button type="button" className="b" onClick={() => update({ plan: withoutRule(plan, rule.id), ruleId: "", dirty: true })}>Remove check</button>
+      <button type="button" className="b" onClick={() => update({ plan: withoutRule(plan, rule.id), ruleId: "", dirty: true, status: "" })}>Remove check</button>
     </fieldset>}
     {plan && plan.rules.length < MAX_CHECKS && before && <fieldset disabled={locked}><legend>Add a check</legend>
       <label className="fld"><span>Before step</span><select value={before} onChange={(event) => setAdding(event.target.value)}>{free.map(({ id }) => <option key={id} value={id}>{numberOf(id)}</option>)}</select></label>
@@ -74,7 +74,7 @@ export function MacChecksPanel({ macroId, steps, target, disabled, emergencyGene
       if (file) void perform(async () => {
         const next = parseVisualPlan(JSON.parse(await file.text()));
         if (next.key.platform !== "macos") throw new Error("These checks were made on Windows. They can’t be used here.");
-        update({ plan: { ...next, key: { platform: "macos", macroId } }, ruleId: next.rules[0]?.id ?? "", dirty: true, status: "Brought in, and not saved yet." });
+        update({ plan: { ...next, key: { platform: "macos", macroId } }, ruleId: next.rules[0]?.id ?? "", dirty: true, status: "Brought in." });
       });
     }} /></label>
     <p role="status" className="mut">{busy ? "Working." : status}{dirty && !busy ? " Your checks are not saved yet." : ""}</p>

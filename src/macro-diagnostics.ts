@@ -82,7 +82,7 @@ export function analyzeMacroDiagnostics(macro: DiagnosticMacro): MacroDiagnostic
   let timingValid = validRepeats && validLimit && validTiming
     && validMs(config.initialDelayMs) && validMs(config.repeatDelayMs) && validMs(config.fixedStepDelayMs);
   if (!timingValid) {
-    findings.push({ code: "invalid-configuration", severity: "warning", message: "Playback timing contains an invalid run count, delay, stop-after value, or timing mode. Correct the configuration before running." });
+    findings.push({ code: "invalid-configuration", severity: "warning", message: "The number of runs or one of the times is not valid. Correct it before you start." });
   }
   if (!schemaV2) {
     for (const message of [runSettingsError(macro.playback), runConflict(macro)]) {
@@ -115,7 +115,7 @@ export function analyzeMacroDiagnostics(macro: DiagnosticMacro): MacroDiagnostic
     const missingIdentity = "exePath" in macro.target
       ? !macro.target.exePath.trim() || !macro.target.processStartedAt.trim()
       : !macro.target.executablePath.trim() || !macro.target.processStartedAt.trim() || !macro.target.userSessionId.trim();
-    if (missingIdentity) findings.push({ code: "invalid-configuration", severity: "warning", message: "Selected target is missing durable process identity. Select the window again; runtime checks must still verify its identity and focus." });
+    if (missingIdentity) findings.push({ code: "invalid-configuration", severity: "warning", message: "Choose the window again before you start." });
   }
 
   const held = new Map<string, { label: string; modifier: boolean; stepId: string; stepIndex: number }>();
@@ -182,7 +182,7 @@ export function analyzeMacroDiagnostics(macro: DiagnosticMacro): MacroDiagnostic
   for (const input of held.values()) {
     findings.push({ stepId: input.stepId, stepIndex: input.stepIndex, code: "held-at-end", severity: "warning", message: `${input.label} has no matching enabled up action at the end of a run. It can stay held across repeats; native cleanup is still required when playback ends.` });
   }
-  if (enabledCount === 0) findings.push({ code: "empty-macro", severity: "info", message: "No enabled steps. This macro will not send input." });
+  if (enabledCount === 0) findings.push({ code: "empty-macro", severity: "info", message: "All steps are off, or there are none, so nothing would happen." });
 
   let plannedActiveMs: number | null = null;
   let estimatedTotalMs: number | null = null;

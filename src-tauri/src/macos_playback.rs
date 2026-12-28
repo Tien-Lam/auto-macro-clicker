@@ -2838,9 +2838,10 @@ mod native {
                     DispatchFailure::DefinitelyNotIssued(error)
                 });
             }
-            if self.observe_destination(target, event, control).is_err() {
-                return Ok(DispatchEvidence::PostIssuedUnobserved);
-            }
+            // Like an unobserved post, this keeps input held for the cleanup, but it
+            // also says why, such as that the window is no longer in front.
+            self.observe_destination(target, event, control)
+                .map_err(DispatchFailure::IssuedUnobserved)?;
             Ok(DispatchEvidence::PostIssuedTargetObserved)
         }
 

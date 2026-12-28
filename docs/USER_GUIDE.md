@@ -99,7 +99,7 @@ If Start is off, the page says why. **Is everything ready?** lists all that need
 - **Undo** goes back up to 100 changes per macro, until the app closes. It restores the name, window, start, settings, steps and checks, but not notes, tags or favorites. The start is left off if another macro uses it by then.
 - **Recently removed**, under **Files and settings**, keeps deleted macros and thrown-away recordings for 30 days.
 - **Earlier versions**, on the macro page, keeps the last 20 sets of steps that a recording replaced.
-- If the app closed before a change was saved, Home offers to bring it back or throw it away. If the macro has changed or is gone by then, you can only save the change to a file.
+- If the app closed before a change was saved, Home offers to bring it back or throw it away. **Undo** offers a change again that you just threw away. If the macro has changed or is gone by then, you can only save the change to a file.
 
 ## Files
 
@@ -133,13 +133,14 @@ What works:
 - **Click for me** clicks or double-clicks in one chosen window: at one spot or where your pointer is, until you stop it, for a number of clicks or for some time. To choose a spot, point at it for five seconds.
 - Record and play in one chosen window. macOS asks for Input Monitoring to record and for Accessibility to play.
 - Copy, paste, duplicate, undo and change waits. Set the number of runs, a start delay and a pause between runs.
+- **Things to look at** lists steps that look wrong, and **Walk through** shows what one run would do, without clicking or typing.
 - Check for a picture, a color, how full a bar is, or chance. This needs Screen Recording. Areas are typed as numbers.
 - `Control+Option+Escape` stops everything.
 
 What is different:
 
 - Press **Save** to keep changes, and **Save checks** to keep checks. They don't save by themselves.
-- Choose the window again each time you open a macro.
+- Choose the window again each time you open a macro. The list shows the titles of the windows. If Stage Manager has set several windows of one app aside, their titles can be missing: Shift-click one to show it, then refresh the list.
 - When it clicks where your pointer is, the clicks start once the pointer is over the chosen window. They wait while the mouse moves, and the run ends when the pointer leaves the window.
 - There are no shortcuts, gamepad buttons, clock, typed text, repeats or remembered values. Checks can't read words or numbers, or give the place to click.
 - Clicks at a fixed place work only while your screens are arranged as they were when you recorded or chose the spot.
