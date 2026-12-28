@@ -17,6 +17,7 @@ import type {
   RestoredMacro,
   RunProgress,
   SavedMacosMacro,
+  SchemaV2PointerPosition,
   PlaybackStatus,
   PlatformCapabilitySnapshot,
   SchemaV2ImportSummary,
@@ -88,6 +89,11 @@ export function saveMacosMacro(
   macroProfile: InspectedSchemaV2MacroProfile,
 ): Promise<SavedMacosMacro> {
   return invoke("save_macos_macro", { storageKey, macroProfile });
+}
+
+/** Where the pointer is now, with the screens as they are arranged now. */
+export function finalCandidateMacosPointerPosition(): Promise<SchemaV2PointerPosition> {
+  return invoke("final_candidate_macos_pointer_position");
 }
 
 export function deleteMacosMacro(storageKey: string): Promise<{ removed: boolean; warning: string | null }> {

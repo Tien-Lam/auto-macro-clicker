@@ -7,6 +7,7 @@ use serde::{
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::run_settings::MIN_UNTIL_STOPPED_DELAY_MS;
 use crate::shortcut::{parse_shortcut, ShortcutPlatform};
 use crate::timestamp::UtcTimestamp;
 
@@ -710,6 +711,12 @@ pub struct SchemaV2PlaybackConfig {
     pub repeat_delay_ms: JsonSafeU64,
     pub timing_mode: SchemaV2TimingMode,
     pub fixed_step_delay_ms: JsonSafeU64,
+    /// Left out of the stored macro when off, like the same settings of version 1.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub run_until_stopped: bool,
+    /// Click where the pointer is instead of at the recorded position.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub use_current_position: bool,
 }
 
 fn deserialize_required_option<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
@@ -879,6 +886,13 @@ impl SchemaV2MacroProfile {
             .is_some_and(|value| value.get() == 0)
         {
             return Err("playback durationMs must be positive when present".into());
+        }
+        if self.playback.run_until_stopped
+            && self.playback.repeat_delay_ms.get() < MIN_UNTIL_STOPPED_DELAY_MS
+        {
+            return Err(format!(
+                "a macro that runs until stopped needs at least {MIN_UNTIL_STOPPED_DELAY_MS} ms between runs"
+            ));
         }
         let mut step_ids = HashSet::with_capacity(self.steps.len());
         for (index, step) in self.steps.iter().enumerate() {
@@ -1589,6 +1603,40 @@ mod tests {
         assert_eq!(payload.origin.platform(), profile.platform);
         assert_eq!(payload.target, profile.target);
         assert_eq!(payload.steps, profile.steps);
+    }
+
+    #[test]
+    fn run_settings_are_optional_and_left_out_when_off() {
+        let read = |extra: Value| {
+            let mut playback = json!({
+                "repeatCount": 1, "durationMs": null, "initialDelayMs": 0, "repeatDelayMs": 9,
+                "timingMode": "recorded", "fixedStepDelayMs": 0
+            });
+            for (key, value) in extra.as_object().unwrap() {
+                playback[key] = value.clone();
+            }
+            let profile: SchemaV2MacroProfile = serde_json::from_value(json!({
+                "schemaVersion": 2, "platform": "macos", "id": "clicker", "name": "Clicker",
+                "target": { "kind": "global", "platform": "macos" },
+                "trigger": { "kind": "manual" }, "playback": playback, "steps": [], "notes": "",
+                "createdAt": "2026-07-20T00:00:00Z", "updatedAt": "2026-07-20T00:00:00Z"
+            }))
+            .map_err(|error| error.to_string())?;
+            profile.validate()?;
+            Ok::<_, String>(serde_json::to_value(profile.playback).unwrap())
+        };
+        assert_eq!(read(json!({})).unwrap().as_object().unwrap().len(), 6);
+        let on = read(
+            json!({ "runUntilStopped": true, "useCurrentPosition": true, "repeatDelayMs": 10 }),
+        )
+        .unwrap();
+        assert_eq!(on["runUntilStopped"], json!(true));
+        assert_eq!(on["useCurrentPosition"], json!(true));
+        assert!(read(json!({ "runUntilStopped": true }))
+            .unwrap_err()
+            .contains("at least 10 ms"));
+        assert!(read(json!({ "useCurrentPosition": null })).is_err());
+        assert!(read(json!({ "randomDelayMs": 5 })).is_err());
     }
 
     #[test]

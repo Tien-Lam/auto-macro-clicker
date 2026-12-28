@@ -339,6 +339,10 @@ export interface SchemaV2PlaybackConfig {
   readonly repeatDelayMs: SchemaV2JsonSafeU64;
   readonly timingMode: "recorded" | "fixed";
   readonly fixedStepDelayMs: SchemaV2JsonSafeU64;
+  /** Left out when off. */
+  readonly runUntilStopped?: boolean;
+  /** Click where the pointer is instead of at the recorded position. Left out when off. */
+  readonly useCurrentPosition?: boolean;
 }
 
 interface SchemaV2StepBase {

@@ -7,6 +7,7 @@ import {
   type MacroPlatform,
   type SchemaV2ImportSummary,
 } from "./types";
+import { MIN_UNTIL_STOPPED_DELAY_MS } from "./run-settings";
 import { parseShortcut } from "./shortcut";
 
 const TOP_LEVEL_FIELDS = [
@@ -141,10 +142,15 @@ function validateTrigger(value: unknown, platform: MacroPlatform): void {
 }
 
 function validatePlayback(value: unknown): void {
-  const playback = exactRecord(value, [
+  const { runUntilStopped = false, useCurrentPosition = false, ...required } = record(value, "playback");
+  const playback = exactRecord(required, [
     "repeatCount", "durationMs", "initialDelayMs", "repeatDelayMs", "timingMode",
     "fixedStepDelayMs",
   ], "playback");
+  booleanValue(useCurrentPosition, "playback useCurrentPosition");
+  if (booleanValue(runUntilStopped, "playback runUntilStopped") && (playback.repeatDelayMs as number) < MIN_UNTIL_STOPPED_DELAY_MS) {
+    fail(`a macro that runs until stopped needs at least ${MIN_UNTIL_STOPPED_DELAY_MS} ms between runs`);
+  }
   if (u32(playback.repeatCount, "playback repeatCount") === 0) {
     fail("playback repeatCount must be at least 1");
   }

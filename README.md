@@ -41,8 +41,8 @@ The [user guide](docs/USER_GUIDE.md) explains each part, and [what the app can't
 
 The Mac version runs on Apple silicon with macOS 14 or newer. It is still being tested, and Apple has not signed or checked it, so there is no download. You can [build it on your own Mac](docs/MACOS_DISTRIBUTION.md#local-native-development-build).
 
-- **It can** record and play a macro in one window you choose, edit the steps, repeat a macro, and check the screen for a picture, a color, how full a bar is, or chance.
-- **It can't yet** click for you without a recording ([#315](https://github.com/Tien-Lam/auto-macro-clicker/issues/315)), start by shortcut, gamepad or clock, type text, repeat single steps, remember values, or read words and numbers.
+- **It can** record and play a macro in one window you choose, click for you without a recording, edit the steps, repeat a macro, and check the screen for a picture, a color, how full a bar is, or chance.
+- **It can't yet** start by shortcut, gamepad or clock, type text, repeat single steps, remember values, or read words and numbers.
 - **It asks for** Input Monitoring to record, Accessibility to play, and Screen Recording to check the screen.
 
 Macros made on Windows can be opened and exported on a Mac, but not run there. The user guide has [more about the Mac version](docs/USER_GUIDE.md#on-a-mac).

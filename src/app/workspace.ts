@@ -4,6 +4,7 @@ import {
 import { openCapabilitySettingsRemediation } from "../capability-remediation";
 import { loopProblem } from "../flow-steps";
 import * as ipc from "../ipc";
+import { newMacClicker } from "../mac-clicker";
 import { classifyImportedMacroJson, createEmptyMacosMacro, createEmptyMacro, validateInputStep } from "../macro-utils";
 import type { MacroBundleImportResult, MacroBundleSelection } from "../macro-bundle";
 import { runSettingsError } from "../run-settings";
@@ -1038,6 +1039,18 @@ export class Workspace {
       });
       this.openStored("macos", id);
       this.say("Choose the window first, then press Record.");
+    });
+  }
+  async createMacosClicker(): Promise<void> {
+    if (this.locked) return;
+    await this.guarded(async () => {
+      const id = await this.exclusive(async () => {
+        const created = await ipc.importSchemaV2(JSON.stringify(newMacClicker(this.freeName("My clicker"), await ipc.finalCandidateMacosPointerPosition())));
+        await this.reload();
+        return created.id;
+      });
+      this.openStored("macos", id);
+      this.say("Choose the window first, then press Run.");
     });
   }
   macosMacroSaved(previousKey: string, summary: InactiveSchemaV2MacroSummary): void {
