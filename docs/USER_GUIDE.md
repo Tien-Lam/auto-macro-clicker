@@ -51,7 +51,7 @@ A chosen window belongs to the program that was open at the time. After you clos
 
 Steps run from top to bottom. Choose one to change it in the side panel. You can drag steps, turn them off, add one anywhere, or record more at the end, after a step, or in place of others. **Select** lets you change several at once: repeat, duplicate, copy, record over, change waits, turn off or delete. **Find a step** appears once a macro has 10 steps.
 
-Changes save a moment after you make them. A change that can't be saved, such as a repeat without an end, stays on the screen with the reason, and the last good version is kept. Copied steps can be pasted into another macro and don't take their checks along. **Make a copy** of a whole macro keeps the checks and starts only with the Start button.
+Changes save a moment after you make them, and the top of the page says **Saving…** until then. Closing the app saves them first. A change that can't be saved, such as a repeat without an end, stays on the screen with the reason, and the last good version is kept. Copied steps can be pasted into another macro and don't take their checks along. **Make a copy** of a whole macro keeps the checks and starts only with the Start button.
 
 - **Type text** types its characters whatever the keyboard layout is. It waits 50 ms after each one unless you change that. With shorter waits, some apps, such as Notepad, lose or repeat characters. A new line presses Enter and a tab presses Tab. Some games and remote desktops ignore typed characters. Use key steps there.
 - **Press a key** can hold Ctrl, Shift, Alt or Win with it. `Ctrl+Alt+Esc` is not allowed.

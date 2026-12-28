@@ -199,6 +199,11 @@ export function reportRendererReady(): Promise<void> {
   return invoke("report_renderer_ready");
 }
 
+/** Closes the window for good, after `app:closing`. */
+export function finishClosing(): Promise<void> {
+  return invoke("finish_closing");
+}
+
 export function getFinalCandidateGateState(): Promise<FinalCandidateGateState> {
   return invoke("final_candidate_gate_state");
 }

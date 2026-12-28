@@ -349,6 +349,8 @@ pub struct AppState {
     capability_request_attempts: Mutex<CapabilityRequestAttempts>,
     safety_stop: SafetyStopSignal,
     shutting_down: Arc<AtomicBool>,
+    /// The renderer has loaded, so it can have changes that are not saved yet.
+    renderer_ready: AtomicBool,
 }
 
 #[derive(Clone)]
@@ -589,6 +591,7 @@ impl AppState {
             capability_request_attempts: Mutex::new(CapabilityRequestAttempts::default()),
             safety_stop,
             shutting_down: Arc::new(AtomicBool::new(false)),
+            renderer_ready: AtomicBool::new(false),
         })
     }
 
@@ -1352,7 +1355,11 @@ fn save_macro_with_conditions(
 ) -> Result<MacroProfile, String> {
     let _gate = state.record_play_gate.lock();
     let _transaction = state.macro_transaction_gate.lock();
-    ensure_visual_idle(&state)?;
+    // After a shutdown nothing can start or use the screen any more, and the last
+    // changes are saved then.
+    if !state.shutting_down.load(Ordering::SeqCst) {
+        ensure_visual_idle(&state)?;
+    }
     save_with_conditions_locked(&state, macro_profile, plan)
 }
 
@@ -2040,7 +2047,11 @@ fn retry_input_cleanup(
 }
 
 #[tauri::command]
-fn report_renderer_ready(webview: tauri::WebviewWindow) -> Result<(), String> {
+fn report_renderer_ready(
+    webview: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state.renderer_ready.store(true, Ordering::SeqCst);
     #[cfg(target_os = "macos")]
     {
         use std::io::Write;
@@ -2086,6 +2097,21 @@ fn report_renderer_ready(webview: tauri::WebviewWindow) -> Result<(), String> {
     #[cfg(not(target_os = "macos"))]
     let _ = webview;
     Ok(())
+}
+
+/// The renderer has saved what it could after `app:closing`.
+#[tauri::command]
+fn finish_closing(window: tauri::WebviewWindow, state: State<'_, AppState>) -> Result<(), String> {
+    ensure_closing(state.shutting_down.load(Ordering::SeqCst))?;
+    window.destroy().map_err(|error| error.to_string())
+}
+
+fn ensure_closing(shutting_down: bool) -> Result<(), String> {
+    if shutting_down {
+        Ok(())
+    } else {
+        Err("the app is not closing".into())
+    }
 }
 
 #[tauri::command]
@@ -2245,7 +2271,10 @@ fn save_macro_and_refresh_triggers_locked(
         .store
         .save(macro_profile)
         .map_err(|error| error.to_string())?;
-    let _ = state.triggers.refresh(&state.store.list());
+    // A shutdown has turned the triggers off for good.
+    if !state.shutting_down.load(Ordering::SeqCst) {
+        let _ = state.triggers.refresh(&state.store.list());
+    }
     Ok(saved)
 }
 
@@ -3013,6 +3042,7 @@ pub fn run() {
             stop_macro,
             retry_input_cleanup,
             report_renderer_ready,
+            finish_closing,
             list_targets,
             select_macos_target,
             final_candidate_gate_state,
@@ -3039,6 +3069,7 @@ pub fn run() {
         .expect("error while building Auto Macro Clicker");
 
     let mut exit_cleanup_done = false;
+    let mut closing = false;
     app.run(move |app_handle, event| {
         #[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
         if let tauri::RunEvent::WindowEvent {
@@ -3053,6 +3084,33 @@ pub fn run() {
                 }
             }
         }
+        if let tauri::RunEvent::WindowEvent {
+            label,
+            event: tauri::WindowEvent::CloseRequested { api, .. },
+            ..
+        } = &event
+        {
+            let window = app_handle.get_webview_window(label);
+            if let (Some(window), Some(state)) = (window, app_handle.try_state::<AppState>()) {
+                // Held input is released first. Saving never delays that.
+                run_exit_cleanup(&mut exit_cleanup_done, || state.shutdown());
+                if state.renderer_ready.load(Ordering::SeqCst)
+                    && wait_for_last_changes(
+                        &mut closing,
+                        CLOSING_SAVE_TIMEOUT,
+                        || window.emit("app:closing", ()).is_ok(),
+                        {
+                            let window = window.clone();
+                            move || {
+                                let _ = window.destroy();
+                            }
+                        },
+                    )
+                {
+                    api.prevent_close();
+                }
+            }
+        }
         // Closing the last window sends ExitRequested and then Exit. Quitting a Mac
         // app from its menu, with Cmd+Q or by logging out sends only Exit.
         if matches!(
@@ -3064,6 +3122,33 @@ pub fn run() {
             }
         }
     });
+}
+
+/// How long the window stays open for the renderer to save the last changes.
+const CLOSING_SAVE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Asks the renderer once to save. True when the window has to stay open for that.
+/// A renderer that does not answer cannot keep it open longer than the timeout.
+fn wait_for_last_changes(
+    closing: &mut bool,
+    timeout: Duration,
+    ask: impl FnOnce() -> bool,
+    close: impl FnOnce() + Send + 'static,
+) -> bool {
+    if *closing {
+        return true;
+    }
+    if !ask() {
+        return false;
+    }
+    let timer = thread::Builder::new()
+        .name("amc-closing".into())
+        .spawn(move || {
+            thread::sleep(timeout);
+            close();
+        });
+    *closing = timer.is_ok();
+    *closing
 }
 
 /// Runs the cleanup until it has succeeded once, so a later exit event retries
@@ -3417,6 +3502,43 @@ mod tests {
         assert!(attempts.recording);
         assert!(!attempts.input_posting);
         assert!(!attempts.target_control);
+    }
+
+    #[test]
+    fn closing_waits_once_for_the_last_changes_and_never_for_long() {
+        let (closed_tx, closed_rx) = mpsc::channel();
+        let mut closing = false;
+        let mut asked = 0;
+        for _ in 0..2 {
+            let closed_tx = closed_tx.clone();
+            assert!(wait_for_last_changes(
+                &mut closing,
+                Duration::from_millis(20),
+                || {
+                    asked += 1;
+                    true
+                },
+                move || closed_tx.send(()).unwrap(),
+            ));
+        }
+        drop(closed_tx);
+        assert_eq!(asked, 1);
+        assert_eq!(closed_rx.recv_timeout(Duration::from_secs(5)), Ok(()));
+        assert!(closed_rx.recv_timeout(Duration::from_secs(5)).is_err());
+    }
+
+    #[test]
+    fn closing_does_not_wait_for_a_renderer_that_cannot_be_asked() {
+        let mut closing = false;
+        assert!(!wait_for_last_changes(
+            &mut closing,
+            Duration::ZERO,
+            || false,
+            || panic!("nothing has to be closed later"),
+        ));
+        assert!(!closing);
+        assert!(ensure_closing(false).is_err());
+        assert!(ensure_closing(true).is_ok());
     }
 
     #[test]

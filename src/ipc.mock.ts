@@ -1160,6 +1160,7 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       emitMock("playback:state", mockPlayback);
       return mockPlatformCapabilities() as T;
     case "report_renderer_ready":
+    case "finish_closing":
       return undefined as T;
     case "request_platform_capability": {
       const capability = args?.capability as CapabilityRequestKind;
