@@ -90,11 +90,17 @@ const cannotRun = (support: SchemaV2StepSupport) => support === "foreign" || sup
 const stepDetail = (step: InspectedSchemaV2MacroProfile["steps"][number], place: string) =>
   [place, step.type !== "wait" && step.delayMs > 0 ? `after ${shortTime(step.delayMs)}` : "", step.enabled ? "" : "off"].filter(Boolean).join(", ");
 
+const NOTHING_RECORDED = "Nothing was recorded, so the steps are as they were.";
+
 /** Whether two versions differ in nothing but the window. */
 function sameMacro(one: InspectedSchemaV2MacroProfile, other: InspectedSchemaV2MacroProfile): boolean {
   const content = ({ name, notes, trigger, playback, steps }: InspectedSchemaV2MacroProfile) => recoverySourceRevision([name, notes, trigger, playback, steps]);
   return content(one) === content(other);
 }
+
+/** The recording that is already in its macro. The native side keeps a copy until the
+ * macro is saved, which must not come back over later changes when the page opens again. */
+let takenRecording: string | null = null;
 
 export function InactiveSchemaV2Workspace({
   summary,
@@ -114,6 +120,7 @@ export function InactiveSchemaV2Workspace({
   pendingCapabilityRequests,
   onRequestCapability,
   onOpenCapabilitySettings,
+  onBegin,
   onStatus,
   onError,
   externalBusy = false,
@@ -138,6 +145,8 @@ export function InactiveSchemaV2Workspace({
   pendingCapabilityRequests: ReadonlySet<CapabilityRequestKind>;
   onRequestCapability: (capability: CapabilityRequestKind) => Promise<unknown>;
   onOpenCapabilitySettings: (capability: CapabilityRequestKind) => Promise<void>;
+  /** A run or a recording is asked for, so an older error no longer matters. */
+  onBegin: () => void;
   onStatus: (message: string) => void;
   onError: (error: unknown) => void;
   externalBusy?: boolean;
@@ -183,6 +192,10 @@ export function InactiveSchemaV2Workspace({
     setDraftEditPending(busy);
   };
   const candidateRecordingRef = useRef<FinalCandidateRecordingStatus | null>(null);
+  const latest = useRef({ draft, editHistory });
+  latest.current = { draft, editHistory };
+  /** What a recording replaced, until the user keeps it or throws it away. */
+  const beforeRecording = useRef<typeof latest.current | null>(null);
   const selectionRevision = useRef(0);
   const targetSelectRef = useRef<HTMLSelectElement | null>(null);
   const restoreTargetFocus = useRef(false);
@@ -216,7 +229,7 @@ export function InactiveSchemaV2Workspace({
         if (disposed) return;
         const candidateProfile = candidateRecordingRef.current;
         const restoredDraft =
-          !candidateProfile?.active && candidateProfile?.macroProfile?.id === profile.id
+          !candidateProfile?.active && candidateProfile?.macroProfile?.id === profile.id && candidateProfile.macroProfile.steps.length
             ? candidateProfile.macroProfile
             : profile;
         const session = recoveryActiveRef.current.get(`macos:${summary.storageKey}`);
@@ -273,6 +286,29 @@ export function InactiveSchemaV2Workspace({
       sourceRevision: recoverySourceRevision(original), label: original.name, draft });
   }, [draft, original, draftChanged, summary.id, summary.storageKey, recovery.capture, recovery.remove]);
 
+  /** Puts a finished recording into the macro, as a change that can be undone. Answers whether it has steps. */
+  const takeRecording = (status: FinalCandidateRecordingStatus): boolean => {
+    const recorded = status.macroProfile;
+    if (!recorded?.steps.length) return false;
+    const identity = recoverySourceRevision(recorded);
+    if (identity === takenRecording) return true;
+    takenRecording = identity;
+    const before = latest.current;
+    beforeRecording.current = status.draftRetained ? before : null;
+    const history = before.draft?.id === recorded.id
+      ? pushEditorHistory(before.editHistory, before.draft.steps, recorded.steps, "Recording") : createEditorHistory<readonly SchemaV2InputStep[]>();
+    // The event and the answer to a press can both arrive before the next render.
+    latest.current = { draft: copyProfile(recorded), editHistory: history };
+    editRevision.current += 1;
+    setEditHistory(history);
+    setDraft(latest.current.draft);
+    setSelectedStepId(recorded.steps[0].id);
+    setDraftChanged(true);
+    return true;
+  };
+  const takeRecordingRef = useRef(takeRecording);
+  takeRecordingRef.current = takeRecording;
+
   useEffect(() => {
     if (!finalCandidateGate.enabled) {
       candidateRecordingRef.current = null;
@@ -281,21 +317,19 @@ export function InactiveSchemaV2Workspace({
     }
     let disposed = false;
     let unlisten: (() => void) | undefined;
-    const applyStatus = (status: FinalCandidateRecordingStatus) => {
+    const applyStatus = (received: FinalCandidateRecordingStatus) => {
       if (!disposed) {
+        const old = !received.active && !received.draftRetained && received.macroProfile !== null &&
+          recoverySourceRevision(received.macroProfile) === takenRecording;
+        const status = old ? { ...received, macroProfile: null } : received;
         editRevision.current += 1;
         setDraftEditBusy(false);
         const wasRecording = candidateRecordingRef.current?.active ?? false;
         candidateRecordingRef.current = status;
         setCandidateRecording(status);
+        const taken = !status.active && status.macroProfile?.id === summary.id && takeRecordingRef.current(status);
         // Without a press of Stop recording, the stop keys ended it.
-        if (wasRecording && !status.active && !status.draftRetained && !candidatePendingRef.current) onStatus("Your recording was kept. Not saved yet.");
-        if (!status.active && status.macroProfile?.id === summary.id) {
-          editRevision.current += 1;
-          setEditHistory(createEditorHistory());
-          setDraft(copyProfile(status.macroProfile));
-          setDraftChanged(true);
-        }
+        if (wasRecording && !status.active && !status.draftRetained && !candidatePendingRef.current) onStatus(taken ? "Your recording was kept. Not saved yet." : NOTHING_RECORDED);
       }
     };
     const connect = async () => {
@@ -556,6 +590,7 @@ export function InactiveSchemaV2Workspace({
     if (externalBusy || (!candidateRecordingBlocksNative && recoveryNeedsTarget)) return;
     if (!draft || draftEditLock.current || candidatePendingRef.current || selectionPendingRef.current) return;
     candidatePendingRef.current = true;
+    onBegin();
     const workspace = workspaceRevision.current;
     setCandidatePending(true);
     try {
@@ -567,16 +602,13 @@ export function InactiveSchemaV2Workspace({
         : await startFinalCandidateMacosRecording(draft, emergencyGeneration);
       candidateRecordingRef.current = status;
       setCandidateRecording(status);
-      if (!status.active && status.macroProfile?.id === draft.id && workspace === workspaceRevision.current) {
-        editRevision.current += 1;
-        setEditHistory(createEditorHistory());
-        const recordedProfile = status.macroProfile;
-        setDraft((current) => current?.id === recordedProfile.id ? copyProfile(recordedProfile) : current);
-        setSelectedStepId(status.macroProfile.steps[0]?.id ?? null);
-        setDraftChanged(true);
-        onStatus("Your recording is in the macro. Not saved yet.");
-      } else {
+      if (status.active) {
+        beforeRecording.current = null;
         onStatus("Recording. Your clicks and keys go into the macro.");
+      } else if (status.macroProfile?.id === draft.id && workspace === workspaceRevision.current) {
+        const taken = takeRecording(status);
+        beforeRecording.current = null;
+        onStatus(taken ? "Your recording is in the macro. Not saved yet." : NOTHING_RECORDED);
       }
     } catch (error) {
       onError(error);
@@ -591,6 +623,7 @@ export function InactiveSchemaV2Workspace({
     if (!draft || draftEditLock.current || candidatePendingRef.current || selectionPendingRef.current) return;
     candidatePendingRef.current = true;
     setCandidatePending(true);
+    onBegin();
     try {
       await playFinalCandidateMacosProfile(draft, emergencyGeneration);
     } catch (error) {
@@ -609,6 +642,15 @@ export function InactiveSchemaV2Workspace({
       const status = await discardFinalCandidateMacosRecording();
       candidateRecordingRef.current = status;
       setCandidateRecording(status);
+      // The recorded steps are shown while the user decides, so the old ones have to come back.
+      const before = beforeRecording.current;
+      beforeRecording.current = null;
+      if (before?.draft) {
+        editRevision.current += 1;
+        setEditHistory(before.editHistory);
+        setDraft(copyProfile(before.draft));
+        setSelectedStepId(before.draft.steps[0]?.id ?? null);
+      }
       onStatus("The recording was thrown away.");
     } catch (error) {
       onError(error);

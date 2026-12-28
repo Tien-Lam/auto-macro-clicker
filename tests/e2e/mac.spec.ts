@@ -378,6 +378,79 @@ test("a new list of windows asks for a choice only when one was made", async ({ 
   await expect(again).toBeVisible();
 });
 
+test("a recording replaces the steps, can be undone, and does not come back", async ({ page }) => {
+  await openMac(page, "&mockLocalDevelopment=1&mockMacRecording=steps");
+  const before = await rows(page).allTextContents();
+  await chooseEditor(page);
+  await button(page, "Record").click();
+  await button(page, "Stop recording").click();
+  await expect(rows(page)).toHaveCount(1);
+  await expect(toast(page)).toContainText("Your recording is in the macro.");
+  await button(page, "Undo").click();
+  await expect(rows(page)).toHaveCount(before.length);
+  expect(await rows(page).allTextContents()).toEqual(before);
+  await button(page, "Your macros").click();
+  await macroRow(page, EDITING).click();
+  await expect(rows(page)).toHaveCount(before.length);
+  await page.waitForTimeout(300);
+  expect(await rows(page).allTextContents()).toEqual(before);
+  await expect(button(page, "Save")).toBeDisabled();
+});
+
+test("an empty recording leaves the steps alone", async ({ page }) => {
+  await openMac(page, "&mockLocalDevelopment=1&mockMacRecording=empty");
+  const before = await rows(page).allTextContents();
+  await button(page, "Duplicate").click();
+  await expect(rows(page)).toHaveCount(before.length + 1);
+  await chooseEditor(page);
+  await button(page, "Record").click();
+  await button(page, "Stop recording").click();
+  await expect(toast(page)).toContainText("Nothing was recorded, so the steps are as they were.");
+  await expect(rows(page)).toHaveCount(before.length + 1);
+  await button(page, "Your macros").click();
+  await macroRow(page, EDITING).click();
+  await page.waitForTimeout(300);
+  await expect(rows(page)).toHaveCount(before.length + 1);
+});
+
+for (const keep of [false, true]) test(`an interrupted recording is ${keep ? "kept" : "thrown away"} when asked`, async ({ page }) => {
+  await openMac(page, "&mockLocalDevelopment=1&mockMacRecording=interrupted");
+  const before = await rows(page).allTextContents();
+  await button(page, "Duplicate").click();
+  await expect(rows(page)).toHaveCount(before.length + 1);
+  await chooseEditor(page);
+  await button(page, "Record").click();
+  await expect(button(page, "Keep the recording")).toBeVisible();
+  await expect(rows(page)).toHaveCount(1);
+  await button(page, keep ? "Keep the recording" : "Throw the recording away").click();
+  await expect(button(page, "Keep the recording")).toHaveCount(0);
+  await expect(rows(page)).toHaveCount(keep ? 1 : before.length + 1);
+  // The changes before the recording can still be undone.
+  await button(page, "Undo").click();
+  await expect(rows(page)).toHaveCount(keep ? before.length + 1 : before.length);
+});
+
+test("an old error goes away when a new run starts", async ({ page }) => {
+  await openMac(page, "&mockLocalDevelopment=1");
+  await chooseEditor(page);
+  await page.evaluate(async () => {
+    const modulePath = "/src/ipc.mock.ts";
+    const mock = await import(modulePath);
+    const seen = { failed: false };
+    (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {
+      invoke: (command: string, args?: Record<string, unknown>) => {
+        if (/play_macos/.test(command) && !seen.failed) { seen.failed = true; return Promise.reject(new Error("The first run failed.")); }
+        return mock.invoke(command, args);
+      },
+    };
+  });
+  await button(page, "Run").click();
+  await expect(page.getByText("The first run failed.")).toBeVisible();
+  await button(page, "Run").click();
+  await saysRunning(page);
+  await expect(page.getByText("The first run failed.")).toHaveCount(0);
+});
+
 test("checks of a Mac macro ask for the screen only on request and are saved with their own button", async ({ page }) => {
   await openMac(page, "&mockScreenCaptureDenied=1");
   await page.getByText("Checks (0)").click();

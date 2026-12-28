@@ -92,7 +92,10 @@ const REASONS: &[(&str, &[&str])] = &[
     ),
     (
         "Your Mac took too long to check the chosen window",
-        &["macOS pointer validation exceeded"],
+        &[
+            "macOS pointer validation exceeded",
+            "main-thread operation timed out",
+        ],
     ),
     (
         "The window has to be chosen again, because your Mac slept, was locked or changed user",
@@ -117,6 +120,7 @@ const REASONS: &[(&str, &[&str])] = &[
             "macOS playback was cancelled",
             "macOS pointer action was cancelled",
             "macOS target operation was cancelled",
+            "main-thread operation was cancelled",
         ],
     ),
 ];
@@ -169,6 +173,7 @@ mod tests {
             include_str!("macos_impl.rs"),
             include_str!("macos_playback.rs"),
             include_str!("visual_capture.rs"),
+            include_str!("lifecycle.rs"),
         ]
         .concat();
         for text in REASONS.iter().flat_map(|(_, texts)| *texts) {
