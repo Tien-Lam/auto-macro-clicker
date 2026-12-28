@@ -142,7 +142,7 @@ What is different:
 - Press **Save** to keep changes, and **Save checks** to keep checks. They don't save by themselves.
 - Choose the window again each time you open a macro. The list shows the titles of the windows. If Stage Manager has set several windows of one app aside, their titles can be missing: Shift-click one to show it, then refresh the list.
 - When it clicks where your pointer is, the clicks start once the pointer is over the chosen window. They go where the pointer goes and can skip a moment while the mouse moves quickly. The run ends when the pointer leaves the window.
-- While this app is in front, a run waits, and it goes on when you return to the chosen window. **Carry on** after **Pause** brings that window back for you. A macro that holds several keys or buttons, or does more while it holds one, can't wait: it lets go and ends.
+- While this app is in front, a run waits, and it goes on when you return to the chosen window. **Carry on** after **Pause** brings that window back for you. It can't wait in the middle of a drag, while it holds a key and does something else, or during a check: then it lets go and ends.
 - There are no shortcuts, gamepad buttons, clock, typed text, repeats or remembered values. Checks can't read words or numbers, or give the place to click.
 - Clicks at a fixed place work only while your screens are arranged as they were when you recorded or chose the spot.
 - Macros made on Windows can be viewed and exported, but not run.

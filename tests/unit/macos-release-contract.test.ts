@@ -105,6 +105,10 @@ describe("macOS Phase 7 release contract", () => {
     expect(workflow).not.toMatch(/uses: [^\s]+@v\d/);
   });
 
+  it("gives the Mac window the same settings, apart from the first click", () => {
+    expect(macosConfig.app.windows).toEqual(baseConfig.app.windows.map((window) => ({ ...window, acceptFirstMouse: true })));
+  });
+
   it("refuses to promote a local-development app even before signing checks", () => {
     const app = mkdtempSync(join(tmpdir(), "amc-local-release-refusal-"));
     try {
