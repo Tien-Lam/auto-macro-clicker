@@ -17,7 +17,7 @@ import type {
 } from "../types";
 import { parseVisualPlan, storedVisualPlan, type VisualPlan } from "../visual-conditions";
 import type { ImportPreview } from "./imports";
-import { plural, quoted } from "./words";
+import { plural, quoted, sessionChange } from "./words";
 
 /**
  * Everything the app knows and does, without React. Changes to a macro are kept
@@ -683,8 +683,11 @@ export class Workspace {
   }
   closeLastRun(): void { this.set({ lastRun: null }); }
 
+  /** When a macro was last running. The end of a run can arrive before the reason for it. */
+  private lastActive = -Infinity;
   private setPlayback(playback: PlaybackStatus): void {
     const wasIdle = this.current.playback.state === "idle";
+    if (!wasIdle || playback.state !== "idle") this.lastActive = Date.now();
     this.set({ playback });
     if (playback.state === "idle") {
       window.clearInterval(this.progressTimer);
@@ -1163,10 +1166,13 @@ export class Workspace {
   private onSafetyStop({ generation, playback, reason, recordingDraftRetained, recordingStopped, triggerRestorationError }: PlatformSafetyStopStatus): void {
     this.raiseGeneration(generation);
     this.playbackVersion += 1;
+    const change = sessionChange(reason);
+    const words = change ?? reason;
+    const stopped = this.current.playback.state !== "idle" || Date.now() - this.lastActive < 5_000 || this.current.recording !== null || recordingStopped || recordingDraftRetained;
     this.setPlayback(playback);
     const { recording } = this.current;
     if (recordingDraftRetained && recording) {
-      this.set({ recording: { ...recording, pending: false, interrupted: reason } });
+      this.set({ recording: { ...recording, pending: false, interrupted: words } });
       // The stop can add steps that were never shown, so show what will really be kept.
       const { sessionId } = recording;
       ipc.invoke<RecordingStatus>("recording_status").then((latest) => {
@@ -1174,7 +1180,9 @@ export class Workspace {
         if (latest.active && now && sessionId && latest.sessionId === sessionId && now.sessionId === sessionId) this.set({ recording: { ...now, steps: latest.steps ?? [] } });
       }).catch(this.fail);
     } else if (recordingStopped) this.dropRecording();
-    this.fail(`Everything was stopped to be safe: ${reason}.${triggerRestorationError ? ` ${triggerRestorationError}` : ""}`);
+    // Waking up while nothing runs is no news, and must not hide why a run ended before.
+    if (change && !stopped) { if (triggerRestorationError) this.fail(triggerRestorationError); return; }
+    this.fail(`Everything was stopped to be safe: ${words}.${triggerRestorationError ? ` ${triggerRestorationError}` : ""}`);
   }
   private onCapabilities(value: unknown): void {
     const snapshot = parsePlatformCapabilitySnapshot(value, this.current.capabilities.revision);

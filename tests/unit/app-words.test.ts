@@ -1,6 +1,7 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { newClicker } from "../../src/app/clicker-view";
-import { checkExits, checkTitle, keyNames, listSentence, longTime, macroSentence, outcomeWords, shortTime, stepName, stillStartsWords, triggerWords } from "../../src/app/words";
+import { checkExits, checkTitle, keyNames, listSentence, longTime, macroSentence, outcomeWords, sessionChange, shortTime, stepName, stillStartsWords, triggerWords } from "../../src/app/words";
 import { createEmptyMacro, createInputStep } from "../../src/macro-utils";
 import { readSimpleClicker } from "../../src/simple-clicker";
 import type { MacroProfile, TargetSpec } from "../../src/types";
@@ -76,5 +77,14 @@ describe("the words of the app", () => {
     expect(stepName({ ...createInputStep("click"), type: "click", clicks: 2 } as never)).toBe("Double-click");
     expect(stepName({ ...createInputStep("wheel"), delta: -120 } as never)).toBe("Scroll down");
     expect(stepName({ ...createInputStep("wait"), durationMs: 1_000 } as never)).toBe("Wait 1 second");
+  });
+
+  it("says in plain words why the Mac stopped everything, for each native text", () => {
+    const native = readFileSync("src-tauri/src/macos_impl.rs", "utf8");
+    const from = native.indexOf("let (reason, always_signal) = match event {");
+    const reasons = [...native.slice(from, native.indexOf("let should_signal", from)).matchAll(/"([^"]+)"/g)].map(([, text]) => text);
+    expect(reasons).toHaveLength(6);
+    for (const reason of reasons) expect(sessionChange(reason), reason).not.toBeNull();
+    expect(sessionChange("macOS permission became unavailable: Accessibility")).toBeNull();
   });
 });

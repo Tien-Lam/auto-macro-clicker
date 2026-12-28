@@ -696,6 +696,10 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
     case "list_macros":
       scheduleDelayedPreStopTrigger();
       schedulePostSignalTriggerDuringEmergencyStop();
+      if (mockQuery.has("mockWakeWhileIdle") && !mockPlatformSafetyStopTriggered) {
+        mockPlatformSafetyStopTriggered = true;
+        window.setTimeout(() => emitMockPlatformSafetyStop("the system or session display woke and native work requires a fresh explicit start"), 300);
+      }
       return structuredClone(mockMacros) as T;
     case "export_stored_macros": {
       const supported = JSON.stringify(mockMacros, null, 2);
@@ -1132,7 +1136,7 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
         !mockPlatformSafetyStopTriggered
       ) {
         mockPlatformSafetyStopTriggered = true;
-        window.setTimeout(emitMockPlatformSafetyStop, 200);
+        window.setTimeout(() => emitMockPlatformSafetyStop(), 200);
       } else if (mockEmergencyStopDuringPlaybackRunEnabled()) {
         window.setTimeout(pressMockStopKeys, 40);
       } else if (mockShouldFailPlayback(id)) {
@@ -1907,7 +1911,7 @@ function emitMockEmergencyStop(
   mockEmergencyStopPending = false;
 }
 
-function emitMockPlatformSafetyStop(): void {
+function emitMockPlatformSafetyStop(reason = "the active GUI session resigned"): void {
   const recordingStopped = mockRecording;
   mockEmergencyStopPending = true;
   mockEmergencyGeneration += 1;
@@ -1923,7 +1927,7 @@ function emitMockPlatformSafetyStop(): void {
   mockPlatformSessionInactive = true;
   mockCapabilityRevision += 1;
   emitMock("platform-safety-stop:fired", {
-    reason: "the active GUI session resigned",
+    reason,
     generation: mockEmergencyGeneration,
     recordingStopped,
     recordingDraftRetained: false,

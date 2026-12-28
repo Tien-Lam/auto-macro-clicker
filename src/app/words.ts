@@ -22,6 +22,19 @@ export function quoted(text: string): string {
   return `“${text}”`;
 }
 
+/** What a Mac says when the screen or the user session changes, in plain words. A lone change like this stops nothing. */
+const SESSION_CHANGES: readonly [native: string, words: string][] = [
+  ["the active GUI session resigned", "another user signed in, or the screen was locked"],
+  ["the active GUI session returned", "you came back after another user or a locked screen"],
+  ["the system is preparing to sleep", "your Mac went to sleep"],
+  ["the user session is preparing to log out or power off", "you are logging out or shutting down"],
+  ["the session screens went to sleep", "the screen went to sleep"],
+  ["the system or session display woke", "your Mac or its screen was asleep"],
+];
+export function sessionChange(reason: string): string | null {
+  return SESSION_CHANGES.find(([native]) => reason.startsWith(native))?.[1] ?? null;
+}
+
 /** A time that sits beside other times, such as "0.5 s". */
 export function shortTime(ms: number): string {
   if (ms < 60_000) return `${decimals(ms / 1_000)} s`;
