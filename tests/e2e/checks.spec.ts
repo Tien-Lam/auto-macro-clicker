@@ -115,6 +115,50 @@ test("finds words, waits for them, clicks there and remembers them", async ({ pa
   await expect(page.getByRole("switch", { name: "Click exactly where it was found" })).toHaveCount(0);
 });
 
+test("skips a whole recorded click, and says when an older check skips only the press", async ({ page }) => {
+  const at = { enabled: true, delayMs: 0, button: "left" as const, x: 5, y: 5 };
+  const recorded = macro("m", "Checked", [{ ...at, type: "mouseDown", id: "down" }, { ...at, type: "mouseUp", id: "up" }, wait("end", 100)]);
+  const older: VisualRule = { id: "old", beforeStepId: "down", enabled: true, detector: { kind: "chance", percent: 50 }, onMatch: { kind: "continue" }, onMismatch: { kind: "skip" } };
+  await openWith(page, [recorded], { m: [older] });
+  await openMacro(page, "Checked");
+  await expect(checks(page)).toContainText("No: skip only the press");
+  await checks(page).click();
+  await expect(choice(page, "No", "Skip only the press")).toHaveAttribute("aria-pressed", "true");
+  await expect(side(page)).toContainText("The button is still let go later");
+  await choice(page, "No", "Skip the whole click").click();
+  await expect.poll(async () => (await firstRule(page)).onMismatch).toEqual({ kind: "skipClick" });
+  await expect(choice(page, "No", "Skip only the press")).toHaveCount(0);
+  await expect(checks(page)).toContainText("No: skip the whole click");
+});
+
+test("a new check on a recorded click skips all of it, with or without a wait", async ({ page }) => {
+  const at = { enabled: true, delayMs: 0, button: "left" as const, x: 5, y: 5 };
+  await openWith(page, [macro("m", "Checked", [{ ...at, type: "mouseDown", id: "down" }, { ...at, type: "mouseUp", id: "up" }, wait("end", 100)])]);
+  await openMacro(page, "Checked");
+  await steps(page).first().click();
+  await button(page, "Show each part").click();
+  await steps(page).first().click();
+  await button(page, "Add a check").click();
+  await page.getByRole("dialog").getByRole("button", { name: "A color", exact: true }).click();
+  await expect.poll(async () => (await firstRule(page))?.onMismatch).toEqual({ kind: "skipClick" });
+  await choice(page, "How patient", "Wait until it is there").click();
+  await expect(choice(page, "After 10 s", "Skip the whole click")).toHaveAttribute("aria-pressed", "true");
+  await choice(page, "How patient", "Look once").click();
+  await expect.poll(async () => (await firstRule(page))?.onMismatch).toEqual({ kind: "skipClick" });
+});
+
+test("a wait saved by an older version keeps skipping the whole click without the wait", async ({ page }) => {
+  const at = { enabled: true, delayMs: 0, button: "left" as const, x: 5, y: 5 };
+  const older: VisualRule = { id: "old", beforeStepId: "down", enabled: true, detector: { kind: "pixel", scope: { kind: "screen" }, color: "#ff0000", tolerance: 0 },
+    onMatch: { kind: "continue" }, onMismatch: { kind: "stop" }, wait: { until: "match", timeoutMs: 5_000, intervalMs: 250, onTimeout: { kind: "skip" } } };
+  await openWith(page, [macro("m", "Checked", [{ ...at, type: "mouseDown", id: "down" }, { ...at, type: "mouseUp", id: "up" }, wait("end", 100)])], { m: [older] });
+  await openMacro(page, "Checked");
+  await expect(checks(page)).toContainText("After 5 s: skip the whole click");
+  await checks(page).click();
+  await choice(page, "How patient", "Look once").click();
+  await expect.poll(async () => (await firstRule(page)).onMismatch).toEqual({ kind: "skipClick" });
+});
+
 test("compares a number and never guesses between two", async ({ page }) => {
   await addCheck(page, "A number");
   await look(page);

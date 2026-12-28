@@ -130,6 +130,9 @@ pub(crate) enum Outcome {
     Continue {},
     Stop {},
     Skip {},
+    /// Skip a button press together with the rest of its click. On any other
+    /// step this is the same as `Skip`.
+    SkipClick {},
     Jump {
         step_id: String,
     },
@@ -171,21 +174,23 @@ impl Rule {
             && self.wait.is_none()
             && self.match_position.is_none()
             && self.store_as.is_none()
-            && !self.leaves_loop()
+            && !self.has_version_2_outcome()
     }
     /// Whether the answer is about the screen or took time to reach, so that a
     /// pause can make it wrong.
     pub fn goes_stale(&self) -> bool {
         self.detector.scope().is_some() || self.wait.is_some()
     }
-    fn leaves_loop(&self) -> bool {
-        self.outcomes().any(|o| *o == Outcome::ExitLoop {})
+    fn has_version_2_outcome(&self) -> bool {
+        self.outcomes()
+            .any(|o| matches!(o, Outcome::ExitLoop {} | Outcome::SkipClick {}))
     }
-    /// Loops and variables exist only in macros that this app plays on Windows.
-    pub fn uses_loop_or_variable(&self) -> bool {
+    /// Loops, variables and skipping a whole click exist only in macros that
+    /// this app plays on Windows.
+    pub fn needs_windows_playback(&self) -> bool {
         matches!(self.detector, Detector::Variable(_))
             || self.store_as.is_some()
-            || self.leaves_loop()
+            || self.has_version_2_outcome()
     }
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -212,7 +217,7 @@ pub(crate) struct Plan {
 /// The saved and exported form. Version 1 is what 1.1.0 reads: every rule is an
 /// image rule with its fields beside `id`. Version 2 puts the fields of each
 /// kind under `detector`, and can hold `wait`, `matchPosition`, `storeAs` and the
-/// `exitLoop` outcome. A plan is written as version 1 whenever that can hold it.
+/// `exitLoop` and `skipClick` outcomes. A plan is written as version 1 whenever that can hold it.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct StoredPlan {
@@ -396,8 +401,11 @@ impl Plan {
             if rule.match_position.is_some() && self.key.platform != MacroPlatform::Windows {
                 return Err("using the matched place is available on Windows only".into());
             }
-            if rule.uses_loop_or_variable() && self.key.platform != MacroPlatform::Windows {
-                return Err("loops and variables are available on Windows only".into());
+            if rule.needs_windows_playback() && self.key.platform != MacroPlatform::Windows {
+                return Err(
+                    "loops, variables and skipping a whole click are available on Windows only"
+                        .into(),
+                );
             }
         }
         Ok(())
@@ -1038,13 +1046,22 @@ mod tests {
                 .is_ok_and(|plan| plan.validate().is_ok());
             assert!(!accepted, "{to}");
         }
-        // A picture rule that leaves a loop is not a 1.1.0 rule.
-        let mut plan: Plan = serde_json::from_str(VERSION_1).unwrap();
-        plan.rules[0].on_mismatch = Outcome::ExitLoop {};
-        let stored = serde_json::to_string(&plan).unwrap();
-        assert!(stored.starts_with(r#"{"schemaVersion":2,"#));
-        let old = VERSION_1.replace(r#"{"kind":"jump","stepId":"b"}"#, r#"{"kind":"exitLoop"}"#);
-        assert!(serde_json::from_str::<Plan>(&old).is_err());
+        // A picture rule with a newer outcome is not a 1.1.0 rule.
+        for (outcome, json) in [
+            (Outcome::ExitLoop {}, r#"{"kind":"exitLoop"}"#),
+            (Outcome::SkipClick {}, r#"{"kind":"skipClick"}"#),
+        ] {
+            let mut plan: Plan = serde_json::from_str(VERSION_1).unwrap();
+            plan.rules[0].on_mismatch = outcome;
+            plan.validate().unwrap();
+            let stored = serde_json::to_string(&plan).unwrap();
+            assert!(stored.starts_with(r#"{"schemaVersion":2,"#));
+            assert!(stored.contains(json));
+            let old = VERSION_1.replace(r#"{"kind":"jump","stepId":"b"}"#, json);
+            assert!(serde_json::from_str::<Plan>(&old).is_err());
+            plan.key.platform = MacroPlatform::Macos;
+            assert!(plan.validate().unwrap_err().contains("Windows only"));
+        }
     }
     #[test]
     fn a_reading_can_be_kept_in_a_variable() {

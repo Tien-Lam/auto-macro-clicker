@@ -1,4 +1,5 @@
 import { DEFAULT_CHAR_DELAY_MS, modifierLabel, typedTextSummary } from "../combined-steps";
+import { skipsWholeClick } from "../condition-action";
 import { numberComparisons } from "../detectors/number";
 import { describeVariableCheck } from "../detectors/variable";
 import { describeValue } from "../flow-steps";
@@ -172,11 +173,14 @@ export function checkExits(rule: VisualRule): CheckExit[] {
   return exits;
 }
 
-export function outcomeWords(outcome: VisualOutcome, steps: readonly { id: string }[]): string {
+export function outcomeWords(rule: VisualRule, outcome: VisualOutcome, steps: readonly { id: string; type: string }[]): string {
   switch (outcome.kind) {
     case "continue": return "do this step";
     case "stop": return "stop the macro";
-    case "skip": return "skip this step";
+    case "skip":
+    case "skipClick":
+      if (steps.find((step) => step.id === rule.beforeStepId)?.type !== "mouseDown") return "skip this step";
+      return skipsWholeClick(rule, outcome) ? "skip the whole click" : "skip only the press";
     case "exitLoop": return "leave the repeat";
     case "jump": {
       const index = steps.findIndex((step) => step.id === outcome.stepId);

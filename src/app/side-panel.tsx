@@ -92,7 +92,7 @@ function CheckPanel({ step, index }: { step: InputStep; index: number }) {
     {!locked && <button type="button" onClick={() => { edit({ plan: withoutRule(plan, rule.id) }, "Check removed"); select({ kind: "step", id: step.id }, { focus: true }); }}>Remove check</button>}
     <button type="button" onClick={() => select({ kind: "step", id: step.id }, { reveal: true, focus: true })}>Go to the step</button>
   </>}>
-    {locked ? checkExits(rule).map(({ field, label, outcome }) => <p key={field} className="mut">{label}: {outcomeWords(outcome, macro.steps)}.</p>)
+    {locked ? checkExits(rule).map(({ field, label, outcome }) => <p key={field} className="mut">{label}: {outcomeWords(rule, outcome, macro.steps)}.</p>)
       : <CheckFields rule={rule} steps={macro.steps} names={names} nameOf={(at) => stepName(macro.steps[at])} target={{ platform: "windows", target: macro.target }} generation={state.emergency.generation} onChange={editRule} />}
   </Panel>;
 }
@@ -185,7 +185,7 @@ function WalkPanel() {
       onChange={(choice) => setWalk({ choices: { ...choices, [rule.id]: choice } })}
       choices={answers.map((value) => {
         const exit = exits.find(({ field }) => field === (value === "match" ? "onMatch" : value === "timeout" ? "onTimeout" : "onMismatch"))!;
-        return { value, label: `${exit.label}, ${outcomeWords(exit.outcome, macro.steps)}` };
+        return { value, label: `${exit.label}, ${outcomeWords(rule, exit.outcome, macro.steps)}` };
       })} />}
     {(values.length > 0 || variableNames(macro.steps).length > 0 || plan.rules.some(({ storeAs }) => storeAs)) && <p className="mut">Remembered values: {values.map(([name, value]) => `${name} is ${value === null ? "what the check read" : describeValue(value)}`).join(", ") || "none yet"}.</p>}
     {isLast && preview && <p role="status">{WALK_END[preview.status]}</p>}

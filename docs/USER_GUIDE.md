@@ -81,7 +81,7 @@ A check happens before a step and decides whether to do it, skip it, jump ahead,
 - Areas, points and colors can be picked from the screen with a magnifier, by mouse or keyboard.
 - **Check the screen now** tries a check without clicking.
 - Checks see only what is visible, including windows that cover others. If the screen can't be read, the macro stops.
-- A check that skips the press of a button can still let the later release through, unless it waits or clicks where it matched ([#295](https://github.com/Tien-Lam/auto-macro-clicker/issues/295)).
+- Before the press of a recorded click, a check can skip the whole click: the press, its release, and the second press of a double-click. Checks from before version 1.3.1 may skip only the press, and the button is then still let go later. Such a check says **Skip only the press**. Choose **Skip the whole click** to change it.
 
 ## Run and stop
 
