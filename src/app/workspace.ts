@@ -25,6 +25,8 @@ import { plural, quoted } from "./words";
 
 const SAVE_DELAY_MS = 400;
 const PROTECT_DELAY_MS = 120;
+/** Storing a protected change takes a moment. The engine closes the window after 2 seconds in any case. */
+const PROTECT_BEFORE_CLOSING_MS = 200;
 const RECORDED_STEPS_BATCH_MS = 50;
 const PROGRESS_INTERVAL_MS = 200;
 const HISTORY_LIMIT = 100;
@@ -449,6 +451,17 @@ export class Workspace {
   }
   private async flushAll(): Promise<void> {
     for (const { id } of this.current.macros) await this.flush(id);
+  }
+
+  /** The window is closing. Everything has stopped already, and the window goes away after this. */
+  private async saveBeforeClosing(): Promise<void> {
+    try {
+      await this.flushAll();
+      // What can't be saved as it stands is offered at the next start.
+      const unsaved = this.current.macros.filter(({ id }) => this.isChanged(id));
+      for (const { id } of unsaved) this.protect(id);
+      if (unsaved.length) await new Promise((resolve) => window.setTimeout(resolve, PROTECT_BEFORE_CLOSING_MS));
+    } finally { await ipc.finishClosing(); }
   }
 
   /** Keeps unsaved changes where they survive a crash. */
@@ -1201,6 +1214,7 @@ export class Workspace {
       on<GamepadStatus>("gamepad:status", (gamepad) => { if (gamepad.revision >= this.current.gamepad.revision) this.set({ gamepad }); }),
       on<TriggerHealthStatus>("trigger:health", (triggerHealth) => { if (triggerHealth.revision >= this.current.triggerHealth.revision) this.set({ triggerHealth }); }),
       on<ScheduleStatus>("schedule:status", (schedule) => this.applySchedule(schedule)),
+      on<null>("app:closing", () => void this.saveBeforeClosing().catch(this.fail)),
       on<string>("error", this.fail),
     ]).then((listeners) => {
       if (!live()) return listeners.forEach((stop) => stop());

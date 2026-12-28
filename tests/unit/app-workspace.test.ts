@@ -21,6 +21,7 @@ vi.mock("../../src/ipc", () => {
     getPlatformCapabilities: async () => failClosedPlatformCapabilities("test"),
     listInactiveSchemaV1: async () => [], listInactiveSchemaV2: async () => [], listRemovedMacros: async () => [],
     getPlaybackProgress: async () => null,
+    finishClosing: () => invoke("finish_closing"),
     getFinalCandidateGateState: async () => ({ enabled: false }),
     saveMacroWithConditions: (macroProfile: unknown, plan: unknown) => invoke("save_macro_with_conditions", { macroProfile, plan }),
   };
@@ -96,6 +97,32 @@ describe("saving by itself", () => {
       throw new Error("The picker did not open");
     })).rejects.toThrow("did not open");
     expect(save("two")?.state).toBe("saved");
+  });
+  it("saves at once when the window closes, and closes it only then", async () => {
+    let finish = () => {};
+    engine.answers.save_macro = (args) => new Promise((resolve) => { finish = () => resolve(clone(args.macroProfile)); });
+    const closed = () => engine.calls.some(({ command }) => command === "finish_closing");
+    app.edit("one", { name: "Last change" });
+    send("app:closing", null);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(saves().map(({ name }) => name)).toEqual(["Last change"]);
+    expect(closed()).toBe(false);
+    finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(save()?.state).toBe("saved");
+    expect(closed()).toBe(true);
+  });
+  it("closes also when a change can’t be saved, and keeps that change for the next start", async () => {
+    const capture = vi.fn();
+    app.useRecovery({ active: new Map(), capture, remove: vi.fn(), discard: vi.fn() });
+    app.edit("one", { name: " " });
+    app.edit("two", { name: "Fine" });
+    send("app:closing", null);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(saves().map(({ name }) => name)).toEqual(["Fine"]);
+    expect(capture).toHaveBeenCalledWith(expect.objectContaining({ id: "configuration:one", draft: expect.objectContaining({ name: " " }) }));
+    await settle();
+    expect(engine.calls.filter(({ command }) => command === "finish_closing")).toHaveLength(1);
   });
   it("does not lose a change that is made while an older one is being saved", async () => {
     let finish = () => {};

@@ -295,7 +295,7 @@ function Header({ onMore }: { onMore: () => void }) {
   const label = history?.past[history.past.length - 1]?.label;
   const undo = label ? `Undo: ${label}` : "Undo";
   const status = save?.state === "invalid" || save?.state === "failed" ? `Not saved: ${save.reason}`
-    : state.playback.state !== "idle" ? "Changes wait until the run ends" : state.fresh.has(macro.id) ? "Kept once you change or start it" : "Saved as you change it";
+    : state.playback.state !== "idle" ? "Changes wait until the run ends" : state.fresh.has(macro.id) ? "Kept once you change or start it" : save?.state === "waiting" ? "Saving…" : "Saved as you change it";
   return <header className="mh">
     <button type="button" className="b" aria-label="Back to your macros" onClick={() => store.open({ name: "home" })}><Icon name="back" /><span className="no-s">Your macros</span></button>
     <input className="name" type="text" aria-label="Name of this macro" value={macro.name} readOnly={locked} onChange={(event) => store.edit(macro.id, { name: event.target.value }, { mergeKey: "name" })} />
