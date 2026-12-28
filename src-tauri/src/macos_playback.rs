@@ -47,8 +47,9 @@ const POINTER_RETRY_MS: u64 = 15;
 /// How long another app may be in front before a run that waits for the pointer ends.
 /// macOS takes a moment to say which app came to the front.
 const OTHER_APP_TIME: Duration = Duration::from_millis(500);
-/// How long a refused step waits to see whether this app came to the front.
-const THIS_APP_TIME: Duration = Duration::from_millis(300);
+/// How long a refused step waits to see whether this app came to the front. Nothing
+/// is held meanwhile, and macOS can take a while to say so, such as in Stage Manager.
+const THIS_APP_TIME: Duration = Duration::from_secs(1);
 const THIS_APP_CHECK_INTERVAL: Duration = Duration::from_millis(15);
 /// How long the start of a run, or going on after a pause, tries again when the
 /// chosen app is too busy to answer.

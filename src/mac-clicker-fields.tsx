@@ -39,7 +39,7 @@ export function MacClickerFields({ clicker, disabled, resetToken, onChange, onEr
     <Chips label="Mouse button" value={clicker.button} disabled={disabled} choices={[{ value: "left", label: "Left" }, { value: "right", label: "Right" }, { value: "middle", label: "Middle" }]} onChange={(button) => onChange({ button })} />
     {clicker.button === "right" && <p className="mut">If a right-click opens a menu, the run ends, because the menu covers the window.</p>}
     <Chips label="How often" value={intervalMs} disabled={disabled} choices={[{ value: 100, label: "10 times a second" }, { value: 1_000, label: "Once a second" }, { value: 5_000, label: "Every 5 seconds" }, { value: 60_000, label: "Every minute" }]} onChange={(next) => onChange({ intervalMs: next })} />
-    <SecondsField label="Or every … seconds" min={MIN_CLICK_INTERVAL_MS} value={intervalMs} disabled={disabled} onChange={(next) => onChange({ intervalMs: next })} help="Each click is checked first, so it can’t go much faster than 20 times a second." />
+    <SecondsField label="Or every … seconds" min={MIN_CLICK_INTERVAL_MS} value={intervalMs} disabled={disabled} onChange={(next) => onChange({ intervalMs: next })} help="Each click is checked first, so it can’t go much faster than about 15 times a second." />
     <Chips label="Where" value={choosing ? false : atPointer} disabled={disabled} choices={[{ value: true, label: "Where my pointer is" }, { value: false, label: "Always the same spot" }]}
       onChange={(pointer) => { if (pointer) { setLeft(null); onChange({ atPointer: true }); } else setLeft(PLACE_COUNTDOWN_S); }} />
     {choosing ? <div className="button-row">
@@ -52,7 +52,7 @@ export function MacClickerFields({ clicker, disabled, resetToken, onChange, onEr
           <p>The spot is {Math.round(place.x)} across and {Math.round(place.y)} down.</p>
           <button type="button" className="secondary-button" disabled={disabled} onClick={() => setLeft(PLACE_COUNTDOWN_S)}>Choose another spot</button>
         </div>
-        <p className="mut">Keep the mouse still while it clicks. Moving it can stop the run. Choose the spot again if you connect a screen or change how your screens are arranged.</p>
+        <p className="mut">Keep the mouse still while it clicks, because moving it ends the run. To stop it, press Control+Option+Escape. Choose the spot again if you connect a screen or change how your screens are arranged.</p>
       </>}
     <Chips label="Until" value={clicks !== null ? "count" : durationMs ? "time" : "me"} disabled={disabled} choices={[{ value: "me", label: "I stop it" }, { value: "count", label: "A number of clicks" }, { value: "time", label: "Some time has passed" }]}
       onChange={(end) => onChange({ clicks: end === "count" ? 100 : null, durationMs: end === "time" ? 300_000 : null })} />

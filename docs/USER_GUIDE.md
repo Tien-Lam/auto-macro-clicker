@@ -144,7 +144,7 @@ What is different:
 - When it clicks where your pointer is, the clicks start once the pointer is over the chosen window. They go where the pointer goes and can skip a moment while the mouse moves quickly. The run ends when the pointer leaves the window.
 - While this app is in front, a run waits, and it goes on when you return to the chosen window. **Carry on** after **Pause** brings that window back for you. It can't wait in the middle of a drag, while it holds a key and does something else, or during a check: then it lets go and ends.
 - There are no shortcuts, gamepad buttons, clock, typed text, repeats or remembered values. Checks can't read words or numbers, or give the place to click.
-- Clicks at a fixed place work only while your screens are arranged as they were when you recorded or chose the spot.
+- Clicks at a fixed place work only while your screens are arranged as they were when you recorded or chose the spot. Moving the mouse ends such a run. If it clicks too often to reach **Pause**, press `Control+Option+Escape`.
 - Macros made on Windows can be viewed and exported, but not run.
 
 Intel Macs and several displays are untested.
