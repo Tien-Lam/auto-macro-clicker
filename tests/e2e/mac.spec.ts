@@ -96,11 +96,19 @@ test("a clicker can be shown as steps, with its run settings", async ({ page }) 
   await button(page, "Show as steps").click();
   await expect(rows(page)).toHaveCount(2);
   await expect(page.getByLabel("Run until I stop it")).toBeChecked();
+  // A new clicker has no spot yet, so only its own page can turn this off.
   await expect(page.getByLabel("Click where my pointer is")).toBeChecked();
+  await expect(page.getByLabel("Click where my pointer is")).toBeDisabled();
   await page.getByLabel("Run until I stop it").uncheck();
   await page.getByLabel("How many times").fill("4");
   await button(page, "Show as a clicker").click();
-  await expect(page.locator(".mac-clicker .say")).toContainText("until it has clicked 4 times");
+  await expect(page.locator(".mac-clicker .say")).toContainText("until it has clicked 4 times.");
+  await button(page, "Some time has passed").click();
+  await button(page, "Show as steps").click();
+  await expect(page.getByLabel("Minutes until it stops")).toHaveValue("5");
+  await page.getByLabel("Run until I stop it").uncheck();
+  await button(page, "Show as a clicker").click();
+  await expect(page.locator(".mac-clicker .say")).toContainText("until it has clicked 1 time or 5 minutes have passed.");
 });
 
 test("a deleted macro can be brought back", async ({ page }) => {

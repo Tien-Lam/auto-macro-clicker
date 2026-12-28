@@ -261,7 +261,10 @@ export function macroSentence(macro: MacroProfile, clicker: SimpleClickerSetting
 
 /** A clicker on a Mac. Its window is chosen above it. */
 export function macClickerSentence({ doubleClick, button, intervalMs, atPointer, clicks, durationMs }: MacClicker): string {
-  const end = durationMs ? `${longTime(durationMs)} ${durationMs === 60_000 || durationMs === 1_000 ? "has" : "have"} passed` : clicks === null ? "I stop it" : `it has ${doubleClick ? "double-clicked" : "clicked"} ${plural(clicks, "time")}`;
+  const end = [
+    clicks !== null && `it has ${doubleClick ? "double-clicked" : "clicked"} ${plural(clicks, "time")}`,
+    durationMs && `${longTime(durationMs)} ${durationMs === 60_000 || durationMs === 1_000 ? "has" : "have"} passed`,
+  ].filter(Boolean).join(" or ") || "I stop it";
   return `${doubleClick ? "Double-click" : "Click"} the ${buttonName(button)} button ${everyWords(intervalMs)}, ${atPointer ? "where my pointer is" : "always at the same spot"}, until ${end}.`;
 }
 

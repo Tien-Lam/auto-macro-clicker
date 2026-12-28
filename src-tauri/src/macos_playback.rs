@@ -47,7 +47,11 @@ const POINTER_RETRY_MS: u64 = 15;
 /// Presses this close together are one double-click. macOS leaves the counting to
 /// whoever posts them.
 const DOUBLE_CLICK_TIME_MS: u64 = 500;
+const DOUBLE_CLICK_REAL_TIME: Duration = Duration::from_millis(1_500);
 const DOUBLE_CLICK_DISTANCE: f64 = 4.0;
+/// The second refusal of a resting pointer counts, so that one slow answer does not
+/// end a run.
+const POINTER_FAILURES: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DispatchEvidence {
@@ -207,44 +211,71 @@ struct FrontWatch {
     lost: Cell<bool>,
 }
 
-/// Counts presses that belong together, by the waits that the macro plans.
+/// The last press of a run, to tell which presses are one double-click.
+struct LastPress {
+    button: SchemaV2MouseButton,
+    place: (f64, f64),
+    clicks: u32,
+    at: Instant,
+}
+
+/// Counts presses that belong together. The waits that the macro plans decide, so
+/// that slow checks do not split a double-click. The time that really passed and
+/// the place where the press landed must also fit, because the run may have waited
+/// for the pointer, for a check of the screen or for the user.
 #[derive(Default)]
 struct ClickCounter {
-    last: Option<(SchemaV2MouseButton, (f64, f64), u32)>,
-    since_ms: u64,
+    last: Option<LastPress>,
+    planned_ms: u64,
 }
 
 impl ClickCounter {
     fn wait(&mut self, ms: u64) {
-        self.since_ms = self.since_ms.saturating_add(ms);
+        self.planned_ms = self.planned_ms.saturating_add(ms);
     }
 
-    fn clicks(&mut self, step: &SchemaV2InputStep) -> u32 {
-        match step {
-            SchemaV2InputStep::ButtonDown {
-                button, position, ..
-            } => {
-                let place = (position.x.get(), position.y.get());
-                let clicks = match self.last {
-                    Some((last, at, clicks))
-                        if last == *button
-                            && self.since_ms <= DOUBLE_CLICK_TIME_MS
-                            && (at.0 - place.0).abs() <= DOUBLE_CLICK_DISTANCE
-                            && (at.1 - place.1).abs() <= DOUBLE_CLICK_DISTANCE =>
-                    {
-                        clicks + 1
-                    }
-                    _ => 1,
-                };
-                self.last = Some((*button, place, clicks));
-                self.since_ms = 0;
-                clicks
+    /// Sets how many clicks this press or release belongs to.
+    fn count(&self, event: &mut MacosEvent) {
+        let MacosEventKind::Button {
+            button,
+            down,
+            x,
+            y,
+            clicks,
+        } = &mut event.kind
+        else {
+            return;
+        };
+        *clicks = match self.last.as_ref().filter(|last| last.button == *button) {
+            Some(last) if !*down => last.clicks,
+            Some(last)
+                if self.planned_ms <= DOUBLE_CLICK_TIME_MS
+                    && last.at.elapsed() <= DOUBLE_CLICK_REAL_TIME
+                    && (last.place.0 - *x).abs() <= DOUBLE_CLICK_DISTANCE
+                    && (last.place.1 - *y).abs() <= DOUBLE_CLICK_DISTANCE =>
+            {
+                last.clicks + 1
             }
-            SchemaV2InputStep::ButtonUp { button, .. } => self
-                .last
-                .filter(|(last, ..)| last == button)
-                .map_or(1, |(.., clicks)| clicks),
             _ => 1,
+        };
+    }
+
+    fn posted(&mut self, kind: &MacosEventKind) {
+        if let MacosEventKind::Button {
+            button,
+            down: true,
+            x,
+            y,
+            clicks,
+        } = *kind
+        {
+            self.last = Some(LastPress {
+                button,
+                place: (x, y),
+                clicks,
+                at: Instant::now(),
+            });
+            self.planned_ms = 0;
         }
     }
 }
@@ -610,9 +641,12 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
                     }
                     counter.wait(duration_ms.get());
                 } else if at_pointer && dependent_pointer_position(step).is_some() {
-                    let clicks = counter.clicks(step);
-                    let done =
-                        self.dispatch_at_pointer(target, step, clicks, &guarded, &mut || {
+                    let done = self.dispatch_at_pointer(
+                        target,
+                        step,
+                        &mut counter,
+                        &guarded,
+                        &mut || {
                             playback::wait_with_control_probe(
                                 POINTER_RETRY_MS,
                                 &cancelled,
@@ -620,12 +654,13 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
                                 &mut clock,
                                 duration_limit,
                             )
-                        })?;
+                        },
+                    )?;
                     if !done {
                         return interrupted();
                     }
                 } else {
-                    self.dispatch_step(target, step, counter.clicks(step), &guarded)?;
+                    self.dispatch_step(target, step, &mut counter, &guarded)?;
                 }
                 cursor += 1;
             }
@@ -738,11 +773,12 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
         &self,
         target: &SchemaV2WindowTarget,
         step: &SchemaV2InputStep,
-        clicks: u32,
+        counter: &mut ClickCounter,
         control: &PlaybackControl,
         wait: &mut dyn FnMut() -> bool,
     ) -> Result<bool, String> {
-        let (template, down_identity, up_identity) = construct_event(step, clicks)?;
+        let (template, down_identity, up_identity) = construct_event(step)?;
+        let mut failures = 0;
         loop {
             control.require_current()?;
             let position = self.pointer_position()?;
@@ -752,6 +788,7 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
             {
                 (*x, *y) = (position.x.get(), position.y.get());
             }
+            counter.count(&mut event);
             if let Some(identity) = &up_identity {
                 // The release belongs to the press, wherever the pointer is by now.
                 // It must not wait for the pointer to rest.
@@ -761,8 +798,12 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
                 return Ok(true);
             }
             event.destination = Some(position.clone());
+            let kind = event.kind.clone();
             let error = match self.try_commit_event(target, event, down_identity.clone(), control) {
-                Ok(()) => return Ok(true),
+                Ok(()) => {
+                    counter.posted(&kind);
+                    return Ok(true);
+                }
                 Err(error @ DispatchFailure::IssuedUnobserved(_)) => return Err(error.message()),
                 Err(DispatchFailure::DefinitelyNotIssued(error)) => error,
             };
@@ -773,11 +814,16 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
                 self.adapter.current_cursor()?,
                 (position.x.get(), position.y.get()),
             ) {
-                return Err(if self.adapter.require_in_front(target, control).is_ok() {
-                    "The pointer left the chosen window, or something covers the window there, so the run ended.".into()
-                } else {
-                    error
-                });
+                failures += 1;
+                if failures >= POINTER_FAILURES {
+                    return Err(if error.contains("macOS pointer destination") {
+                        "The pointer left the chosen window, or something covers the window there, so the run ended.".into()
+                    } else {
+                        error
+                    });
+                }
+            } else {
+                failures = 0;
             }
             if !wait() {
                 return Ok(false);
@@ -789,12 +835,12 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
         &self,
         target: &SchemaV2WindowTarget,
         step: &SchemaV2InputStep,
-        clicks: u32,
+        counter: &mut ClickCounter,
         control: &PlaybackControl,
     ) -> Result<(), String> {
         // Classify support and native identity before any pointer move or sink.
         // Unsupported button/key/scroll data cannot cause a partial action.
-        let (mut event, down_identity, up_identity) = construct_event(step, clicks)?;
+        let (mut event, down_identity, up_identity) = construct_event(step)?;
         if let SchemaV2InputStep::PointerMove { position, .. } = step {
             self.require_exact_pointer(position)?;
         }
@@ -820,7 +866,10 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
             control.require_current()?;
         }
 
+        counter.count(&mut event);
+        let kind = event.kind.clone();
         self.commit_event(target, event, down_identity, control)?;
+        counter.posted(&kind);
         if let Some(identity) = up_identity {
             remove_held(&mut self.state.lock().held, &identity);
         }
@@ -1123,7 +1172,9 @@ mod tests {
             {
                 let place = (position.x.get(), position.y.get());
                 if !points_match(*self.cursor.lock(), place) || place.0 >= self.window_right {
-                    return Err(DispatchFailure::DefinitelyNotIssued("refused".into()));
+                    return Err(DispatchFailure::DefinitelyNotIssued(
+                        "macOS pointer destination is covered".into(),
+                    ));
                 }
             }
             let outcome = self
@@ -1647,7 +1698,7 @@ mod tests {
         adapter
             .moves
             .lock()
-            .extend([(25.0, 30.0), (25.0, 30.0), (790.0, 30.0)]);
+            .extend([(25.0, 30.0), (25.0, 30.0), (790.0, 30.0), (790.0, 30.0)]);
         let core = MacosPlaybackCore::new(adapter.clone());
         let mut endless = clicker(&topology(1), 1);
         endless.playback.run_until_stopped = true;
@@ -1767,6 +1818,55 @@ mod tests {
             .unwrap(),
         );
         assert!(downs(double).iter().all(|event| !event.ends_with(":2")));
+
+        // The user moves to another place between the two clicks.
+        let adapter = ObserverAdapter::new(topology.clone());
+        adapter
+            .moves
+            .lock()
+            .extend([(25.0, 30.0), (25.0, 30.0), (90.0, 30.0), (90.0, 30.0)]);
+        MacosPlaybackCore::new(adapter.clone())
+            .execute(&clicker(&topology, 2), fresh_control())
+            .unwrap();
+        let events = posts(&adapter);
+        assert_eq!(events.len(), 4);
+        assert!(events.iter().all(|event| !event.ends_with(":2")));
+    }
+
+    #[test]
+    fn time_that_the_macro_did_not_plan_splits_a_double_click() {
+        let press = |clicks| MacosEvent {
+            source_id: SOURCE_ID,
+            kind: MacosEventKind::Button {
+                button: SchemaV2MouseButton::Left,
+                down: true,
+                x: 1.0,
+                y: 1.0,
+                clicks,
+            },
+            destination: None,
+        };
+        let mut counter = ClickCounter::default();
+        counter.posted(&press(1).kind);
+        let mut second = press(1);
+        counter.count(&mut second);
+        assert_eq!(second, press(2));
+        counter.last.as_mut().unwrap().at -= DOUBLE_CLICK_REAL_TIME;
+        counter.count(&mut second);
+        assert_eq!(second, press(1));
+    }
+
+    #[test]
+    fn one_refusal_of_a_resting_pointer_does_not_end_the_run() {
+        let adapter = ObserverAdapter::new(topology(1));
+        adapter
+            .commits
+            .lock()
+            .push_back(Err(DispatchFailure::DefinitelyNotIssued("slow".into())));
+        let core = MacosPlaybackCore::new(adapter.clone());
+        core.execute(&clicker(&topology(1), 1), fresh_control())
+            .unwrap();
+        assert_eq!(posts(&adapter).len(), 2);
     }
 
     #[test]
@@ -2358,7 +2458,6 @@ fn dependent_pointer_position(step: &SchemaV2InputStep) -> Option<&SchemaV2Point
 
 fn construct_event(
     step: &SchemaV2InputStep,
-    clicks: u32,
 ) -> Result<(MacosEvent, Option<HeldIdentity>, Option<HeldIdentity>), String> {
     let (kind, down, up) = match step {
         SchemaV2InputStep::KeyDown { key, .. } => {
@@ -2402,7 +2501,7 @@ fn construct_event(
                     down: true,
                     x: position.x.get(),
                     y: position.y.get(),
-                    clicks,
+                    clicks: 1,
                 },
                 Some(HeldIdentity::Button(*button)),
                 None,
@@ -2418,7 +2517,7 @@ fn construct_event(
                     down: false,
                     x: position.x.get(),
                     y: position.y.get(),
-                    clicks,
+                    clicks: 1,
                 },
                 None,
                 Some(HeldIdentity::Button(*button)),
@@ -2852,19 +2951,22 @@ mod native {
                     clicks,
                 } => {
                     let (event_type, native_button) = mouse_event(button, down);
-                    CGEvent::new_mouse_event(
-                        Some(&self.source),
-                        event_type,
-                        CGPoint { x, y },
-                        native_button,
-                    )
-                    .inspect(|event| {
-                        CGEvent::set_integer_value_field(
-                            Some(event),
-                            CGEventField::MouseEventClickState,
-                            i64::from(clicks),
-                        );
-                    })
+                    // Without a place of its own it belongs where the pointer is now.
+                    // An older place would pull a moving pointer back.
+                    let place = if descriptor.destination.is_none() {
+                        CGEvent::new(None).map(|now| CGEvent::location(Some(&now)))
+                    } else {
+                        None
+                    }
+                    .unwrap_or(CGPoint { x, y });
+                    CGEvent::new_mouse_event(Some(&self.source), event_type, place, native_button)
+                        .inspect(|event| {
+                            CGEvent::set_integer_value_field(
+                                Some(event),
+                                CGEventField::MouseEventClickState,
+                                i64::from(clicks),
+                            );
+                        })
                 }
                 MacosEventKind::VerticalScroll { lines, .. } => CGEvent::new_scroll_wheel_event2(
                     Some(&self.source),

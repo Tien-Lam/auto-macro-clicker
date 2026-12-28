@@ -719,8 +719,8 @@ Repeat count is at least one, an optional duration is positive, and millisecond
 values must fit the shared JSON-safe unsigned integer range.
 
 Two more playback fields are optional and left out when off: `runUntilStopped`,
-which needs a `repeatDelayMs` of at least 10, and `useCurrentPosition`. Version
-1.3.0 and older keep a macro that uses one as an unsupported entry. On a Mac,
+which needs a `repeatDelayMs` of at least 10, and `useCurrentPosition`. App
+versions without them keep a macro that uses one as an unsupported entry. On a Mac,
 `useCurrentPosition` ignores the stored positions and their display snapshot. The
 run starts once the pointer rests over the chosen window. Each press is checked
 where the pointer is and is tried again if the pointer moved during the check, so
@@ -730,8 +730,8 @@ pointer is. The run ends when the pointer is off the window at a press. Enabled
 
 The Mac simple clicker is an ordinary v2 macro with one or two pairs of
 `buttonDown` and `buttonUp` at one position and no delays. On a Mac, presses of the
-same button within 500 ms of planned waits and 4 points are posted as one
-double-click, because macOS does not count posted presses itself.
+same button within 500 ms of planned waits, 1.5 seconds of real time and 4 points
+are posted as one double-click, because macOS does not count posted presses itself.
 
 The defined step discriminators are `keyDown`, `keyUp`, `pointerMove`,
 `buttonDown`, `buttonUp`, `scroll`, and `wait`. Every step requires a nonempty

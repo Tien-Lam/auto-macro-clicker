@@ -37,6 +37,7 @@ export function MacClickerFields({ clicker, disabled, resetToken, onChange, onEr
     <p className="say">{macClickerSentence(clicker)}</p>
     <Chips label="Click or double-click" value={clicker.doubleClick} disabled={disabled} choices={[{ value: false, label: "Click" }, { value: true, label: "Double-click" }]} onChange={(doubleClick) => onChange({ doubleClick })} />
     <Chips label="Mouse button" value={clicker.button} disabled={disabled} choices={[{ value: "left", label: "Left" }, { value: "right", label: "Right" }, { value: "middle", label: "Middle" }]} onChange={(button) => onChange({ button })} />
+    {clicker.button === "right" && <p className="mut">If a right-click opens a menu, the run ends, because the menu covers the window.</p>}
     <Chips label="How often" value={intervalMs} disabled={disabled} choices={[{ value: 100, label: "10 times a second" }, { value: 1_000, label: "Once a second" }, { value: 5_000, label: "Every 5 seconds" }, { value: 60_000, label: "Every minute" }]} onChange={(next) => onChange({ intervalMs: next })} />
     <SecondsField label="Or every … seconds" min={MIN_CLICK_INTERVAL_MS} value={intervalMs} disabled={disabled} onChange={(next) => onChange({ intervalMs: next })} help="Each click is checked first, so very short times run slower." />
     <Chips label="Where" value={choosing ? false : atPointer} disabled={disabled} choices={[{ value: true, label: "Where my pointer is" }, { value: false, label: "Always the same spot" }]}
@@ -53,10 +54,10 @@ export function MacClickerFields({ clicker, disabled, resetToken, onChange, onEr
         </div>
         <p className="mut">Keep the mouse still while it clicks. Moving it can stop the run. Choose the spot again if you connect a screen or change how your screens are arranged.</p>
       </>}
-    <Chips label="Until" value={durationMs ? "time" : clicks === null ? "me" : "count"} disabled={disabled} choices={[{ value: "me", label: "I stop it" }, { value: "count", label: "A number of clicks" }, { value: "time", label: "Some time has passed" }]}
+    <Chips label="Until" value={clicks !== null ? "count" : durationMs ? "time" : "me"} disabled={disabled} choices={[{ value: "me", label: "I stop it" }, { value: "count", label: "A number of clicks" }, { value: "time", label: "Some time has passed" }]}
       onChange={(end) => onChange({ clicks: end === "count" ? 100 : null, durationMs: end === "time" ? 300_000 : null })} />
-    {durationMs ? <NumberField label="Minutes" unit={60_000} min={1_000} max={Math.max(MAX_TIME_MS, durationMs)} value={durationMs} disabled={disabled} onChange={(next) => onChange({ durationMs: next })} />
-      : clicks !== null && <NumberField label={clicker.doubleClick ? "Double-clicks" : "Clicks"} min={1} max={Math.max(MAX_CLICKS, clicks)} value={clicks} disabled={disabled} onChange={(next) => onChange({ clicks: next })} />}
+    {clicks !== null && <NumberField label={clicker.doubleClick ? "Double-clicks" : "Clicks"} min={1} max={Math.max(MAX_CLICKS, clicks)} value={clicks} disabled={disabled} onChange={(next) => onChange({ clicks: next })} />}
+    {durationMs !== null && <NumberField label="Minutes" unit={60_000} min={1_000} max={Math.max(MAX_TIME_MS, durationMs)} value={durationMs} disabled={disabled} onChange={(next) => onChange({ durationMs: next })} />}
     <div className="button-row"><button type="button" className="secondary-button" onClick={onShowSteps}>Show as steps</button></div>
   </div>;
 }

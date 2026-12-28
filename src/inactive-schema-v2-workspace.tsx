@@ -1024,7 +1024,10 @@ export function InactiveSchemaV2Workspace({
           {!clicker && <>
             <NumberField label="Seconds between two runs" value={draft.playback.repeatDelayMs / 1_000} min={draft.playback.runUntilStopped ? MIN_UNTIL_STOPPED_DELAY_MS / 1_000 : 0} max={MAX_SECONDS}
               onChange={(value) => changePlayback({ repeatDelayMs: milliseconds(value) })} />
-            <label className="checkbox-field"><input type="checkbox" checked={Boolean(draft.playback.useCurrentPosition)} onChange={(event) => changePlayback({ useCurrentPosition: event.target.checked })} /> Click where my pointer is</label>
+            <label className="checkbox-field"><input type="checkbox" checked={Boolean(draft.playback.useCurrentPosition)} disabled={isClicker} aria-describedby={isClicker ? "clicker-place-help" : undefined} onChange={(event) => changePlayback({ useCurrentPosition: event.target.checked })} /> Click where my pointer is</label>
+            {isClicker && <p id="clicker-place-help" className="inline-help">Press Show as a clicker to choose where it clicks.</p>}
+            {draft.playback.durationMs !== null && <NumberField label="Minutes until it stops" value={draft.playback.durationMs / 60_000} min={1 / 60} max={MAX_SECONDS / 60}
+              onChange={(value) => changePlayback({ durationMs: milliseconds(value * 60) })} />}
             {conflict && <p className="field-error" role="status">{conflict}</p>}
           </>}
         </fieldset>}
