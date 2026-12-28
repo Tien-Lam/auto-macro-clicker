@@ -50,6 +50,10 @@ const OTHER_APP_TIME: Duration = Duration::from_millis(500);
 /// How long a refused step waits to see whether this app came to the front.
 const THIS_APP_TIME: Duration = Duration::from_millis(300);
 const THIS_APP_CHECK_INTERVAL: Duration = Duration::from_millis(15);
+/// How long the start of a run, or going on after a pause, tries again when the
+/// chosen app is too busy to answer.
+const BUSY_APP_TIME: Duration = Duration::from_secs(2);
+const BUSY_APP_RETRY: Duration = Duration::from_millis(50);
 /// How often a run that waits for the user looks whether its window still exists.
 const TARGET_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 /// A window can be missing for a moment while macOS switches between screens.
@@ -531,9 +535,15 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
         control.require_current()?;
         // A pause from here on means that the window has to come back to the front.
         let seen_pause = Cell::new(control.pause_epoch.load(Ordering::SeqCst));
-        self.adapter.preflight(target, control)?;
+        ask_busy_app(control, || self.adapter.preflight(target, control))?;
         control.require_current()?;
-        self.adapter.focus(target, control)?;
+        if let Err(error) = ask_busy_app(control, || self.adapter.focus(target, control)) {
+            // After a pause the window is brought to the front again.
+            if control.pause_epoch.load(Ordering::SeqCst) == seen_pause.get() {
+                return Err(error);
+            }
+            control.require_current()?;
+        }
 
         let front = FrontWatch::default();
         let cancelled = || {
@@ -874,7 +884,15 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
             } else {
                 let epoch = pause();
                 if epoch != seen_pause.get() {
-                    self.adapter.focus(target, control)?;
+                    if let Err(error) =
+                        ask_busy_app(control, || self.adapter.focus(target, control))
+                    {
+                        // Another pause meanwhile; the window comes back after that.
+                        if pause() != epoch {
+                            continue;
+                        }
+                        return Err(error);
+                    }
                     seen_pause.set(epoch);
                     needs_pointer = at_pointer;
                     (there_since, other_app_since, away_since) = (None, None, None);
@@ -902,15 +920,26 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
                     }
                 } else {
                     there_since = None;
-                    if !this_app && self.adapter.require_in_front(target, control).is_ok() {
+                    let front = self.adapter.require_in_front(target, control);
+                    // An app that does not answer can still be in front.
+                    let in_front = front.is_ok();
+                    let busy = front.err().filter(|error| is_busy(error));
+                    let limit = if busy.is_some() {
+                        BUSY_APP_TIME
+                    } else {
+                        OTHER_APP_TIME
+                    };
+                    if !this_app && in_front {
                         (other_app_since, away_since) = (None, None);
                     } else if this_app || away_since.is_some() {
                         // From this app the user may go through others on the way back.
                         other_app_since = None;
-                    } else if other_app_since.get_or_insert_with(Instant::now).elapsed()
-                        >= OTHER_APP_TIME
+                    } else if other_app_since.get_or_insert_with(Instant::now).elapsed() >= limit
                         && control.require_current().is_ok()
                     {
+                        if let Some(error) = busy {
+                            return Err(error);
+                        }
                         return Err(if at_pointer {
                             "Another window came to the front before the pointer was over the chosen window, so nothing was clicked."
                         } else {
@@ -925,6 +954,7 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
                     target_checked = Instant::now();
                     match self.adapter.require_present(target) {
                         Ok(()) => target_missing = 0,
+                        Err(error) if is_busy(&error) => {}
                         Err(error) => {
                             target_missing += 1;
                             if target_missing >= TARGET_CHECK_FAILURES
@@ -1290,6 +1320,7 @@ mod tests {
         /// Set once the window is no longer in front.
         window_lost: Arc<AtomicBool>,
         window_closed: Arc<AtomicBool>,
+        focus_errors: Arc<Mutex<VecDeque<String>>>,
         /// Set while this app is in front, which also covers the window.
         this_app: Arc<AtomicBool>,
         /// Places that the user moves the pointer to just before the next posts.
@@ -1318,6 +1349,7 @@ mod tests {
                 cleanups: Arc::new(Mutex::new(VecDeque::new())),
                 window_lost: Arc::new(AtomicBool::new(false)),
                 window_closed: Arc::new(AtomicBool::new(false)),
+                focus_errors: Arc::new(Mutex::new(VecDeque::new())),
                 this_app: Arc::new(AtomicBool::new(false)),
                 moves: Arc::new(Mutex::new(VecDeque::new())),
                 this_app_at: Arc::new(Mutex::new(None)),
@@ -1379,6 +1411,9 @@ mod tests {
             control: &PlaybackControl,
         ) -> Result<(), String> {
             self.log.lock().push("focus".into());
+            if let Some(error) = self.focus_errors.lock().pop_front() {
+                return Err(error);
+            }
             self.this_app.store(false, Ordering::SeqCst);
             if let Some(cancel) = &self.cancel_during_focus {
                 cancel.store(true, Ordering::SeqCst);
@@ -2323,6 +2358,44 @@ mod tests {
     }
 
     #[test]
+    fn a_busy_app_gets_time_to_come_to_the_front() {
+        let busy = "AXWindows failed with AX error -25204".to_string();
+        let adapter = ObserverAdapter::new(topology(1));
+        let errors = || std::iter::repeat_n(busy.clone(), 3);
+        adapter.focus_errors.lock().extend(errors());
+        let control = fresh_control();
+        let (core, worker) = start(&adapter, endless_clicker(false), &control);
+        wait_for_posts(&adapter, 4);
+        set_paused(&control, true);
+        std::thread::sleep(Duration::from_millis(100));
+        adapter.focus_errors.lock().extend(errors());
+        let before = posts(&adapter).len();
+        set_paused(&control, false);
+        wait_for_posts(&adapter, before + 4);
+        core.cancel_and_wait().unwrap();
+        let _ = worker.join().unwrap();
+
+        // It gives up in the end, and at once for any other reason.
+        let run = |error: &str, count: usize| {
+            let adapter = ObserverAdapter::new(topology(1));
+            let errors = std::iter::repeat_n(error.to_string(), count);
+            adapter.focus_errors.lock().extend(errors);
+            let started = Instant::now();
+            let result = MacosPlaybackCore::new(adapter.clone())
+                .execute(&endless_clicker(false), fresh_control());
+            assert_eq!(result.unwrap_err(), error);
+            assert!(posts(&adapter).is_empty());
+            started.elapsed()
+        };
+        let took = run(&busy, 1_000);
+        assert!(
+            took >= BUSY_APP_TIME && took < BUSY_APP_TIME * 2,
+            "{took:?}"
+        );
+        assert!(run("the window was closed", 1) < Duration::from_secs(1));
+    }
+
+    #[test]
     fn a_run_waits_while_this_app_is_in_front() {
         let adapter = ObserverAdapter::new(topology(1));
         let shown = Arc::new(Mutex::new(Vec::new()));
@@ -2984,6 +3057,37 @@ mod tests {
     }
 }
 
+/// Whether the chosen app only took too long to answer.
+fn is_busy(error: &str) -> bool {
+    [
+        "AX error -25204",
+        "macOS exact-window focus operation exceeded",
+        "main-thread operation timed out",
+    ]
+    .iter()
+    .any(|text| error.contains(text))
+}
+
+/// Tries again for a moment while the chosen app is too busy to answer. Only for
+/// questions that are asked while nothing is held.
+fn ask_busy_app(
+    control: &PlaybackControl,
+    ask: impl Fn() -> Result<(), String>,
+) -> Result<(), String> {
+    let started = Instant::now();
+    loop {
+        let result = ask();
+        let retry = result.as_ref().is_err_and(|error| is_busy(error))
+            && started.elapsed() < BUSY_APP_TIME
+            && control.require_current().is_ok()
+            && !control.paused.load(Ordering::SeqCst);
+        if !retry {
+            return result;
+        }
+        std::thread::sleep(BUSY_APP_RETRY);
+    }
+}
+
 /// Checks the run settings against the steps, as Windows does in `run_settings.rs`.
 fn ensure_runnable(profile: &SchemaV2MacroProfile) -> Result<(), String> {
     let mut enabled = profile.steps.iter().filter(|step| step_enabled(step));
@@ -3370,7 +3474,7 @@ mod native {
             if snapshot.user_session.state != UserSessionState::Active {
                 return Err("the active macOS GUI session is unavailable".into());
             }
-            self.environment.revalidate_target(target.clone())
+            self.environment.revalidate_target_patiently(target.clone())
         }
 
         fn focus(

@@ -1493,6 +1493,7 @@ mod discovery_tests {
 #[cfg(target_os = "macos")]
 mod native_scaffolding {
     use std::{
+        cell::Cell,
         ptr::NonNull,
         sync::{
             atomic::{AtomicBool, AtomicU64, Ordering},
@@ -1564,6 +1565,8 @@ mod native_scaffolding {
     const FOCUS_OPERATION_TIMEOUT: Duration = Duration::from_millis(1_500);
     const POINTER_OPERATION_TIMEOUT: Duration = Duration::from_millis(1_500);
     const AX_MESSAGING_TIMEOUT_SECONDS: f32 = 0.1;
+    /// For finding a window and bringing it to the front, when no input is held.
+    const PATIENT_AX_MESSAGING_TIMEOUT_SECONDS: f32 = 0.5;
     const POINTER_READBACK_TOLERANCE_POINTS: f64 = 0.5;
 
     type PointerDispatch = Box<dyn FnOnce() -> Result<(), String> + Send>;
@@ -1893,6 +1896,17 @@ mod native_scaffolding {
     }
 
     fn focus_and_verify_retained_selection(
+        retained: &RetainedMacSelection,
+        lifecycle_epoch: &AtomicU64,
+        cancelled: &dyn Fn() -> bool,
+        deadline: Instant,
+    ) -> Result<(), String> {
+        with_patient_ax(Some(retained), || {
+            focus_retained_selection(retained, lifecycle_epoch, cancelled, deadline)
+        })
+    }
+
+    fn focus_retained_selection(
         retained: &RetainedMacSelection,
         lifecycle_epoch: &AtomicU64,
         cancelled: &dyn Fn() -> bool,
@@ -2585,8 +2599,36 @@ mod native_scaffolding {
             .is_some_and(CFBoolean::as_bool))
     }
 
+    thread_local! {
+        static AX_MESSAGING_TIMEOUT: Cell<f32> = const { Cell::new(AX_MESSAGING_TIMEOUT_SECONDS) };
+    }
+
+    /// Gives a busy app more time to answer the questions of this operation. The
+    /// checks right before input keep the short time, so that they stay fresh.
+    fn with_patient_ax<T>(
+        retained: Option<&RetainedMacSelection>,
+        operation: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        struct Restore<'a>(Option<&'a RetainedMacSelection>);
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                AX_MESSAGING_TIMEOUT.set(AX_MESSAGING_TIMEOUT_SECONDS);
+                if let Some(retained) = self.0 {
+                    let _ = set_ax_messaging_timeout(&retained.ax_window);
+                }
+            }
+        }
+        let _restore = Restore(retained);
+        AX_MESSAGING_TIMEOUT.set(PATIENT_AX_MESSAGING_TIMEOUT_SECONDS);
+        // The chosen window is kept between operations, with a time of its own.
+        if let Some(retained) = retained {
+            set_ax_messaging_timeout(&retained.ax_window)?;
+        }
+        operation()
+    }
+
     fn set_ax_messaging_timeout(element: &AXUIElement) -> Result<(), String> {
-        let error = unsafe { element.set_messaging_timeout(AX_MESSAGING_TIMEOUT_SECONDS) };
+        let error = unsafe { element.set_messaging_timeout(AX_MESSAGING_TIMEOUT.get()) };
         if error == AXError::Success {
             Ok(())
         } else {
@@ -3381,12 +3423,24 @@ mod native_scaffolding {
 
         #[allow(dead_code)] // Consumed by bounded focus/revalidation in TIE-158.
         pub(crate) fn revalidate_target(&self, target: SchemaV2WindowTarget) -> Result<(), String> {
+            self.revalidate(target, false)
+        }
+
+        /// The same check with more time to answer, for the start of a run.
+        pub(crate) fn revalidate_target_patiently(
+            &self,
+            target: SchemaV2WindowTarget,
+        ) -> Result<(), String> {
+            self.revalidate(target, true)
+        }
+
+        fn revalidate(&self, target: SchemaV2WindowTarget, patient: bool) -> Result<(), String> {
             self.require_target_lifecycle_observation()?;
             let registry = self.target_registry.clone();
             let epoch = self.state.target_session_epoch.clone();
             if let Some(marker) = MainThreadMarker::new() {
                 return with_target_registry(marker, registry, epoch, |registry| {
-                    registry.resolve_and_require_present(&target).map(|_| ())
+                    require_present_target(registry, &target, patient)
                 });
             }
             match run_on_main_thread_bounded(
@@ -3398,7 +3452,7 @@ mod native_scaffolding {
                         "macOS target revalidation did not run on the main thread".to_string()
                     })?;
                     with_target_registry(marker, registry, epoch, |registry| {
-                        registry.resolve_and_require_present(&target)?;
+                        require_present_target(registry, &target, patient)?;
                         gate.commit(|| Ok(()))
                     })
                 },
@@ -3768,6 +3822,19 @@ mod native_scaffolding {
                 .expect("target registry was initialized")
                 .get(marker),
         )
+    }
+
+    fn require_present_target(
+        registry: &TargetSelectionRegistry,
+        target: &SchemaV2WindowTarget,
+        patient: bool,
+    ) -> Result<(), String> {
+        let check = || registry.resolve_and_require_present(target).map(|_| ());
+        if patient {
+            with_patient_ax(None, check)
+        } else {
+            check()
+        }
     }
 
     fn resolve_registered_target(
