@@ -205,6 +205,7 @@ test("every reason why a window cannot be used is told, and no other window is t
     await openMac(page, `&mockTargetSelectionFailure=${reason}`);
     await chooseEditor(page);
     await expect(page.getByRole("alert")).toContainText(message);
+    if (reason !== "backendError") await expect(page.getByRole("alert")).not.toContainText("macOS");
     await expect(target(page)).toBeFocused();
     await expect(target(page)).toHaveValue("");
     await expect(target(page).locator("option", { hasText: /Global/i })).toHaveCount(0);
@@ -275,6 +276,40 @@ test("a check that is not saved yet stays when the page is left", async ({ page 
   await expect(button(page, "Save checks")).toBeEnabled();
 });
 
+test("a check that is added and removed again leaves nothing to save", async ({ page }) => {
+  const kept = () => page.evaluate(() => localStorage.getItem("auto-macro-clicker-session-recovery") ?? "");
+  await openMac(page);
+  await page.getByText("Checks (0)").click();
+  await button(page, "Chance").click();
+  await expect(page.getByText("Your checks are not saved yet.")).toBeVisible();
+  await expect.poll(kept).toContain("visual:");
+  await button(page, "Remove check").click();
+  await expect(page.getByText("Your checks are not saved yet.")).toHaveCount(0);
+  await expect(button(page, "Save checks")).toBeDisabled();
+  await expect.poll(kept).not.toContain("visual:");
+  await page.reload();
+  await expect(macroRow(page, EDITING)).toBeVisible();
+  await expect(page.getByRole("region", { name: /^Unsaved change/ })).toHaveCount(0);
+});
+
+test("a walk shows each step and follows the answer to a check", async ({ page }) => {
+  await openMac(page);
+  await page.getByText("Checks (0)").click();
+  await button(page, "Chance").click();
+  await page.getByText("Walk through", { exact: true }).click();
+  await button(page, "Start the walk").click();
+  const now = page.locator(".inspector .stack[role=status]");
+  await expect(now).toContainText("Choose an answer to go on.");
+  await page.getByRole("combobox", { name: /What does the check find/ }).selectOption("match");
+  await expect(now).toContainText("do this step");
+  await button(page, "Next").click();
+  await expect(now).toContainText("Step 1: Press A");
+  await page.getByRole("button", { name: "Next", exact: true }).click();
+  await expect(now).toContainText("This is the end of the macro.");
+  await button(page, "Finish").click();
+  await expect(button(page, "Start the walk")).toBeVisible();
+});
+
 for (const theme of THEMES) test(`fits and is accessible at the smallest size in ${theme}`, async ({ page }) => {
   test.slow();
   await page.setViewportSize(MINIMUM_SIZE);
@@ -288,6 +323,9 @@ for (const theme of THEMES) test(`fits and is accessible at the smallest size in
   await button(page, "Change it").scrollIntoViewIfNeeded();
   await expect(button(page, "Change it")).toBeInViewport();
   await expect(button(page, "Record")).toBeInViewport();
+  await page.getByText(/^Things to look at/).click();
+  await page.getByText("Walk through", { exact: true }).click();
+  await button(page, "Start the walk").click();
   await expectAccessible(page, "a Mac macro");
   await expectFits(page, "a Mac macro");
 });

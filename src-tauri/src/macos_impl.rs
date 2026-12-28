@@ -8,7 +8,11 @@ use std::{
 };
 
 #[cfg(target_os = "macos")]
-use std::{ffi::c_void, sync::OnceLock};
+use std::{
+    ffi::c_void,
+    sync::OnceLock,
+    time::{Duration, Instant},
+};
 
 use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
@@ -48,6 +52,8 @@ use crate::{
 
 const UNAVAILABLE: &str = "macOS native input is not enabled in this compatibility phase";
 const AX_FRAME_TOLERANCE_POINTS: f64 = 1.5;
+#[cfg(target_os = "macos")]
+const WINDOW_NAMES_TIMEOUT: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, PartialEq)]
 struct MacWindowObservation {
@@ -90,6 +96,15 @@ struct MacTargetCandidate {
     identity: MacProcessIdentity,
     target_id: String,
     label: String,
+    ordinal: usize,
+}
+
+/// A window as Accessibility reports it: with its title, and with its real frame also
+/// while Stage Manager shows only a small picture of it.
+#[derive(Debug, Clone, PartialEq)]
+struct MacNamedWindow {
+    bounds: MacWindowBounds,
+    title: Option<String>,
 }
 
 impl DiscoveredMacTarget {
@@ -102,24 +117,29 @@ impl DiscoveredMacTarget {
     }
 }
 
+#[cfg(test)]
 fn build_macos_targets(
     observations: Vec<MacWindowObservation>,
     current_process_id: u32,
     opaque_salt: &[u8],
     process_identity: impl FnMut(u32) -> Option<MacProcessIdentity>,
 ) -> Vec<DiscoveredMacTarget> {
-    build_macos_candidates(
+    discovered_targets(build_macos_candidates(
         observations,
         current_process_id,
         opaque_salt,
         process_identity,
-    )
-    .into_iter()
-    .map(|candidate| DiscoveredMacTarget {
-        target_id: candidate.target_id,
-        label: candidate.label,
-    })
-    .collect()
+    ))
+}
+
+fn discovered_targets(candidates: Vec<MacTargetCandidate>) -> Vec<DiscoveredMacTarget> {
+    candidates
+        .into_iter()
+        .map(|candidate| DiscoveredMacTarget {
+            target_id: candidate.target_id,
+            label: candidate.label,
+        })
+        .collect()
 }
 
 fn build_macos_candidates(
@@ -163,16 +183,120 @@ fn build_macos_candidates(
             identity,
             target_id,
             label,
+            ordinal: *ordinal,
         });
     }
 
+    sort_by_label(&mut targets);
+    targets
+}
+
+fn sort_by_label(targets: &mut [MacTargetCandidate]) {
     targets.sort_by(|left, right| {
         left.label
             .to_lowercase()
             .cmp(&right.label.to_lowercase())
             .then_with(|| left.target_id.cmp(&right.target_id))
     });
-    targets
+}
+
+/// Gives the listed windows the titles and real sizes that Accessibility knows. The
+/// title from Core Graphics is there only with the Screen Recording permission, which
+/// choosing a window does not need. This changes only what the list says: selecting a
+/// window repeats every exact check.
+fn name_candidates(
+    candidates: &mut [MacTargetCandidate],
+    mut named_windows: impl FnMut(u32) -> Option<Vec<MacNamedWindow>>,
+) {
+    let mut by_process = HashMap::<u32, Vec<usize>>::new();
+    for (index, candidate) in candidates.iter().enumerate() {
+        by_process
+            .entry(candidate.identity.process_id)
+            .or_default()
+            .push(index);
+    }
+    for (process_id, indexes) in by_process {
+        let Some(windows) = named_windows(process_id) else {
+            continue;
+        };
+        let observed = indexes
+            .iter()
+            .map(|index| candidates[*index].observation.clone())
+            .collect::<Vec<_>>();
+        for (index, place) in indexes.into_iter().zip(match_windows(&observed, &windows)) {
+            let candidate = &mut candidates[index];
+            let mut shown = candidate.observation.clone();
+            match place {
+                WindowPlace::Known(window) => {
+                    shown.bounds = windows[window].bounds;
+                    if windows[window].title.is_some() {
+                        shown.title.clone_from(&windows[window].title);
+                    }
+                    candidate.label =
+                        macos_target_label(&shown, &candidate.identity, candidate.ordinal);
+                }
+                WindowPlace::SetAside => {
+                    candidate.label =
+                        set_aside_label(&shown, &candidate.identity, candidate.ordinal);
+                }
+                WindowPlace::Unknown => {}
+            }
+        }
+    }
+    sort_by_label(candidates);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WindowPlace {
+    Known(usize),
+    /// Only its small picture is shown, and which window it is stays open.
+    SetAside,
+    Unknown,
+}
+
+/// Finds the window behind each listed one, and never guesses between two: a wrong
+/// title would make the user choose the wrong window.
+fn match_windows(
+    observed: &[MacWindowObservation],
+    windows: &[MacNamedWindow],
+) -> Vec<WindowPlace> {
+    let same = |observation: &MacWindowObservation, window: &MacNamedWindow| {
+        window_bounds_match(observation.bounds, window.bounds)
+    };
+    let mut places = observed
+        .iter()
+        .map(|observation| {
+            let mut matching = (0..windows.len()).filter(|at| same(observation, &windows[*at]));
+            let window = matching.next()?;
+            let peers = observed.iter().filter(|peer| same(peer, &windows[window]));
+            (matching.next().is_none() && peers.count() == 1).then_some(window)
+        })
+        .map(|window| window.map_or(WindowPlace::Unknown, WindowPlace::Known))
+        .collect::<Vec<_>>();
+    // Neither side of a pair with the same frame may take part in what follows.
+    let left_observed = (0..observed.len())
+        .filter(|at| !windows.iter().any(|window| same(&observed[*at], window)))
+        .collect::<Vec<_>>();
+    let left_windows = (0..windows.len())
+        .filter(|at| !observed.iter().any(|peer| same(peer, &windows[*at])))
+        .collect::<Vec<_>>();
+    for at in &left_observed {
+        let set_aside = left_windows
+            .iter()
+            .copied()
+            .filter(|window| looks_set_aside(windows[*window].bounds, observed[*at].bounds))
+            .collect::<Vec<_>>();
+        if set_aside.is_empty() {
+            continue;
+        }
+        let only = left_observed.len() == 1 && left_windows.len() == 1;
+        places[*at] = if only {
+            WindowPlace::Known(set_aside[0])
+        } else {
+            WindowPlace::SetAside
+        };
+    }
+    places
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -419,11 +543,6 @@ fn macos_target_label(
     identity: &MacProcessIdentity,
     ordinal: usize,
 ) -> String {
-    let application_name = if identity.application_name.trim().is_empty() {
-        identity.bundle_id.trim()
-    } else {
-        identity.application_name.trim()
-    };
     let suffix = format!(
         "Window {ordinal} · {:.0}×{:.0} at {:.0},{:.0}",
         observation.bounds.width,
@@ -431,6 +550,29 @@ fn macos_target_label(
         observation.bounds.x,
         observation.bounds.y,
     );
+    label_with(observation, identity, &suffix)
+}
+
+/// The size of the small picture would only mislead.
+fn set_aside_label(
+    observation: &MacWindowObservation,
+    identity: &MacProcessIdentity,
+    ordinal: usize,
+) -> String {
+    let suffix = format!("Window {ordinal} · set aside by Stage Manager");
+    label_with(observation, identity, &suffix)
+}
+
+fn label_with(
+    observation: &MacWindowObservation,
+    identity: &MacProcessIdentity,
+    suffix: &str,
+) -> String {
+    let application_name = if identity.application_name.trim().is_empty() {
+        identity.bundle_id.trim()
+    } else {
+        identity.application_name.trim()
+    };
     match observation
         .title
         .as_deref()
@@ -541,15 +683,20 @@ fn require_native_permission(permission: NativePermission) -> Result<(), String>
 
 #[cfg(target_os = "macos")]
 fn list_macos_targets() -> Result<Vec<TargetWindow>, String> {
-    Ok(build_macos_targets(
-        query_window_observations()?,
-        std::process::id(),
-        process_target_salt(),
-        query_process_identity,
-    )
-    .into_iter()
-    .map(DiscoveredMacTarget::into_renderer_target)
-    .collect())
+    let mut candidates = query_macos_candidates()?;
+    if require_native_permission(NativePermission::Accessibility).is_ok() {
+        // An app that does not answer keeps the list waiting only for so long.
+        let deadline = Instant::now() + WINDOW_NAMES_TIMEOUT;
+        name_candidates(&mut candidates, |process_id| {
+            (Instant::now() < deadline)
+                .then(|| native_scaffolding::named_windows(process_id).ok())
+                .flatten()
+        });
+    }
+    Ok(discovered_targets(candidates)
+        .into_iter()
+        .map(DiscoveredMacTarget::into_renderer_target)
+        .collect())
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -904,8 +1051,9 @@ mod discovery_tests {
 
     use super::{
         build_macos_candidates, build_macos_targets, durable_process_identity_matches,
-        looks_set_aside, unique_cg_window_for_correlation, window_to_raise, MacProcessIdentity,
-        MacWindowBounds, MacWindowObservation, SessionBoundTargetRegistry,
+        looks_set_aside, name_candidates, unique_cg_window_for_correlation, window_to_raise,
+        MacNamedWindow, MacProcessIdentity, MacWindowBounds, MacWindowObservation,
+        SessionBoundTargetRegistry,
     };
 
     fn observation(window_id: u32, owner_pid: u32) -> MacWindowObservation {
@@ -1011,6 +1159,117 @@ mod discovery_tests {
             first[0].label,
             "Editor · Release notes · Window 1 · 1280×720 at -1440,24"
         );
+    }
+
+    fn frame(x: f64, width: f64, height: f64) -> MacWindowBounds {
+        MacWindowBounds {
+            x,
+            y: 24.0,
+            width,
+            height,
+        }
+    }
+
+    /// The labels of the windows of one app, listed without a title and with these
+    /// frames, once Accessibility reports `windows`.
+    fn labels(listed: &[MacWindowBounds], windows: &[(MacWindowBounds, &str)]) -> Vec<String> {
+        let observations = (1..)
+            .zip(listed)
+            .map(|(id, bounds)| MacWindowObservation {
+                bounds: *bounds,
+                title: None,
+                ..observation(id, 41)
+            })
+            .collect();
+        let mut candidates =
+            build_macos_candidates(observations, 99, b"fixed salt", |_| Some(identity(41)));
+        let ids = |candidates: &[super::MacTargetCandidate]| {
+            let mut ids = candidates
+                .iter()
+                .map(|candidate| (candidate.target_id.clone(), candidate.observation.clone()))
+                .collect::<Vec<_>>();
+            ids.sort_by(|left, right| left.0.cmp(&right.0));
+            ids
+        };
+        let before = ids(&candidates);
+        name_candidates(&mut candidates, |_| {
+            Some(
+                windows
+                    .iter()
+                    .map(|(bounds, title)| MacNamedWindow {
+                        bounds: *bounds,
+                        title: Some(title.to_string()),
+                    })
+                    .collect(),
+            )
+        });
+        assert_eq!(ids(&candidates), before, "naming changes only the labels");
+        candidates
+            .into_iter()
+            .map(|candidate| candidate.label)
+            .collect()
+    }
+
+    #[test]
+    fn windows_are_listed_with_the_titles_that_accessibility_knows() {
+        let (one, two) = (frame(0.0, 800.0, 600.0), frame(50.0, 800.0, 600.0));
+        assert_eq!(
+            labels(&[one, two], &[(two, "Letter"), (one, "Budget")]),
+            [
+                "Editor · Budget · Window 1 · 800×600 at 0,24",
+                "Editor · Letter · Window 2 · 800×600 at 50,24",
+            ]
+        );
+    }
+
+    #[test]
+    fn windows_with_the_same_frame_get_no_title() {
+        let one = frame(0.0, 800.0, 600.0);
+        for listed in [&[one, one][..], &[one][..]] {
+            for label in labels(listed, &[(one, "Letter"), (one, "Budget")]) {
+                assert!(!label.contains("Letter") && !label.contains("Budget"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_window_set_aside_is_listed_with_its_real_size() {
+        let (shown, real) = (frame(0.0, 800.0, 600.0), frame(300.0, 1000.0, 700.0));
+        let picture = frame(5.0, 160.0, 112.0);
+        assert_eq!(
+            labels(&[shown, picture], &[(shown, "Letter"), (real, "Budget")]),
+            [
+                "Editor · Budget · Window 2 · 1000×700 at 300,24",
+                "Editor · Letter · Window 1 · 800×600 at 0,24",
+            ]
+        );
+    }
+
+    #[test]
+    fn several_windows_set_aside_are_not_told_apart_by_a_guess() {
+        let pictures = [frame(5.0, 160.0, 112.0), frame(9.0, 160.0, 120.0)];
+        let real = [
+            (frame(300.0, 1000.0, 700.0), "Budget"),
+            (frame(400.0, 1000.0, 750.0), "Letter"),
+        ];
+        let expected = [
+            "Editor · Window 1 · set aside by Stage Manager",
+            "Editor · Window 2 · set aside by Stage Manager",
+        ];
+        assert_eq!(labels(&pictures, &real), expected);
+        // The other window can be on another desktop, so one picture is no proof either.
+        assert_eq!(labels(&pictures[..1], &real), expected[..1]);
+    }
+
+    #[test]
+    fn an_app_that_does_not_answer_keeps_its_labels() {
+        let mut candidates =
+            build_macos_candidates(vec![observation(1, 41)], 99, b"fixed salt", |_| {
+                Some(identity(41))
+            });
+        let before = candidates.clone();
+        name_candidates(&mut candidates, |_| None);
+        assert_eq!(candidates, before);
     }
 
     #[test]
@@ -1288,9 +1547,9 @@ mod native_scaffolding {
         dictionary_i64, looks_set_aside, process_identity_from_application, query_macos_candidates,
         query_native_permission, query_retained_process_identity, query_window_observations,
         unique_cg_window, unique_cg_window_for_correlation, valid_window_bounds,
-        window_bounds_match, MacProcessIdentity, MacTargetCandidate, MacWindowBounds,
-        MacWindowObservation, NativePermission, NativePermissionStatus, SchemaV2WindowTarget,
-        SessionBoundTargetRegistry, TargetSessionProvenance,
+        window_bounds_match, MacNamedWindow, MacProcessIdentity, MacTargetCandidate,
+        MacWindowBounds, MacWindowObservation, NativePermission, NativePermissionStatus,
+        SchemaV2WindowTarget, SessionBoundTargetRegistry, TargetSessionProvenance,
     };
 
     const START_TIMEOUT: Duration = Duration::from_secs(2);
@@ -1380,6 +1639,15 @@ mod native_scaffolding {
                 candidate.identity.process_id,
             )?;
             let ax_window = unique_ax_window(&candidate)?;
+            // Only what the user reads: no later check compares a title.
+            if let Ok(Some(title)) = ax_string_attribute(&ax_window, "AXTitle") {
+                candidate.observation.title = Some(title);
+            }
+            candidate.label = super::macos_target_label(
+                &candidate.observation,
+                &candidate.identity,
+                candidate.ordinal,
+            );
             let selection_nonce = Uuid::new_v4().simple().to_string();
             let persisted_target_id = provenance.persisted_target_id(&selection_nonce);
             let title = candidate.observation.title.clone().unwrap_or_default();
@@ -2278,6 +2546,43 @@ mod native_scaffolding {
                 Ok(window)
             })
             .collect()
+    }
+
+    /// The windows of an app without the minimized ones, which are not listed. Without
+    /// one of them, another could be taken for it, so any failure gives up on the app.
+    pub(super) fn named_windows(process_id: u32) -> Result<Vec<MacNamedWindow>, String> {
+        let pid = i32::try_from(process_id)
+            .map_err(|_| "macOS target process ID did not fit the Accessibility API".to_string())?;
+        let mut windows = Vec::new();
+        for element in ax_target_elements(pid)? {
+            if ax_is_minimized(&element)? {
+                continue;
+            }
+            windows.push(MacNamedWindow {
+                bounds: ax_frame(&element)?,
+                title: ax_optional_string_attribute(&element, "AXTitle")?
+                    .filter(|title| !title.trim().is_empty()),
+            });
+        }
+        Ok(windows)
+    }
+
+    fn ax_is_minimized(element: &AXUIElement) -> Result<bool, String> {
+        let attribute = CFString::from_static_str("AXMinimized");
+        let mut raw: *const CFType = std::ptr::null();
+        let error = unsafe { element.copy_attribute_value(&attribute, NonNull::from(&mut raw)) };
+        if error == AXError::NoValue || error == AXError::AttributeUnsupported {
+            return Ok(false);
+        }
+        if error != AXError::Success {
+            return Err(format!("{attribute} failed with AX error {}", error.0));
+        }
+        let raw = NonNull::new(raw.cast_mut())
+            .ok_or_else(|| format!("{attribute} returned success with a null value"))?;
+        let value = unsafe { CFRetained::from_raw(raw) };
+        Ok(value
+            .downcast_ref::<CFBoolean>()
+            .is_some_and(CFBoolean::as_bool))
     }
 
     fn set_ax_messaging_timeout(element: &AXUIElement) -> Result<(), String> {

@@ -15,6 +15,8 @@ type RecoverySession = {
   remove: (id: string) => void;
   restore: (id: string) => Promise<void>;
   discard: (id: string) => void;
+  /** Offers changes again that were just discarded. */
+  offerAgain: (entries: readonly RecoveryEntry[]) => void;
   markConflict: (id: string, message: string) => void;
   protect: (id: string, protectedDraft: boolean) => void;
   revision: (id: string) => number;
@@ -147,6 +149,12 @@ export function SessionRecoveryProvider({ children }: { children: ReactNode }) {
     }
     setActive(new Map(activeRef.current)); persist();
   }, [persist]);
+  const offerAgain = useCallback((entries: readonly RecoveryEntry[]) => {
+    const missing = entries.filter(({ id }) => !pendingRef.current.some((entry) => entry.id === id));
+    if (!missing.length) return;
+    pendingRef.current = [...pendingRef.current, ...missing];
+    setPending([...pendingRef.current]); persist();
+  }, [persist]);
   const restore = useCallback(async (id: string) => {
     const entry = pendingRef.current.find((entry) => entry.id === id);
     if (!entry) return;
@@ -164,7 +172,7 @@ export function SessionRecoveryProvider({ children }: { children: ReactNode }) {
       setPending([...pendingRef.current]); persist();
     } catch (error) { if (operations.current.get(id) === operation) setWarning(`Recovery could not verify the source; the snapshot was kept: ${String(error)}`); }
   }, [persist]);
-  const session = useMemo(() => ({ active, pending, warning, unavailable, capture, remove, restore, discard, markConflict, protect, revision }), [active, pending, warning, unavailable, capture, remove, restore, discard, markConflict, protect, revision]);
+  const session = useMemo(() => ({ active, pending, warning, unavailable, capture, remove, restore, discard, offerAgain, markConflict, protect, revision }), [active, pending, warning, unavailable, capture, remove, restore, discard, offerAgain, markConflict, protect, revision]);
   return <Context.Provider value={session}>{children}</Context.Provider>;
 }
 export function useSessionRecovery() {

@@ -51,7 +51,7 @@ export function walkMoves(preview: MacroPreview, steps: readonly InputStep[], ru
   return moves;
 }
 
-function checkWords(rule: VisualRule, choice: string | undefined, { values = {} }: PreviewEvent, steps: readonly InputStep[]): string {
+export function checkWords(rule: VisualRule, choice: string | undefined, { values = {} }: PreviewEvent, steps: readonly { id: string }[]): string {
   let field = choice === "match" ? "onMatch" : choice === "timeout" ? "onTimeout" : choice === "mismatch" ? "onMismatch" : null;
   let because = "";
   if (rule.detector.kind === "variable" && typeof values[rule.detector.name] !== "object") {

@@ -247,7 +247,7 @@ export function validateMacosKeyCode(value: number): string | null {
 
 const targetFailureLabels: Record<TargetSelectionFailureKind, string> = {
   staleTarget: "That window has changed. Refresh the list and choose it again.",
-  missingTarget: "That window is gone. Refresh the list and choose another one.",
+  missingTarget: "That window is gone, or Stage Manager has set it aside. In that case, Shift-click its small picture to show it next to this app. Then refresh the list and choose again.",
   ambiguousTarget: "Two windows look the same, so the right one can’t be told apart. Close one of them, or choose another window.",
   focusRefused: "That app did not let its window come to the front.",
   permissionLost: "Your Mac no longer lets this app bring windows to the front. Turn it on under Accessibility.",
