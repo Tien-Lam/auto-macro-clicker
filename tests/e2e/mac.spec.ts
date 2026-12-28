@@ -159,6 +159,7 @@ test("steps are copied, duplicated, undone and redone without touching what is s
 
 test("all waits change at once, and undo keeps the chosen window", async ({ page }) => {
   await openMac(page);
+  const before = await rows(page).allTextContents();
   await button(page, "Change the timing").click();
   await page.getByLabel("All steps").check();
   await page.getByLabel("What to do").selectOption("set");
@@ -166,10 +167,12 @@ test("all waits change at once, and undo keeps the chosen window", async ({ page
   await button(page, "Change it").click();
   const waits = async () => (await exported(page, "Save the unsaved version to a file")).steps.map((step: { type: string; delayMs: number; durationMs?: number }) => step.type === "wait" ? step.durationMs : step.delayMs);
   expect(new Set(await waits())).toEqual(new Set([25]));
+  expect(await rows(page).allTextContents()).not.toEqual(before);
   const id = await chooseEditor(page);
   await button(page, "Undo").click();
   await expect(target(page)).toHaveValue(id);
-  expect(new Set(await waits())).not.toEqual(new Set([25]));
+  expect(await rows(page).allTextContents()).toEqual(before);
+  await expect(button(page, "Save")).toBeDisabled();
 });
 
 test("a macro is renamed and saved with its star and window, then deleted", async ({ page }) => {
@@ -309,10 +312,70 @@ test("a draft survives leaving the page and a restart, but not its window", asyn
   await expect(rows(page)).toHaveCount(count + 1);
   await page.reload();
   await page.getByRole("region", { name: `Unsaved change to ${EDITING}` }).getByRole("button", { name: "Bring it back" }).click();
-  if (await macroRow(page, EDITING).isVisible()) await macroRow(page, EDITING).click();
   await expect(rows(page)).toHaveCount(count + 1);
   await expect(target(page)).toHaveValue("");
   await expect(button(page, "Run")).toBeDisabled();
+});
+
+test("a change that is undone leaves nothing to save", async ({ page }) => {
+  const kept = () => page.evaluate(() => localStorage.getItem("auto-macro-clicker-session-recovery") ?? "");
+  await openMac(page);
+  const count = await rows(page).count();
+  await button(page, "Duplicate").click();
+  await expect(button(page, "Save")).toBeEnabled();
+  await expect.poll(kept).toContain("macos:");
+  await button(page, "Undo").click();
+  await expect(rows(page)).toHaveCount(count);
+  await expect(button(page, "Save")).toBeDisabled();
+  await expect(toast(page)).toContainText("Nothing is left to save.");
+  await expect.poll(kept).not.toContain("macos:");
+  await button(page, "Redo").click();
+  await expect(rows(page)).toHaveCount(count + 1);
+  await expect(button(page, "Save")).toBeEnabled();
+  await expect.poll(kept).toContain("macos:");
+  await button(page, "Undo").click();
+  await expect.poll(kept).not.toContain("macos:");
+  await page.reload();
+  await expect(macroRow(page, EDITING)).toBeVisible();
+  await expect(page.getByRole("region", { name: /^Unsaved change/ })).toHaveCount(0);
+});
+
+test("a change that was brought back can be changed back to what was saved", async ({ page }) => {
+  const kept = () => page.evaluate(() => localStorage.getItem("auto-macro-clicker-session-recovery") ?? "");
+  await openMac(page, "&mockLocalDevelopment=1");
+  const name = page.getByLabel("Macro name");
+  await name.fill("Another name");
+  await expect.poll(kept).toContain("Another name");
+  await page.reload();
+  await button(page, "Bring it back").click();
+  await expect(name).toHaveValue("Another name");
+  await name.fill(EDITING);
+  await expect(button(page, "Save")).toBeDisabled();
+  await expect.poll(kept).not.toContain("macos:");
+  await expect(name).toHaveValue(EDITING);
+});
+
+test("a check that was not saved is offered under the name of its macro, which then opens", async ({ page }) => {
+  await openMac(page);
+  await page.getByText("Checks (0)").click();
+  await button(page, "Chance").click();
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("auto-macro-clicker-session-recovery") ?? "")).toContain("visual:");
+  await page.reload();
+  await page.getByRole("region", { name: `Unsaved change to ${EDITING}` }).getByRole("button", { name: "Bring it back" }).click();
+  await expect(page.getByText("Your unsaved change is back.")).toBeVisible();
+  await expect(page.getByText("Checks (1)")).toBeVisible();
+});
+
+test("a new list of windows asks for a choice only when one was made", async ({ page }) => {
+  await openMac(page);
+  const again = page.getByText("The list is new. Choose the window again.");
+  await button(page, "Refresh the list of windows").click();
+  await expect(target(page)).toBeEnabled();
+  await expect(again).toHaveCount(0);
+  await chooseEditor(page);
+  await expect(toast(page)).toContainText("It will run in");
+  await button(page, "Refresh the list of windows").click();
+  await expect(again).toBeVisible();
 });
 
 test("checks of a Mac macro ask for the screen only on request and are saved with their own button", async ({ page }) => {

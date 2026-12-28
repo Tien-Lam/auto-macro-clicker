@@ -90,9 +90,9 @@ const cannotRun = (support: SchemaV2StepSupport) => support === "foreign" || sup
 const stepDetail = (step: InspectedSchemaV2MacroProfile["steps"][number], place: string) =>
   [place, step.type !== "wait" && step.delayMs > 0 ? `after ${shortTime(step.delayMs)}` : "", step.enabled ? "" : "off"].filter(Boolean).join(", ");
 
-/** Whether an offer to bring back a change would change nothing but the window. */
+/** Whether two versions differ in nothing but the window. */
 function sameMacro(one: InspectedSchemaV2MacroProfile, other: InspectedSchemaV2MacroProfile): boolean {
-  const content = ({ name, notes, trigger, playback, steps }: InspectedSchemaV2MacroProfile) => JSON.stringify([name, notes, trigger, playback, steps]);
+  const content = ({ name, notes, trigger, playback, steps }: InspectedSchemaV2MacroProfile) => recoverySourceRevision([name, notes, trigger, playback, steps]);
   return content(one) === content(other);
 }
 
@@ -261,9 +261,17 @@ export function InactiveSchemaV2Workspace({
 
   useEffect(() => {
     if (!original || original.id !== summary.id || !draft || !draftChanged || draft.platform !== "macos") return;
-    recovery.capture({ id: `macos:${summary.storageKey}`, kind: "macos", sourceId: summary.storageKey,
+    const id = `macos:${summary.storageKey}`;
+    if (sameMacro(draft, original)) {
+      // Everything was undone, so there is nothing to save or to offer after a restart.
+      appliedRecovery.current.delete(id);
+      recovery.remove(id);
+      setDraftChanged(false);
+      return;
+    }
+    recovery.capture({ id, kind: "macos", sourceId: summary.storageKey,
       sourceRevision: recoverySourceRevision(original), label: original.name, draft });
-  }, [draft, original, draftChanged, summary.id, summary.storageKey, recovery.capture]);
+  }, [draft, original, draftChanged, summary.id, summary.storageKey, recovery.capture, recovery.remove]);
 
   useEffect(() => {
     if (!finalCandidateGate.enabled) {
@@ -439,7 +447,7 @@ export function InactiveSchemaV2Workspace({
       setSelectedStepId(steps.some((step) => step.id === selectedId) ? selectedId : steps[0]?.id ?? null);
       setDraftChanged(true);
       setAdvancedKeyEdit(false);
-      onStatus(`${label}. Not saved yet.`);
+      onStatus(original && sameMacro({ ...draft, steps: [...steps] }, original) ? `${label}. Nothing is left to save.` : `${label}. Not saved yet.`);
       return true;
     } catch (error) {
       if (revision === editRevision.current) onError(error);
@@ -659,7 +667,7 @@ export function InactiveSchemaV2Workspace({
       if (revision === selectionRevision.current && original) {
         setSelectionId("");
         setDraft((current) => current ? { ...current, target: original.target } : current);
-        setSelectionError("The list is new. Choose the window again.");
+        setSelectionError(selectionId ? "The list is new. Choose the window again." : null);
       }
     } finally {
       if (selectionPendingRef.current === revision) {
@@ -750,7 +758,7 @@ export function InactiveSchemaV2Workspace({
   return (
     <>
       <section className="main-panel schema-v2-main" aria-labelledby="inactive-macro-heading">
-        {recoveryNeedsTarget && <p className="status-alert" role="status">Your unsaved change is back. Choose the window again before you record or run it.</p>}
+        {recoveryNeedsTarget && <p className="note ok" role="status">Your unsaved change is back. Choose the window again before you record or run it.</p>}
         <div className="toolbar">
           <div className="target-control">
             <Crosshair size={17} />

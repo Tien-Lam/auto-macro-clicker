@@ -126,7 +126,7 @@ export function schemaV2TargetLabel(target: SchemaV2TargetSpec): string {
     return target.platform === "macos" ? "No window chosen" : "Global target";
   }
   if (target.platform === "macos") {
-    return target.title ? `Recorded in “${target.title}”` : "Recorded in one window";
+    return target.title ? `For the window “${target.title}”` : "For one window";
   }
   return `${target.title} · ${target.exeName}`;
 }
