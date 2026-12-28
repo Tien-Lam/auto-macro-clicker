@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { newClicker } from "../../src/app/clicker-view";
-import { checkExits, checkTitle, keyNames, listSentence, longTime, macroSentence, shortTime, stepName, stillStartsWords, triggerWords } from "../../src/app/words";
+import { checkExits, checkTitle, keyNames, listSentence, longTime, macroSentence, outcomeWords, shortTime, stepName, stillStartsWords, triggerWords } from "../../src/app/words";
 import { createEmptyMacro, createInputStep } from "../../src/macro-utils";
 import { readSimpleClicker } from "../../src/simple-clicker";
 import type { MacroProfile, TargetSpec } from "../../src/types";
@@ -62,6 +62,14 @@ describe("the words of the app", () => {
     expect(labels(wait("match"))).toEqual(["Found", "After 5 s"]);
     expect(labels(wait("noMatch"))).toEqual(["Gone", "After 5 s"]);
     expect(checkTitle(wait("noMatch"))).toBe("Wait until the color is gone");
+  });
+
+  it("says whether a skip leaves the release of a click behind", () => {
+    const words = (type: string, kind: "skip" | "skipClick", change: Partial<VisualRule> = {}) => outcomeWords(rule(change), { kind }, [{ id: "step", type }]);
+    expect(words("mouseDown", "skip")).toBe("skip only the press");
+    expect(words("mouseDown", "skipClick")).toBe("skip the whole click");
+    expect(words("mouseDown", "skip", { matchPosition: { offsetX: 0, offsetY: 0 } })).toBe("skip the whole click");
+    expect(words("click", "skip")).toBe("skip this step");
   });
 
   it("names steps by what they do", () => {

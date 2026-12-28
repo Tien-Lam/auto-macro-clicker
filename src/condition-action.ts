@@ -1,7 +1,7 @@
 import { detectorKinds } from "./detectors";
 import { exact, integer } from "./detectors/checks";
 import { variableNameProblem } from "./flow-steps";
-import { parseOutcome, usesLoopOrVariable, type VisualKey, type VisualOutcome, type VisualRule } from "./visual-conditions";
+import { parseOutcome, needsWindowsPlayback, type VisualKey, type VisualOutcome, type VisualRule } from "./visual-conditions";
 
 /** Check again and again until the answer is the wanted one. */
 export type VisualWait = { until: "match" | "noMatch"; timeoutMs: number; intervalMs: number; onTimeout: VisualOutcome };
@@ -38,7 +38,7 @@ export function mapConditionOutcomes(rule: VisualRule, map: (outcome: VisualOutc
 
 /** Refuses combinations that would be ignored or that have no place to use. Same rules as the backend. */
 export function validateConditionAction(rule: VisualRule, platform: VisualKey["platform"]) {
-  if (platform !== "windows" && usesLoopOrVariable(rule)) throw new Error("Loops and variables are available on Windows only");
+  if (platform !== "windows" && needsWindowsPlayback(rule)) throw new Error("Loops, variables and skipping a whole click are available on Windows only");
   if (rule.storeAs !== undefined) {
     const problem = variableNameProblem(rule.storeAs);
     if (problem) throw new Error(problem);
@@ -56,6 +56,11 @@ export function validateConditionAction(rule: VisualRule, platform: VisualKey["p
 /** Whether a step type can start at a matched place. A release cannot: it belongs where its press was. */
 export function usesMatchedPlace(stepType: string): boolean {
   return ["mouseMove", "mouseDown", "wheel", "click"].includes(stepType);
+}
+
+/** Whether a skip also takes the rest of a click with it. A plain skip of 1.1.0 does not, and its release is still sent. */
+export function skipsWholeClick(rule: VisualRule, outcome: VisualOutcome, platform: VisualKey["platform"] = "windows"): boolean {
+  return outcome.kind === "skipClick" || (outcome.kind === "skip" && platform === "windows" && Boolean(rule.wait || rule.matchPosition));
 }
 
 const SAME_SPOT = 4;

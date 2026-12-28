@@ -61,7 +61,7 @@ function checkWords(rule: VisualRule, choice: string | undefined, { values = {} 
     because = ` It is ${describeValue(values[rule.detector.name]!)}.`;
   }
   const exit = checkExits(rule).find((item) => item.field === field);
-  return exit ? `${checkTitle(rule)}. ${exit.label}: ${outcomeWords(exit.outcome, steps)}.${because}` : `${checkTitle(rule)}: what if?`;
+  return exit ? `${checkTitle(rule)}. ${exit.label}: ${outcomeWords(rule, exit.outcome, steps)}.${because}` : `${checkTitle(rule)}: what if?`;
 }
 
 export const WALK_END: Record<PreviewStatus, string> = {
