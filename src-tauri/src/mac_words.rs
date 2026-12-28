@@ -17,7 +17,6 @@ const REASONS: &[(&str, &[&str])] = &[
         "The chosen window was closed or hidden, or it can’t be reached",
         &[
             "AX error -25202",
-            "AX error -25204",
             "selected Core Graphics window is no longer available",
             "selected window is no longer visible",
             "retained Accessibility window is absent",
@@ -25,6 +24,11 @@ const REASONS: &[(&str, &[&str])] = &[
             "macOS target process identity is incomplete",
             "current macOS target process identity does not match",
         ],
+    ),
+    // A closed app gives this error, and so does an open one that answers too late.
+    (
+        "The chosen window did not answer, because it was closed or your Mac is very busy",
+        &["AX error -25204"],
     ),
     (
         "The chosen window could not be brought to the front",
@@ -188,15 +192,10 @@ mod tests {
 
     #[test]
     fn a_closed_window_and_a_lost_focus_are_told_apart() {
-        for closed in [
-            "AXWindows failed with AX error -25204",
-            "macOS exact-window focus verification failed: AXFocusedWindow failed with AX error -25202",
-        ] {
-            assert_eq!(
-                run_error(closed.into()),
-                "The chosen window was closed or hidden, or it can’t be reached, so every key and button was let go and the run ended."
-            );
-        }
+        assert_eq!(
+            run_error("macOS exact-window focus verification failed: AXFocusedWindow failed with AX error -25202".into()),
+            "The chosen window was closed or hidden, or it can’t be reached, so every key and button was let go and the run ended."
+        );
         assert_eq!(
             run_error(
                 "retained macOS target Accessibility correlation is no longer exact".into()
@@ -205,7 +204,7 @@ mod tests {
         );
         assert_eq!(
             window_error("AXWindows failed with AX error -25204".into()),
-            "The chosen window was closed or hidden, or it can’t be reached."
+            "The chosen window did not answer, because it was closed or your Mac is very busy."
         );
     }
 
