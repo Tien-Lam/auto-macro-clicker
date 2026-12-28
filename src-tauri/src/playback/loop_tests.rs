@@ -489,6 +489,31 @@ fn a_click_that_was_skipped_in_one_pass_is_decided_again_in_the_next() {
     assert_eq!(run.played(), "move move");
 }
 
+#[test]
+fn a_check_that_looks_once_skips_the_press_alone_or_the_whole_click() {
+    let mouse = |id, kind| step(id, json!({"type": kind, "button": "left", "x": 1, "y": 2}));
+    let click = || {
+        vec![
+            mouse("down", "mouseDown"),
+            step("drag", json!({"type": "mouseMove", "x": 5, "y": 5})),
+            mouse("up", "mouseUp"),
+            step("after", json!({"type": "mouseMove", "x": 9, "y": 9})),
+        ]
+    };
+    let skipping = |kind| {
+        let mut check = rule("down", json!({}), outcome("stop"), outcome(kind));
+        check["detector"] = json!({"kind": "pixel", "scope": {"kind": "screen"},
+            "color": "#ff0000", "tolerance": 0});
+        let run = Run::new(click(), vec![check]);
+        *run.mechanics.readings.borrow_mut() = vec!["#000000"];
+        run.play().unwrap();
+        run.played()
+    };
+    assert_eq!(skipping("skipClick"), "after");
+    // What 1.1.0 saved keeps its meaning.
+    assert_eq!(skipping("skip"), "drag up after");
+}
+
 /// Records where each input goes. Only the step `down` moves to a matched place.
 struct Moves(RefCell<Vec<(String, (i32, i32))>>);
 impl PlaybackMechanics for Moves {

@@ -116,6 +116,9 @@ describe("preview of waiting and the matched place", () => {
     expect(skipped.findings).toEqual([]);
     // A 1.1.0 condition still skips only its own action.
     expect(simulateMacroPreview(double, plan({ ...rule, onMismatch: { kind: "skip" } }), { r: "mismatch" }).scenarioUnvisitedStepIds).toEqual(["a"]);
+    const whole = simulateMacroPreview(double, plan({ ...rule, onMismatch: { kind: "skipClick" } }), { r: "mismatch" });
+    expect(whole.scenarioUnvisitedStepIds).toEqual(["a", "b", "c", "d", "e"]);
+    expect(whole.findings).toEqual([]);
     const moved = simulateMacroPreview(double, plan(waiting), { r: "match" }).events.filter((event) => event.kind === "action");
     expect(moved.map((event) => event.description.includes("matched place"))).toEqual([true, true, true, true, true, false, false]);
   });

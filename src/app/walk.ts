@@ -51,7 +51,7 @@ export function walkMoves(preview: MacroPreview, steps: readonly InputStep[], ru
   return moves;
 }
 
-export function checkWords(rule: VisualRule, choice: string | undefined, { values = {} }: PreviewEvent, steps: readonly { id: string }[]): string {
+export function checkWords(rule: VisualRule, choice: string | undefined, { values = {} }: PreviewEvent, steps: readonly { id: string; type: string }[]): string {
   let field = choice === "match" ? "onMatch" : choice === "timeout" ? "onTimeout" : choice === "mismatch" ? "onMismatch" : null;
   let because = "";
   if (rule.detector.kind === "variable" && typeof values[rule.detector.name] !== "object") {
@@ -61,7 +61,7 @@ export function checkWords(rule: VisualRule, choice: string | undefined, { value
     because = ` It is ${describeValue(values[rule.detector.name]!)}.`;
   }
   const exit = checkExits(rule).find((item) => item.field === field);
-  return exit ? `${checkTitle(rule)}. ${exit.label}: ${outcomeWords(exit.outcome, steps)}.${because}` : `${checkTitle(rule)}: what if?`;
+  return exit ? `${checkTitle(rule)}. ${exit.label}: ${outcomeWords(rule, exit.outcome, steps)}.${because}` : `${checkTitle(rule)}: what if?`;
 }
 
 export const WALK_END: Record<PreviewStatus, string> = {

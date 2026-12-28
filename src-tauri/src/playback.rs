@@ -1095,7 +1095,7 @@ fn run_profile_inner<M: PlaybackMechanics>(
                     }
                     return Ok(());
                 }
-                crate::visual::Outcome::Skip {} => {
+                crate::visual::Outcome::Skip {} | crate::visual::Outcome::SkipClick {} => {
                     if decision.skip_whole_click {
                         let end = click_end(&enabled_steps, cursor, &has_condition, &step_time);
                         if end.is_some() {

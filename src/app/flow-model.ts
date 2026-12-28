@@ -236,7 +236,7 @@ function addLanes(rows: FlowRow[], all: readonly Track[]): void {
 
 /** Where an outcome continues, as a step position, or null when it goes on as usual or leads nowhere. */
 export function outcomeTarget(outcome: VisualOutcome, at: number, steps: readonly AnyStep[]): number | null {
-  if (outcome.kind === "skip") return at + 1;
+  if (outcome.kind === "skip" || outcome.kind === "skipClick") return at + 1;
   if (outcome.kind === "jump") {
     const target = steps.findIndex((step) => step.id === outcome.stepId);
     return target > at ? target : null;
@@ -398,7 +398,7 @@ export function flowProblems(macro: MacroProfile, plan: VisualPlan | null): Flow
       if (lost) {
         const label = checkExits(rule).find(({ outcome }) => outcome === lost)?.label ?? "An answer";
         problems.push({
-          message: `${where}“${label}” ${lost.kind === "exitLoop" ? "leaves a repeat, but no repeat is around it" : `leads to ${outcomeWords(lost, steps).replace(/^jump to /, "")}, which it cannot reach`}. Choose another way.`,
+          message: `${where}“${label}” ${lost.kind === "exitLoop" ? "leaves a repeat, but no repeat is around it" : `leads to ${outcomeWords(rule, lost, steps).replace(/^jump to /, "")}, which it cannot reach`}. Choose another way.`,
           blocking: true, at,
         });
       }

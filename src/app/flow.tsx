@@ -69,7 +69,7 @@ export const Row = memo(function Row({ row, step, steps, group, rule, playback, 
       <div className="trk"><div className="nd k-gate" aria-hidden="true"><span>?</span></div></div>
       <button type="button" className={`card g${mark.selected ? " sel" : ""}`} aria-pressed={choosing ? undefined : Boolean(mark.selected)} aria-current={mark.live ? "step" : undefined} disabled={choosing} onClick={pick("check")}>
         <span className="tx"><b>{checkTitle(row.rule)}</b><span className="exits">
-          {checkExits(row.rule).map(({ field, label, outcome }) => <span key={field}><i className={outcome.kind === "stop" ? "st" : ""}>{label}:</i> {field === "onMatch" && row.rule.matchPosition ? "click right there" : outcomeWords(outcome, steps)}</span>)}
+          {checkExits(row.rule).map(({ field, label, outcome }) => <span key={field}><i className={outcome.kind === "stop" ? "st" : ""}>{label}:</i> {field === "onMatch" && row.rule.matchPosition ? "click right there" : outcomeWords(row.rule, outcome, steps)}</span>)}
         </span></span>
         {!row.rule.enabled && <span className="tag">Off</span>}
       </button>
