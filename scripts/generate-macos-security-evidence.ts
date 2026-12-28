@@ -63,9 +63,27 @@ type CargoAuditEntry = {
   advisory: { id: string };
 };
 type CargoAudit = {
-  vulnerabilities: { found: boolean; count: number; list: unknown[] };
+  vulnerabilities: { found: boolean; count: number; list: Omit<CargoAuditEntry, "kind">[] };
   warnings: Record<string, CargoAuditEntry[]>;
 };
+
+/**
+ * The vulnerabilities that still block. One that is reviewed for its exact version
+ * does not, but only while its package stays out of the app.
+ */
+export function blockingVulnerabilities(
+  audit: CargoAudit,
+  advisories: PolicyAdvisory[],
+  isReachable: (entry: { name: string; version: string }) => boolean,
+): string[] {
+  const { found, count, list } = audit.vulnerabilities;
+  if (count !== list.length || found !== list.length > 0) fail("cargo audit gave an inconsistent vulnerability list");
+  return list
+    .filter((entry) => isReachable(entry.package) || !advisories.some((reviewed) =>
+      reviewed.kind === "vulnerability" && !reviewed.targetReachable && reviewed.id === entry.advisory.id &&
+      reviewed.package === entry.package.name && reviewed.version === entry.package.version))
+    .map((entry) => `${entry.advisory.id} in ${entry.package.name} ${entry.package.version}`);
+}
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -265,18 +283,17 @@ export function generateMacosSecurityEvidence(): void {
 
   const cargoAuditBytes = readFileSync(cargoAuditPath);
   const cargoAudit = readJson<CargoAudit>(cargoAuditPath);
-  if (cargoAudit.vulnerabilities.found || cargoAudit.vulnerabilities.count !== 0 || cargoAudit.vulnerabilities.list.length !== 0) {
-    fail("cargo audit found a vulnerability in the locked dependency set");
-  }
+  const isReachable = ({ name, version }: { name: string; version: string }) =>
+    reachable.some((entry) => entry.name === name && entry.version === version);
+  const blocking = blockingVulnerabilities(cargoAudit, policy.advisories, isReachable);
+  if (blocking.length > 0) fail(`cargo audit found a vulnerability in the locked dependency set: ${blocking.join(", ")}`);
   const warnings = Object.values(cargoAudit.warnings ?? {}).flat();
   const policyById = new Map(policy.advisories.map((entry) => [entry.id, entry]));
   if (policyById.size !== policy.advisories.length) fail("duplicate advisory disposition in macOS security policy");
   for (const warning of warnings) {
     const expected = policyById.get(warning.advisory.id);
     if (!expected) fail(`cargo audit warning lacks a reviewed disposition: ${warning.advisory.id}`);
-    const targetReachable = reachable.some(
-      (entry) => entry.name === warning.package.name && entry.version === warning.package.version,
-    );
+    const targetReachable = isReachable(warning.package);
     if (
       warning.kind !== expected.kind ||
       warning.package.name !== expected.package ||
@@ -286,7 +303,7 @@ export function generateMacosSecurityEvidence(): void {
       fail(`advisory review is stale for ${warning.advisory.id}`);
     }
   }
-  const observedAdvisories = new Set(warnings.map((entry) => entry.advisory.id));
+  const observedAdvisories = new Set([...warnings, ...cargoAudit.vulnerabilities.list].map((entry) => entry.advisory.id));
   for (const expected of policy.advisories) {
     if (!observedAdvisories.has(expected.id)) fail(`reviewed advisory disappeared and must be re-triaged: ${expected.id}`);
   }
@@ -324,7 +341,7 @@ export function generateMacosSecurityEvidence(): void {
     },
     advisories: policy.advisories,
     audits: {
-      cargoVulnerabilityCount: 0,
+      cargoVulnerabilityCount: cargoAudit.vulnerabilities.count,
       bunAdvisoryCount: 0,
       cargoAuditSha256: sha256(cargoAuditBytes),
       bunAuditSha256: sha256(bunAuditBytes),

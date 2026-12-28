@@ -8,7 +8,7 @@ import windowsConfig from "../../src-tauri/tauri.windows.conf.json";
 import iconManifest from "../../src-tauri/icons/icon.icns.json";
 import fixtureDefinition from "../fixtures/macos-release-notary-cases.json";
 import securityPolicy from "../fixtures/macos-security-policy.json";
-import { generateMacosSecurityEvidence, isAllowedProductionDiagnostic, withoutTestModules } from "../../scripts/generate-macos-security-evidence";
+import { blockingVulnerabilities, generateMacosSecurityEvidence, isAllowedProductionDiagnostic, withoutTestModules } from "../../scripts/generate-macos-security-evidence";
 import { refuseLocalDevelopmentApp, runCredentialedMacosCandidate } from "../../scripts/macos-release-candidate";
 import { verifyMacosDistributionFixture } from "../../scripts/verify-macos-distribution-fixture";
 import { validateMacosBuildIdentity } from "../../scripts/lib/macos-build-identity";
@@ -438,6 +438,14 @@ describe("macOS Phase 7 release contract", () => {
     );
     expect(securityPolicy.advisories.some((entry) => entry.targetReachable)).toBe(true);
     expect(securityPolicy.advisories.some((entry) => !entry.targetReachable)).toBe(true);
+    const found = (id: string, version: string) => ({
+      vulnerabilities: { found: true, count: 1, list: [{ advisory: { id }, package: { name: "zbus", version } }] }, warnings: {},
+    });
+    const blocking = (id: string, version: string, reachable = false) => blockingVulnerabilities(found(id, version), securityPolicy.advisories, () => reachable);
+    expect(blocking("RUSTSEC-2026-0724", "5.17.0")).toEqual([]);
+    expect(blocking("RUSTSEC-2026-0724", "5.17.0", true)).toEqual(["RUSTSEC-2026-0724 in zbus 5.17.0"]);
+    expect(blocking("RUSTSEC-2026-0724", "5.18.0")).toHaveLength(1);
+    expect(blocking("RUSTSEC-2026-9999", "5.17.0")).toHaveLength(1);
     expect(securityPolicy.licensePolicy).toMatchObject({
       sourceNoticeExpressions: ["MPL-2.0"],
       finalLegalApprovalIssue: "TIE-265",

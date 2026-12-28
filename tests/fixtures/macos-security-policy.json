@@ -155,6 +155,14 @@
       "kind": "unmaintained",
       "targetReachable": true,
       "disposition": "Listed in the resolved graph only through an optional feature of serde_with, a build-time dependency of Tauri, that no package enables, so it is never compiled. The app no longer depends on it, and any vulnerability remains blocking."
+    },
+    {
+      "id": "RUSTSEC-2026-0724",
+      "package": "zbus",
+      "version": "5.17.0",
+      "kind": "vulnerability",
+      "targetReachable": false,
+      "disposition": "Linux D-Bus dependency of Tauri's single-instance plugin, retained in the cross-platform lockfile; absent from the macOS and Windows graphs. The plugin still requires zbus 5 and the fix is in 6.9, so remove this entry when a plugin release allows it."
     }
   ],
   "allowedSystemLibraryPrefixes": [

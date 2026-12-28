@@ -219,7 +219,9 @@ jobs:
         run: |
           mkdir -p test-results/macos-distribution
           mise exec bun@1.3.14 -- bun audit --json > test-results/macos-distribution/bun-audit.json
-          mise exec rust@1.88.0 cargo:cargo-audit@0.22.0 -- cargo audit --file src-tauri/Cargo.lock --target-os macos --target-arch aarch64 --json > test-results/macos-distribution/cargo-audit.json
+          # It exits with 1 for any vulnerability. The script below reads the report and
+          # refuses everything that is not reviewed in the policy, and a missing report.
+          mise exec rust@1.88.0 cargo:cargo-audit@0.22.0 -- cargo audit --file src-tauri/Cargo.lock --target-os macos --target-arch aarch64 --json > test-results/macos-distribution/cargo-audit.json || true
           mise exec bun@1.3.14 rust@1.88.0 -- bun scripts/generate-macos-security-evidence.ts \
             --cargo-audit test-results/macos-distribution/cargo-audit.json \
             --bun-audit test-results/macos-distribution/bun-audit.json \

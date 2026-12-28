@@ -72,7 +72,8 @@ Mach-O links, mounted DMG contents, the Applications symlink, an ad-hoc
 hardened-runtime signature with empty app entitlements, and an exact SHA-256
 manifest. It runs the locked Bun advisory audit and a pinned mise-managed
 `cargo-audit`, then validates every Rust warning against the target-resolved
-maintenance policy. Its generated receipts keep Developer ID, notarization,
+maintenance policy. A vulnerability blocks too, unless the policy reviews it for
+that exact version and its package is not in the macOS app. Its generated receipts keep Developer ID, notarization,
 Gatekeeper, clean-install, live privacy, and release eligibility false. See
 [macOS Distribution](MACOS_DISTRIBUTION.md) for evidence classes and the dormant
 credentialed pipeline.
