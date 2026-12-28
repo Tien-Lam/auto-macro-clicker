@@ -38,6 +38,16 @@ const CLEANUP_ATTEMPTS: usize = 2;
 const FRONT_CHECK_INTERVAL: Duration = Duration::from_millis(50);
 /// The second failure in a row counts, so that one slow answer does not end a run.
 const FRONT_CHECK_FAILURES: u32 = 2;
+/// How long the pointer has to be over the chosen window before the first click
+/// that lands where the pointer is.
+const POINTER_SETTLE_TIME: Duration = Duration::from_millis(300);
+const POINTER_CHECK_INTERVAL_MS: u64 = 50;
+/// How soon a press is tried again when the user moved the pointer meanwhile.
+const POINTER_RETRY_MS: u64 = 15;
+/// Presses this close together are one double-click. macOS leaves the counting to
+/// whoever posts them.
+const DOUBLE_CLICK_TIME_MS: u64 = 500;
+const DOUBLE_CLICK_DISTANCE: f64 = 4.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DispatchEvidence {
@@ -81,6 +91,8 @@ pub(crate) enum MacosEventKind {
         down: bool,
         x: f64,
         y: f64,
+        /// 1 for a click, 2 for the second click of a double-click, and so on.
+        clicks: u32,
     },
     VerticalScroll {
         lines: i32,
@@ -135,6 +147,13 @@ pub(crate) trait MacosPlaybackAdapter {
         -> Result<(), String>;
     fn current_topology(&self) -> Result<crate::schema_v2::SchemaV2DisplayTopology, String>;
     fn current_cursor(&self) -> Result<(f64, f64), String>;
+    /// Whether a click at this place would reach the window.
+    fn check_pointer(
+        &self,
+        target: &SchemaV2WindowTarget,
+        position: &SchemaV2PointerPosition,
+        control: &PlaybackControl,
+    ) -> Result<(), String>;
     fn commit(
         &self,
         target: &SchemaV2WindowTarget,
@@ -186,6 +205,48 @@ struct FrontWatch {
     checked: Cell<Option<Instant>>,
     failures: Cell<u32>,
     lost: Cell<bool>,
+}
+
+/// Counts presses that belong together, by the waits that the macro plans.
+#[derive(Default)]
+struct ClickCounter {
+    last: Option<(SchemaV2MouseButton, (f64, f64), u32)>,
+    since_ms: u64,
+}
+
+impl ClickCounter {
+    fn wait(&mut self, ms: u64) {
+        self.since_ms = self.since_ms.saturating_add(ms);
+    }
+
+    fn clicks(&mut self, step: &SchemaV2InputStep) -> u32 {
+        match step {
+            SchemaV2InputStep::ButtonDown {
+                button, position, ..
+            } => {
+                let place = (position.x.get(), position.y.get());
+                let clicks = match self.last {
+                    Some((last, at, clicks))
+                        if last == *button
+                            && self.since_ms <= DOUBLE_CLICK_TIME_MS
+                            && (at.0 - place.0).abs() <= DOUBLE_CLICK_DISTANCE
+                            && (at.1 - place.1).abs() <= DOUBLE_CLICK_DISTANCE =>
+                    {
+                        clicks + 1
+                    }
+                    _ => 1,
+                };
+                self.last = Some((*button, place, clicks));
+                self.since_ms = 0;
+                clicks
+            }
+            SchemaV2InputStep::ButtonUp { button, .. } => self
+                .last
+                .filter(|(last, ..)| last == button)
+                .map_or(1, |(.., clicks)| clicks),
+            _ => 1,
+        }
+    }
 }
 
 pub(crate) struct StopRequest<'a> {
@@ -401,6 +462,7 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
             }
         };
 
+        ensure_runnable(profile)?;
         control.require_current()?;
         self.adapter.preflight(target, control)?;
         control.require_current()?;
@@ -429,6 +491,14 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
         ) {
             return interrupted();
         }
+        let at_pointer = profile.playback.use_current_position
+            && profile
+                .steps
+                .iter()
+                .any(|step| step_enabled(step) && dependent_pointer_position(step).is_some());
+        if at_pointer && !self.wait_for_pointer(target, control, &cancelled, &mut initial_clock)? {
+            return interrupted();
+        }
         let duration_limit = profile
             .playback
             .duration_ms
@@ -442,7 +512,12 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
         if let Some(visual) = visual {
             visual.validate_steps(&enabled_steps.iter().map(|s| s.id()).collect::<Vec<_>>())?;
         }
-        'repeat: for iteration in 0..profile.playback.repeat_count {
+        let runs = (!profile.playback.run_until_stopped)
+            .then_some(u64::from(profile.playback.repeat_count));
+        let mut run: u64 = 0;
+        'repeat: loop {
+            run += 1;
+            let mut counter = ClickCounter::default();
             let mut cursor = 0;
             while cursor < enabled_steps.len() {
                 let step = enabled_steps[cursor];
@@ -463,6 +538,7 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
                 ) {
                     return interrupted();
                 }
+                counter.wait(delay_ms);
                 let step_visual = visual.filter(|v| v.has_condition(step.id()));
                 let guarded = PlaybackControl {
                     visual_pause: step_visual.map(|_| control.pause_epoch.load(Ordering::SeqCst)),
@@ -532,22 +608,39 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
                     ) {
                         return interrupted();
                     }
+                    counter.wait(duration_ms.get());
+                } else if at_pointer && dependent_pointer_position(step).is_some() {
+                    let clicks = counter.clicks(step);
+                    let done =
+                        self.dispatch_at_pointer(target, step, clicks, &guarded, &mut || {
+                            playback::wait_with_control_probe(
+                                POINTER_RETRY_MS,
+                                &cancelled,
+                                &control.paused,
+                                &mut clock,
+                                duration_limit,
+                            )
+                        })?;
+                    if !done {
+                        return interrupted();
+                    }
                 } else {
-                    self.dispatch_step(target, step, &guarded)?;
+                    self.dispatch_step(target, step, counter.clicks(step), &guarded)?;
                 }
                 cursor += 1;
             }
-            if iteration + 1 < profile.playback.repeat_count {
-                let delay_ms = profile.playback.repeat_delay_ms.get();
-                if !playback::wait_with_control_probe(
-                    delay_ms,
-                    &cancelled,
-                    &control.paused,
-                    &mut clock,
-                    duration_limit,
-                ) {
-                    return interrupted();
-                }
+            if runs.is_some_and(|runs| run >= runs) {
+                break;
+            }
+            let delay_ms = profile.playback.repeat_delay_ms.get();
+            if !playback::wait_with_control_probe(
+                delay_ms,
+                &cancelled,
+                &control.paused,
+                &mut clock,
+                duration_limit,
+            ) {
+                return interrupted();
             }
         }
         Ok(())
@@ -582,15 +675,126 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
         front.lost.get()
     }
 
+    /// Waits until the pointer rests over the chosen window. The window comes to the
+    /// front at the start, but the pointer is still where the user pressed Run.
+    /// Returns false when the run was cancelled.
+    fn wait_for_pointer(
+        &self,
+        target: &SchemaV2WindowTarget,
+        control: &PlaybackControl,
+        cancelled: &dyn Fn() -> bool,
+        clock: &mut ActiveClock,
+    ) -> Result<bool, String> {
+        let mut there_since = None;
+        let mut failures = 0;
+        loop {
+            let there = self
+                .pointer_position()
+                .and_then(|position| self.adapter.check_pointer(target, &position, control))
+                .is_ok();
+            if there {
+                failures = 0;
+                let since = *there_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= POINTER_SETTLE_TIME {
+                    return Ok(true);
+                }
+            } else {
+                there_since = None;
+                if control.require_current().is_err() {
+                    return Ok(false);
+                }
+                // While paused, the user may look at another window.
+                if control.paused.load(Ordering::SeqCst)
+                    || self.adapter.require_in_front(target, control).is_ok()
+                {
+                    failures = 0;
+                } else {
+                    failures += 1;
+                }
+                if failures >= FRONT_CHECK_FAILURES && control.require_current().is_ok() {
+                    return Err("Another window came to the front before the pointer was over the chosen window, so nothing was clicked.".into());
+                }
+            }
+            if !playback::wait_with_control_probe(
+                POINTER_CHECK_INTERVAL_MS,
+                cancelled,
+                &control.paused,
+                clock,
+                None,
+            ) {
+                return Ok(false);
+            }
+        }
+    }
+
+    fn pointer_position(&self) -> Result<SchemaV2PointerPosition, String> {
+        let (x, y) = self.adapter.current_cursor()?;
+        SchemaV2PointerPosition::macos_quartz_global(x, y, self.adapter.current_topology()?)
+    }
+
+    /// Clicks or scrolls where the pointer is, without moving it. `wait` returns
+    /// false when the run is over, and so does this.
+    fn dispatch_at_pointer(
+        &self,
+        target: &SchemaV2WindowTarget,
+        step: &SchemaV2InputStep,
+        clicks: u32,
+        control: &PlaybackControl,
+        wait: &mut dyn FnMut() -> bool,
+    ) -> Result<bool, String> {
+        let (template, down_identity, up_identity) = construct_event(step, clicks)?;
+        loop {
+            control.require_current()?;
+            let position = self.pointer_position()?;
+            let mut event = template.clone();
+            if let MacosEventKind::Button { x, y, .. }
+            | MacosEventKind::VerticalScroll { x, y, .. } = &mut event.kind
+            {
+                (*x, *y) = (position.x.get(), position.y.get());
+            }
+            if let Some(identity) = &up_identity {
+                // The release belongs to the press, wherever the pointer is by now.
+                // It must not wait for the pointer to rest.
+                event.destination = None;
+                self.commit_event(target, event, None, control)?;
+                remove_held(&mut self.state.lock().held, identity);
+                return Ok(true);
+            }
+            event.destination = Some(position.clone());
+            let error = match self.try_commit_event(target, event, down_identity.clone(), control) {
+                Ok(()) => return Ok(true),
+                Err(error @ DispatchFailure::IssuedUnobserved(_)) => return Err(error.message()),
+                Err(DispatchFailure::DefinitelyNotIssued(error)) => error,
+            };
+            control.require_current()?;
+            // The checks take a moment. If the user moved the pointer meanwhile,
+            // nothing was posted, and the new place is checked from the start.
+            if points_match(
+                self.adapter.current_cursor()?,
+                (position.x.get(), position.y.get()),
+            ) {
+                return Err(if self.adapter.require_in_front(target, control).is_ok() {
+                    "The pointer left the chosen window, or something covers the window there, so the run ended.".into()
+                } else {
+                    error
+                });
+            }
+            if !wait() {
+                return Ok(false);
+            }
+        }
+    }
+
     fn dispatch_step(
         &self,
         target: &SchemaV2WindowTarget,
         step: &SchemaV2InputStep,
+        clicks: u32,
         control: &PlaybackControl,
     ) -> Result<(), String> {
         // Classify support and native identity before any pointer move or sink.
         // Unsupported button/key/scroll data cannot cause a partial action.
-        let (mut event, down_identity, up_identity) = construct_event(step)?;
+        let (mut event, down_identity, up_identity) = construct_event(step, clicks)?;
         if let SchemaV2InputStep::PointerMove { position, .. } = step {
             self.require_exact_pointer(position)?;
         }
@@ -646,6 +850,17 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
         down_identity: Option<HeldIdentity>,
         control: &PlaybackControl,
     ) -> Result<(), String> {
+        self.try_commit_event(target, event, down_identity, control)
+            .map_err(DispatchFailure::message)
+    }
+
+    fn try_commit_event(
+        &self,
+        target: &SchemaV2WindowTarget,
+        event: MacosEvent,
+        down_identity: Option<HeldIdentity>,
+        control: &PlaybackControl,
+    ) -> Result<(), DispatchFailure> {
         let reserved = down_identity
             .clone()
             .is_some_and(|identity| reserve_pending(&mut self.state.lock().held, identity));
@@ -658,7 +873,7 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
                         .expect("a reservation has an identity"),
                 );
             }
-            return Err(error);
+            return Err(DispatchFailure::DefinitelyNotIssued(error));
         }
         let _dispatch = self.dispatch_gate.lock();
         if let Err(error) = control.require_current() {
@@ -670,7 +885,7 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
                         .expect("a reservation has an identity"),
                 );
             }
-            return Err(error);
+            return Err(DispatchFailure::DefinitelyNotIssued(error));
         }
         match self.adapter.commit(target, &event, control) {
             Ok(DispatchEvidence::PostIssuedTargetObserved) => {
@@ -679,9 +894,9 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
                 }
                 Ok(())
             }
-            Ok(DispatchEvidence::PostIssuedUnobserved) => {
-                Err("macOS post was issued but destination observation was inconclusive".into())
-            }
+            Ok(DispatchEvidence::PostIssuedUnobserved) => Err(DispatchFailure::IssuedUnobserved(
+                "macOS post was issued but destination observation was inconclusive".into(),
+            )),
             Err(DispatchFailure::DefinitelyNotIssued(message)) => {
                 if reserved {
                     remove_held(
@@ -691,9 +906,9 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
                             .expect("a reservation has an identity"),
                     );
                 }
-                Err(message)
+                Err(DispatchFailure::DefinitelyNotIssued(message))
             }
-            Err(error @ DispatchFailure::IssuedUnobserved(_)) => Err(error.message()),
+            Err(error @ DispatchFailure::IssuedUnobserved(_)) => Err(error),
         }
     }
 
@@ -778,6 +993,10 @@ mod tests {
         cleanups: Arc<Mutex<VecDeque<Result<DispatchEvidence, String>>>>,
         /// Set once the window is no longer in front.
         window_lost: Arc<AtomicBool>,
+        /// Places that the user moves the pointer to just before the next posts.
+        moves: Arc<Mutex<VecDeque<(f64, f64)>>>,
+        /// The window covers what is left of this.
+        window_right: f64,
         cancel_during_focus: Option<Arc<AtomicBool>>,
         cancel_at_commit: Option<Arc<AtomicBool>>,
         commit_pause: Arc<Mutex<Option<Arc<Barrier>>>>,
@@ -793,6 +1012,8 @@ mod tests {
                 commits: Arc::new(Mutex::new(VecDeque::new())),
                 cleanups: Arc::new(Mutex::new(VecDeque::new())),
                 window_lost: Arc::new(AtomicBool::new(false)),
+                moves: Arc::new(Mutex::new(VecDeque::new())),
+                window_right: 700.0,
                 cancel_during_focus: None,
                 cancel_at_commit: None,
                 commit_pause: Arc::new(Mutex::new(None)),
@@ -813,8 +1034,18 @@ mod tests {
                     || format!("move:{x}:{y}"),
                     |button| format!("move:{x}:{y}:drag:{button:?}"),
                 ),
-                MacosEventKind::Button { button, down, .. } => {
+                MacosEventKind::Button {
+                    button,
+                    down,
+                    clicks,
+                    ..
+                } => {
                     format!("button:{button:?}:{}", if down { "down" } else { "up" })
+                        + &(if clicks > 1 {
+                            format!(":{clicks}")
+                        } else {
+                            String::new()
+                        })
                 }
                 MacosEventKind::VerticalScroll { lines, .. } => format!("scroll:{lines}"),
             };
@@ -854,6 +1085,19 @@ mod tests {
             Ok(*self.cursor.lock())
         }
 
+        fn check_pointer(
+            &self,
+            _target: &SchemaV2WindowTarget,
+            position: &SchemaV2PointerPosition,
+            _control: &PlaybackControl,
+        ) -> Result<(), String> {
+            if position.x.get() < self.window_right {
+                Ok(())
+            } else {
+                Err("macOS pointer destination is covered".into())
+            }
+        }
+
         fn commit(
             &self,
             _target: &SchemaV2WindowTarget,
@@ -871,6 +1115,17 @@ mod tests {
             control
                 .require_current()
                 .map_err(DispatchFailure::DefinitelyNotIssued)?;
+            if let Some(place) = self.moves.lock().pop_front() {
+                *self.cursor.lock() = place;
+            }
+            if let (Some(position), MacosEventKind::Button { .. }) =
+                (&event.destination, &event.kind)
+            {
+                let place = (position.x.get(), position.y.get());
+                if !points_match(*self.cursor.lock(), place) || place.0 >= self.window_right {
+                    return Err(DispatchFailure::DefinitelyNotIssued("refused".into()));
+                }
+            }
             let outcome = self
                 .commits
                 .lock()
@@ -1327,6 +1582,191 @@ mod tests {
         assert!(!adapter.events()[before..]
             .iter()
             .any(|event| event.starts_with("post:")));
+    }
+
+    fn clicker(topology: &SchemaV2DisplayTopology, clicks: usize) -> SchemaV2MacroProfile {
+        let steps = (0..clicks)
+            .flat_map(|index| {
+                ["buttonDown", "buttonUp"]
+                    .map(|kind| button_step(kind, &format!("{kind}-{index}"), "left", topology))
+            })
+            .collect();
+        let mut clicker = profile(window_target(), steps);
+        clicker.playback.use_current_position = true;
+        clicker
+    }
+
+    fn posts(adapter: &ObserverAdapter) -> Vec<String> {
+        let mut events = adapter.events();
+        events.retain(|event| event.starts_with("post:") || event.starts_with("cleanup:"));
+        events
+    }
+
+    fn fresh_control() -> PlaybackControl {
+        control(
+            Arc::new(AtomicU64::new(1)),
+            Arc::new(AtomicBool::new(false)),
+        )
+    }
+
+    #[test]
+    fn clicks_at_the_pointer_never_move_it_and_ignore_the_recorded_screens() {
+        let adapter = ObserverAdapter::new(topology(2));
+        *adapter.cursor.lock() = (400.0, 300.0);
+        let core = MacosPlaybackCore::new(adapter.clone());
+        core.execute(&clicker(&topology(1), 1), fresh_control())
+            .unwrap();
+        assert_eq!(
+            posts(&adapter),
+            ["post:button:Left:down", "post:button:Left:up"]
+        );
+        assert_eq!(*adapter.cursor.lock(), (400.0, 300.0));
+    }
+
+    #[test]
+    fn a_press_waits_for_a_moving_pointer_and_its_release_does_not() {
+        let adapter = ObserverAdapter::new(topology(1));
+        // The pointer moves before the press, stops, and moves away before the release.
+        adapter
+            .moves
+            .lock()
+            .extend([(40.0, 40.0), (60.0, 60.0), (60.0, 60.0), (790.0, 60.0)]);
+        let core = MacosPlaybackCore::new(adapter.clone());
+        core.execute(&clicker(&topology(1), 1), fresh_control())
+            .unwrap();
+        assert_eq!(
+            posts(&adapter),
+            ["post:button:Left:down", "post:button:Left:up"]
+        );
+        assert_eq!(core.cleanup_state(), CleanupState::Verified);
+    }
+
+    #[test]
+    fn a_pointer_that_leaves_the_window_ends_the_run_without_a_click() {
+        let adapter = ObserverAdapter::new(topology(1));
+        adapter
+            .moves
+            .lock()
+            .extend([(25.0, 30.0), (25.0, 30.0), (790.0, 30.0)]);
+        let core = MacosPlaybackCore::new(adapter.clone());
+        let mut endless = clicker(&topology(1), 1);
+        endless.playback.run_until_stopped = true;
+        endless.playback.repeat_delay_ms = crate::schema_v2::JsonSafeU64::new(10).unwrap();
+        let error = core.execute(&endless, fresh_control()).unwrap_err();
+        assert!(error.contains("pointer left the chosen window"), "{error}");
+        assert_eq!(
+            posts(&adapter),
+            ["post:button:Left:down", "post:button:Left:up"]
+        );
+    }
+
+    #[test]
+    fn a_run_at_the_pointer_starts_once_the_pointer_is_over_the_window() {
+        let start = |adapter: &ObserverAdapter| {
+            *adapter.cursor.lock() = (790.0, 30.0);
+            let core = Arc::new(MacosPlaybackCore::new(adapter.clone()));
+            let worker_core = core.clone();
+            let worker = std::thread::spawn(move || {
+                worker_core.execute(&clicker(&topology(1), 1), fresh_control())
+            });
+            std::thread::sleep(Duration::from_millis(150));
+            assert!(posts(adapter).is_empty());
+            worker
+        };
+        let adapter = ObserverAdapter::new(topology(1));
+        let worker = start(&adapter);
+        *adapter.cursor.lock() = (100.0, 30.0);
+        worker.join().unwrap().unwrap();
+        assert_eq!(posts(&adapter).len(), 2);
+
+        let adapter = ObserverAdapter::new(topology(1));
+        let worker = start(&adapter);
+        adapter.window_lost.store(true, Ordering::SeqCst);
+        let error = worker.join().unwrap().unwrap_err();
+        assert!(error.contains("nothing was clicked"), "{error}");
+        assert!(posts(&adapter).is_empty());
+    }
+
+    #[test]
+    fn a_run_without_an_end_goes_on_until_stopped_or_out_of_time() {
+        let adapter = ObserverAdapter::new(topology(1));
+        let core = Arc::new(MacosPlaybackCore::new(adapter.clone()));
+        let mut endless = clicker(&topology(1), 1);
+        endless.playback.use_current_position = false;
+        endless.playback.run_until_stopped = true;
+        endless.playback.repeat_delay_ms = crate::schema_v2::JsonSafeU64::new(10).unwrap();
+        let mut limited = endless.clone();
+        let worker_core = core.clone();
+        let worker = std::thread::spawn(move || worker_core.execute(&endless, fresh_control()));
+        while posts(&adapter).len() < 30 {
+            std::thread::yield_now();
+        }
+        core.cancel_and_wait().unwrap();
+        let _ = worker.join().unwrap();
+        assert_eq!(core.cleanup_state(), CleanupState::Verified);
+
+        limited.playback.duration_ms = Some(crate::schema_v2::JsonSafeU64::new(60).unwrap());
+        core.execute(&limited, fresh_control()).unwrap();
+
+        for step in &mut limited.steps {
+            if let SchemaV2InputStep::ButtonDown { enabled, .. }
+            | SchemaV2InputStep::ButtonUp { enabled, .. } = step
+            {
+                *enabled = false;
+            }
+        }
+        assert!(core.execute(&limited, fresh_control()).is_err());
+    }
+
+    #[test]
+    fn a_macro_cannot_move_the_pointer_and_click_where_it_is() {
+        let topology = topology(1);
+        let adapter = ObserverAdapter::new(topology.clone());
+        let core = MacosPlaybackCore::new(adapter.clone());
+        let mut mixed = profile(
+            window_target(),
+            vec![json!({
+                "type": "pointerMove", "id": "move", "enabled": true, "delayMs": 0,
+                "position": position(&topology)
+            })],
+        );
+        mixed.playback.use_current_position = true;
+        let error = core.execute(&mixed, fresh_control()).unwrap_err();
+        assert!(error.contains("cannot also move"));
+        assert!(adapter.events().is_empty());
+    }
+
+    #[test]
+    fn only_close_presses_of_one_run_count_as_a_double_click() {
+        let topology = topology(1);
+        let downs = |macro_profile: SchemaV2MacroProfile| {
+            let adapter = ObserverAdapter::new(topology.clone());
+            MacosPlaybackCore::new(adapter.clone())
+                .execute(&macro_profile, fresh_control())
+                .unwrap();
+            let mut events = posts(&adapter);
+            events.retain(|event| event.contains("button"));
+            events
+        };
+        let mut double = clicker(&topology, 2);
+        double.playback.repeat_count = 2;
+        let once = [
+            "post:button:Left:down",
+            "post:button:Left:up",
+            "post:button:Left:down:2",
+            "post:button:Left:up:2",
+        ];
+        assert_eq!(downs(double.clone()), [once, once].concat());
+
+        double.playback.repeat_count = 1;
+        double.steps.insert(
+            2,
+            serde_json::from_value(json!({
+                "type": "wait", "id": "wait", "enabled": true, "delayMs": 0, "durationMs": 501
+            }))
+            .unwrap(),
+        );
+        assert!(downs(double).iter().all(|event| !event.ends_with(":2")));
     }
 
     #[test]
@@ -1860,6 +2300,20 @@ mod tests {
     }
 }
 
+/// Checks the run settings against the steps, as Windows does in `run_settings.rs`.
+fn ensure_runnable(profile: &SchemaV2MacroProfile) -> Result<(), String> {
+    let mut enabled = profile.steps.iter().filter(|step| step_enabled(step));
+    if profile.playback.run_until_stopped && enabled.clone().next().is_none() {
+        return Err("A macro that runs until stopped needs at least one step that is on.".into());
+    }
+    if profile.playback.use_current_position
+        && enabled.any(|step| matches!(step, SchemaV2InputStep::PointerMove { .. }))
+    {
+        return Err("This macro clicks where your pointer is, so it cannot also move the pointer. Turn that setting off, or take out the steps that move the pointer.".into());
+    }
+    Ok(())
+}
+
 fn step_enabled(step: &SchemaV2InputStep) -> bool {
     match step {
         SchemaV2InputStep::KeyDown { enabled, .. }
@@ -1904,6 +2358,7 @@ fn dependent_pointer_position(step: &SchemaV2InputStep) -> Option<&SchemaV2Point
 
 fn construct_event(
     step: &SchemaV2InputStep,
+    clicks: u32,
 ) -> Result<(MacosEvent, Option<HeldIdentity>, Option<HeldIdentity>), String> {
     let (kind, down, up) = match step {
         SchemaV2InputStep::KeyDown { key, .. } => {
@@ -1947,6 +2402,7 @@ fn construct_event(
                     down: true,
                     x: position.x.get(),
                     y: position.y.get(),
+                    clicks,
                 },
                 Some(HeldIdentity::Button(*button)),
                 None,
@@ -1962,6 +2418,7 @@ fn construct_event(
                     down: false,
                     x: position.x.get(),
                     y: position.y.get(),
+                    clicks,
                 },
                 None,
                 Some(HeldIdentity::Button(*button)),
@@ -2088,6 +2545,7 @@ fn cleanup_event<A: MacosPlaybackAdapter>(
                 down: false,
                 x,
                 y,
+                clicks: 1,
             }
         }
     };
@@ -2122,7 +2580,10 @@ mod native {
         lifecycle::CancellationProbe,
         model::{PermissionCapabilityState, SecureInputState, UserSessionState},
         platform::Environment,
-        schema_v2::{SchemaV2DisplayTopology, SchemaV2MouseButton, SchemaV2WindowTarget},
+        schema_v2::{
+            SchemaV2DisplayTopology, SchemaV2MouseButton, SchemaV2PointerPosition,
+            SchemaV2WindowTarget,
+        },
     };
     use objc2_core_foundation::{CFRetained, CGPoint};
     use objc2_core_graphics::{
@@ -2213,6 +2674,19 @@ mod native {
 
         fn current_cursor(&self) -> Result<(f64, f64), String> {
             self.environment.current_playback_cursor()
+        }
+
+        fn check_pointer(
+            &self,
+            target: &SchemaV2WindowTarget,
+            position: &SchemaV2PointerPosition,
+            control: &PlaybackControl,
+        ) -> Result<(), String> {
+            self.environment.validate_pointer_before_move(
+                target.clone(),
+                position.clone(),
+                Self::cancellation_probe(control),
+            )
         }
 
         fn commit(
@@ -2370,7 +2844,13 @@ mod native {
                         native_button,
                     )
                 }
-                MacosEventKind::Button { button, down, x, y } => {
+                MacosEventKind::Button {
+                    button,
+                    down,
+                    x,
+                    y,
+                    clicks,
+                } => {
                     let (event_type, native_button) = mouse_event(button, down);
                     CGEvent::new_mouse_event(
                         Some(&self.source),
@@ -2378,6 +2858,13 @@ mod native {
                         CGPoint { x, y },
                         native_button,
                     )
+                    .inspect(|event| {
+                        CGEvent::set_integer_value_field(
+                            Some(event),
+                            CGEventField::MouseEventClickState,
+                            i64::from(clicks),
+                        );
+                    })
                 }
                 MacosEventKind::VerticalScroll { lines, .. } => CGEvent::new_scroll_wheel_event2(
                     Some(&self.source),

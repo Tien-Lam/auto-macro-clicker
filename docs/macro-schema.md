@@ -359,8 +359,8 @@ These rules keep exports forward-compatible without letting unknown future data 
 Version-1 `playback` can also hold these fields. The app leaves out each one that
 is off (`false`, zero or missing), so a macro that uses none of them keeps the
 exact form that version 1.1.0 wrote. Version 1.1.0 keeps a macro that does use
-one as an unsupported entry. Schema version 2 does not have these fields and
-refuses them.
+one as an unsupported entry. Schema version 2 has only the first two, with
+[Mac rules for the pointer](#strict-version-2-import-boundary).
 
 - `runUntilStopped`: repeat with no end. `repeatCount` stays in the file but is
   not used. `durationMs` still ends the run. `repeatDelayMs` must be at least 10.
@@ -717,6 +717,21 @@ Version-2 playback requires explicit `repeatCount`, `durationMs`,
 `initialDelayMs`, `repeatDelayMs`, `timingMode`, and `fixedStepDelayMs` fields.
 Repeat count is at least one, an optional duration is positive, and millisecond
 values must fit the shared JSON-safe unsigned integer range.
+
+Two more playback fields are optional and left out when off: `runUntilStopped`,
+which needs a `repeatDelayMs` of at least 10, and `useCurrentPosition`. Version
+1.3.0 and older keep a macro that uses one as an unsupported entry. On a Mac,
+`useCurrentPosition` ignores the stored positions and their display snapshot. The
+run starts once the pointer rests over the chosen window. Each press is checked
+where the pointer is and is tried again if the pointer moved during the check, so
+presses wait for the mouse to rest. A release does not wait and goes where the
+pointer is. The run ends when the pointer is off the window at a press. Enabled
+`pointerMove` steps cannot run together with this setting.
+
+The Mac simple clicker is an ordinary v2 macro with one or two pairs of
+`buttonDown` and `buttonUp` at one position and no delays. On a Mac, presses of the
+same button within 500 ms of planned waits and 4 points are posted as one
+double-click, because macOS does not count posted presses itself.
 
 The defined step discriminators are `keyDown`, `keyUp`, `pointerMove`,
 `buttonDown`, `buttonUp`, `scroll`, and `wait`. Every step requires a nonempty

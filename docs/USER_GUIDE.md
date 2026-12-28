@@ -130,6 +130,7 @@ The Mac version is still being tested. It is not signed or published, so you hav
 
 What works:
 
+- **Click for me** clicks or double-clicks in one chosen window: at one spot or where your pointer is, until you stop it, for a number of clicks or for some time. To choose a spot, point at it for five seconds.
 - Record and play in one chosen window. macOS asks for Input Monitoring to record and for Accessibility to play.
 - Copy, paste, duplicate, undo and change waits. Set the number of runs, a start delay and a pause between runs.
 - Check for a picture, a color, how full a bar is, or chance. This needs Screen Recording. Areas are typed as numbers.
@@ -139,8 +140,9 @@ What is different:
 
 - Press **Save** to keep changes, and **Save checks** to keep checks. They don't save by themselves.
 - Choose the window again each time you open a macro.
-- There is no **Click for me** ([#315](https://github.com/Tien-Lam/auto-macro-clicker/issues/315)), and no shortcuts, gamepad buttons, clock, typed text, repeats or remembered values. Checks can't read words or numbers, or give the place to click.
-- Clicks work only while your screens are arranged as they were when you recorded.
+- When it clicks where your pointer is, the clicks start once the pointer is over the chosen window. They wait while the mouse moves, and the run ends when the pointer leaves the window.
+- There are no shortcuts, gamepad buttons, clock, typed text, repeats or remembered values. Checks can't read words or numbers, or give the place to click.
+- Clicks at a fixed place work only while your screens are arranged as they were when you recorded or chose the spot.
 - Macros made on Windows can be viewed and exported, but not run.
 
 Intel Macs and several displays are untested.

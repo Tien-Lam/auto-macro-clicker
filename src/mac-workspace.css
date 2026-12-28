@@ -327,3 +327,10 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
+
+/* The settings of a clicker, in place of the steps. */
+.mac-room .mac-clicker {
+  display: grid;
+  gap: 16px;
+  max-width: 640px;
+}

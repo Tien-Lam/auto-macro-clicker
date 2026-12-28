@@ -23,7 +23,7 @@ async function chooseEditor(page: Page): Promise<string> {
 const exported = async (page: Page, name: "Save the unsaved version to a file" | "Save to a file") => JSON.parse((await download(page, () => button(page, name).click())).raw);
 const saysRunning = (page: Page) => expect(page.getByRole("region", { name: "What is happening now" })).toContainText("is running");
 
-test("the first screen uses Mac words and offers only what a Mac can do", async ({ page }) => {
+test("the first screen uses Mac words and offers only what this Mac build can do", async ({ page }) => {
   await open(page, MAC);
   await expect(page.locator(".page")).toContainText("Control+Option+Escape stops everything");
   await expect(page.locator("body")).not.toContainText("Ctrl+Alt+Esc");
@@ -43,6 +43,64 @@ test("a new macro is made, recorded and started", async ({ page }) => {
   await expect(run).toBeEnabled();
   await run.click();
   await saysRunning(page);
+});
+
+test("a clicker is made, changed, saved and started in a chosen window", async ({ page }) => {
+  await open(page, "?mockPlatform=macos&mockMacTargets=1&mockLocalDevelopment=1");
+  await page.getByRole("button", { name: /^Click for me/ }).click();
+  const say = page.locator(".mac-clicker .say");
+  await expect(say).toHaveText("Click the left button 10 times a second, where my pointer is, until I stop it.");
+  await expect(button(page, "Record")).toHaveCount(0);
+  await expect(button(page, "Run")).toBeDisabled();
+  await chooseEditor(page);
+  await button(page, "Double-click").click();
+  await button(page, "Right").click();
+  await button(page, "Once a second").click();
+  await button(page, "A number of clicks").click();
+  await page.getByLabel("Double-clicks").fill("12");
+  await expect(say).toHaveText("Double-click the right button once a second, where my pointer is, until it has double-clicked 12 times.");
+  await button(page, "Save").click();
+  await expect(toast(page)).toContainText("My clicker saved");
+  await button(page, "Your macros").click();
+  await macroRow(page, "My clicker").click();
+  await expect(say).toContainText("12 times");
+  await chooseEditor(page);
+  await button(page, "Run").click();
+  await saysRunning(page);
+  await expect(button(page, "Right")).toBeDisabled();
+});
+
+test("a clicker takes its spot from the pointer after a countdown that can be cancelled", async ({ page }) => {
+  await page.clock.install();
+  await open(page, "?mockPlatform=macos&mockMacTargets=1&mockLocalDevelopment=1");
+  await page.getByRole("button", { name: /^Click for me/ }).click();
+  await button(page, "Always the same spot").click();
+  await expect(page.getByText(/taken in 5 seconds/)).toBeVisible();
+  await button(page, "Cancel").click();
+  await expect(button(page, "Where my pointer is")).toHaveAttribute("aria-pressed", "true");
+  await button(page, "Always the same spot").click();
+  for (const left of ["4 seconds", "3 seconds", "2 seconds", "1 second"]) {
+    await page.clock.runFor(1_000);
+    await expect(page.getByText(`taken in ${left}.`)).toBeVisible();
+  }
+  await page.clock.runFor(1_000);
+  await expect(page.getByText("The spot is 512 across and 340 down.")).toBeVisible();
+  const { playback, steps } = await exported(page, "Save the unsaved version to a file");
+  expect(playback).not.toHaveProperty("useCurrentPosition");
+  expect(steps[0].position).toMatchObject({ x: 512.25, y: 340 });
+});
+
+test("a clicker can be shown as steps, with its run settings", async ({ page }) => {
+  await open(page, "?mockPlatform=macos&mockMacTargets=1&mockLocalDevelopment=1");
+  await page.getByRole("button", { name: /^Click for me/ }).click();
+  await button(page, "Show as steps").click();
+  await expect(rows(page)).toHaveCount(2);
+  await expect(page.getByLabel("Run until I stop it")).toBeChecked();
+  await expect(page.getByLabel("Click where my pointer is")).toBeChecked();
+  await page.getByLabel("Run until I stop it").uncheck();
+  await page.getByLabel("How many times").fill("4");
+  await button(page, "Show as a clicker").click();
+  await expect(page.locator(".mac-clicker .say")).toContainText("until it has clicked 4 times");
 });
 
 test("a deleted macro can be brought back", async ({ page }) => {
@@ -290,4 +348,12 @@ for (const theme of THEMES) test(`fits and is accessible at the smallest size in
   await expect(button(page, "Record")).toBeInViewport();
   await expectAccessible(page, "a Mac macro");
   await expectFits(page, "a Mac macro");
+  await open(page, "?mockPlatform=macos&mockMacTargets=1&mockLocalDevelopment=1");
+  await expectAccessible(page, "the first screen on a Mac");
+  await expectFits(page, "the first screen on a Mac");
+  await page.getByRole("button", { name: /^Click for me/ }).click();
+  await button(page, "Always the same spot").click();
+  await expect(page.getByText(/^Point at the spot/)).toBeVisible();
+  await expectAccessible(page, "a Mac clicker");
+  await expectFits(page, "a Mac clicker");
 });

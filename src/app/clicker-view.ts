@@ -8,7 +8,7 @@ import type { SimpleClickerSettings } from "./words";
 
 const STORAGE_KEY = "amc-show-as-steps";
 
-function shownAsSteps(): string[] {
+export function shownAsSteps(): string[] {
   try {
     const ids: unknown = JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? "[]");
     return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : [];

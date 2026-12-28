@@ -993,6 +993,28 @@ fn final_candidate_macos_recording_status(
     Err("Final Phase candidate native paths are disabled in this build".into())
 }
 
+/// Where the pointer is now, with the screens as they are arranged now.
+#[cfg(all(target_os = "macos", feature = "macos-final-candidate"))]
+#[tauri::command]
+fn final_candidate_macos_pointer_position(
+    state: State<'_, AppState>,
+) -> Result<schema_v2::SchemaV2PointerPosition, String> {
+    let (x, y) = state.environment.current_playback_cursor()?;
+    schema_v2::SchemaV2PointerPosition::macos_quartz_global(
+        x,
+        y,
+        state.environment.current_playback_topology()?,
+    )
+}
+
+#[cfg(not(all(target_os = "macos", feature = "macos-final-candidate")))]
+#[tauri::command]
+fn final_candidate_macos_pointer_position(
+    _state: State<'_, AppState>,
+) -> Result<serde_json::Value, String> {
+    Err("Final Phase candidate native paths are disabled in this build".into())
+}
+
 #[tauri::command]
 fn export_stored_macros(state: State<'_, AppState>) -> Result<String, String> {
     let _transaction = state.macro_transaction_gate.lock();
@@ -3051,6 +3073,7 @@ pub fn run() {
             final_candidate_finish_macos_recording,
             final_candidate_discard_macos_recording,
             final_candidate_macos_recording_status,
+            final_candidate_macos_pointer_position,
             bind_trigger,
             unbind_trigger,
             gamepad_status,

@@ -2,6 +2,7 @@ import { DEFAULT_CHAR_DELAY_MS, modifierLabel, typedTextSummary } from "../combi
 import { numberComparisons } from "../detectors/number";
 import { describeVariableCheck } from "../detectors/variable";
 import { describeValue } from "../flow-steps";
+import type { MacClicker } from "../mac-clicker";
 import type { readSimpleClicker } from "../simple-clicker";
 import type {
   InputStep, MacroPlatform, MacroProfile, MouseButton, PlaybackConfig, TargetSpec, TriggerSpec,
@@ -256,6 +257,12 @@ export function macroSentence(macro: MacroProfile, clicker: SimpleClickerSetting
     { text: "Play these steps in " }, window, { text: " " }, { word: "runs", text: runsWords(playback, "I") }, ...start,
     ...(extras.length ? [{ text: " With " }, { word: "more" as const, text: plural(extras.length, "more setting") }, { text: "." }] : []),
   ];
+}
+
+/** A clicker on a Mac. Its window is chosen above it. */
+export function macClickerSentence({ doubleClick, button, intervalMs, atPointer, clicks, durationMs }: MacClicker): string {
+  const end = durationMs ? `${longTime(durationMs)} ${durationMs === 60_000 || durationMs === 1_000 ? "has" : "have"} passed` : clicks === null ? "I stop it" : `it has ${doubleClick ? "double-clicked" : "clicked"} ${plural(clicks, "time")}`;
+  return `${doubleClick ? "Double-click" : "Click"} the ${buttonName(button)} button ${everyWords(intervalMs)}, ${atPointer ? "where my pointer is" : "always at the same spot"}, until ${end}.`;
 }
 
 /** One line for a macro in the list. `window` is styled by itself, because it is what goes wrong most. */

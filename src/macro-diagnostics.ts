@@ -4,6 +4,7 @@ import { parseTriggerSchedule } from "./trigger-options";
 import { SUPPORTED_GAMEPAD_BUTTONS, validateInputStep } from "./macro-utils";
 import { randomDelaysPerRun, runConflict, runSettingsError } from "./run-settings";
 import { validateShortcutRegistration } from "./shortcut";
+import { macRunConflict } from "./mac-clicker";
 import type { InputStep, InspectedSchemaV2MacroProfile, MacroProfile, SchemaV2InputStep } from "./types";
 
 export type DiagnosticMacro = MacroProfile | InspectedSchemaV2MacroProfile;
@@ -87,8 +88,11 @@ export function analyzeMacroDiagnostics(macro: DiagnosticMacro): MacroDiagnostic
     for (const message of [runSettingsError(macro.playback), runConflict(macro)]) {
       if (message) findings.push({ code: "invalid-configuration", severity: "warning", message });
     }
+  } else {
+    const message = macRunConflict(macro);
+    if (message) findings.push({ code: "invalid-configuration", severity: "warning", message });
   }
-  const untilStopped = !schemaV2 && Boolean(macro.playback.runUntilStopped);
+  const untilStopped = Boolean(macro.playback.runUntilStopped);
   if (macro.trigger.kind === "hotkey") {
     try {
       validateShortcutRegistration(macro.trigger.combo, schemaV2 ? macro.platform : "windows");

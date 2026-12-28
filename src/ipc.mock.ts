@@ -18,7 +18,7 @@ import { reportedEvents } from "./app/walk";
 import { hypotheticalOutcomes, simulateMacroPreview, type HypotheticalOutcome } from "./macro-preview";
 import { runConflict, runSettingsError } from "./run-settings";
 import { parseShortcut, shortcutIdentity } from "./shortcut";
-import { schemaV2U32 } from "./types";
+import { createSchemaV2DisplayTopology, schemaV2FiniteNumber, schemaV2U32 } from "./types";
 import { macroBundleDigest, parseMacroBundleForMock, remapBundleEntry, validateBundleMetadata, type MacroBundle, type MacroBundleEntry, type MacroBundleImportResult, type MacroBundlePreview, type MacroBundleSelection } from "./macro-bundle";
 import type {
   CapabilityRequestKind,
@@ -666,6 +666,18 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
         throw new Error("Final Phase candidate native actions are disabled in this build");
       }
       return mockFinalCandidateRecording as T;
+    case "final_candidate_macos_pointer_position":
+      if (!mockQuery.has("mockFinalCandidate") && !mockQuery.has("mockLocalDevelopment")) {
+        throw new Error("Final Phase candidate native actions are disabled in this build");
+      }
+      return {
+        space: "macosQuartzGlobalPoints", x: 512.25, y: 340,
+        topology: await createSchemaV2DisplayTopology([{
+          displayId: schemaV2U32(1), main: true, pixelsWide: schemaV2U32(3024), pixelsHigh: schemaV2U32(1964),
+          bounds: { x: schemaV2FiniteNumber(0), y: schemaV2FiniteNumber(0), width: schemaV2FiniteNumber(1512), height: schemaV2FiniteNumber(982) },
+          pointsToPixelsX: schemaV2FiniteNumber(2), pointsToPixelsY: schemaV2FiniteNumber(2),
+        }]),
+      } as T;
     case "list_macros":
       scheduleDelayedPreStopTrigger();
       schedulePostSignalTriggerDuringEmergencyStop();

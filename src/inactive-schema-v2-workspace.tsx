@@ -42,8 +42,12 @@ import {
   validateMacosKeyCode,
   type SchemaV2StepSupport,
 } from "./platform-ux";
+import { MIN_UNTIL_STOPPED_DELAY_MS } from "./run-settings";
 import { schemaV2JsonSafeU64, schemaV2U16, schemaV2U32 } from "./types";
 import { shortTime } from "./app/words";
+import { setShownAsSteps, shownAsSteps } from "./app/clicker-view";
+import { applyMacClicker, macRunConflict, readMacClicker, withMacPlayback, type MacClicker } from "./mac-clicker";
+import { MacClickerFields } from "./mac-clicker-fields";
 import { macKeyName } from "./mac-keys";
 import { createEditorHistory, pushEditorHistory, peekUndo, peekRedo, commitUndo, commitRedo } from "./editor-history";
 import { copySchemaV2InputSteps, pasteSchemaV2InputSteps, previewSchemaV2BulkTiming, validateMacosDraftSteps } from "./schema-v2-timeline-editing";
@@ -167,6 +171,8 @@ export function InactiveSchemaV2Workspace({
   const [timingKind, setTimingKind] = useState<BulkTimingChange["kind"]>("scale");
   const [timingFields, setTimingFields] = useState<BulkTimingChange["fields"]>("both");
   const [timingValue, setTimingValue] = useState("1");
+  const [asSteps, setAsSteps] = useState(() => shownAsSteps().includes(summary.id));
+  useEffect(() => setAsSteps(shownAsSteps().includes(summary.id)), [summary.id]);
   const editRevision = useRef(0);
   const draftEditLock = useRef(false);
   const candidatePendingRef = useRef(false);
@@ -696,8 +702,23 @@ export function InactiveSchemaV2Workspace({
   };
 
   const changePlayback = (change: Partial<InspectedSchemaV2MacroProfile["playback"]>) => {
-    setDraft((current) => current ? { ...current, playback: { ...current.playback, ...change } } : current);
+    setDraft((current) => current ? { ...current, playback: withMacPlayback(current.playback, change) } : current);
     setDraftChanged(true);
+  };
+  const changeClicker = (change: Partial<MacClicker>) => {
+    if (draftEditingDisabled) return;
+    editRevision.current += 1;
+    // Undo brings back steps only, which would not fit the settings that changed with them.
+    setEditHistory(createEditorHistory());
+    setDraft((current) => {
+      const clicker = current && readMacClicker(current);
+      return clicker ? applyMacClicker(current, { ...clicker, ...change }) : current;
+    });
+    setDraftChanged(true);
+  };
+  const showAsSteps = (on: boolean) => {
+    setShownAsSteps(summary.id, on);
+    setAsSteps(on);
   };
 
   if (loadError) {
@@ -721,6 +742,10 @@ export function InactiveSchemaV2Workspace({
       </section>
     );
   }
+
+  const isClicker = localMacProfile && readMacClicker(draft) !== null;
+  const clicker = isClicker && !asSteps && !candidateRecordingActive ? readMacClicker(draft) : null;
+  const conflict = macRunConflict(draft);
 
   return (
     <>
@@ -753,7 +778,7 @@ export function InactiveSchemaV2Workspace({
             </button>
           </div>
           <div className="transport" aria-label="Record and run">
-            <button
+            {!clicker && <button
               className="record-button"
               disabled={
                 (!candidateRecordingActive && !candidateRecordingReady) ||
@@ -773,7 +798,7 @@ export function InactiveSchemaV2Workspace({
             >
               {candidateRecordingActive ? <Square size={16} /> : <Circle size={16} />}
               {candidateRecordingActive ? "Stop recording" : "Record"}
-            </button>
+            </button>}
             <button
               className="primary-button"
               disabled={
@@ -898,9 +923,11 @@ export function InactiveSchemaV2Workspace({
           </span>
         )}
 
-        <div className="timeline schema-v2-timeline" aria-label="Steps">
+        {clicker ? <MacClickerFields clicker={clicker} disabled={draftEditingDisabled} resetToken={emergencyGeneration} onChange={changeClicker} onError={onError} onShowSteps={() => showAsSteps(true)} />
+        : <div className="timeline schema-v2-timeline" aria-label="Steps">
         <div className="timeline-editing-tools" aria-label="Change the steps">
           <div className="button-row">
+            {isClicker && <button className="secondary-button" onClick={() => showAsSteps(false)}>Show as a clicker</button>}
             <button className="icon-button" aria-label="Undo" title="Undo (Command+Z)"
               disabled={draftEditingDisabled || !peekUndo(editHistory)} onClick={() => navigateDraftHistory("undo")}><Undo2 size={16} /></button>
             <button className="icon-button" aria-label="Redo" title="Redo (Command+Shift+Z)"
@@ -959,13 +986,13 @@ export function InactiveSchemaV2Workspace({
               </button>
             );
           })}
-        </div>
+        </div>}
       </section>
 
       <aside className="inspector schema-v2-inspector" tabIndex={0} aria-label="About this macro">
         <div className="inspector-heading">
           <h2>About this macro</h2>
-          <span>{draft.steps.length} steps</span>
+          {!clicker && <span>{draft.steps.length} steps</span>}
         </div>
         {localMacProfile && (
           <label className="field">
@@ -989,17 +1016,22 @@ export function InactiveSchemaV2Workspace({
         <MacroPreviewPanel macro={draft} onSelectStep={setSelectedStepId} resetToken={emergencyGeneration} />
         {localMacProfile && <fieldset disabled={draftEditingDisabled}>
           <legend>How it runs</legend>
-          <NumberField label="How many times" value={draft.playback.repeatCount} min={1} max={4_294_967_295} whole
-            onChange={(value) => changePlayback({ repeatCount: schemaV2U32(value) })} />
+          {!clicker && <label className="checkbox-field"><input type="checkbox" checked={Boolean(draft.playback.runUntilStopped)} onChange={(event) => changePlayback({ runUntilStopped: event.target.checked })} /> Run until I stop it</label>}
+          {!clicker && !draft.playback.runUntilStopped && <NumberField label="How many times" value={draft.playback.repeatCount} min={1} max={4_294_967_295} whole
+            onChange={(value) => changePlayback({ repeatCount: schemaV2U32(value) })} />}
           <NumberField label="Seconds before it starts" value={draft.playback.initialDelayMs / 1_000} min={0} max={MAX_SECONDS}
             onChange={(value) => changePlayback({ initialDelayMs: milliseconds(value) })} />
-          <NumberField label="Seconds between two runs" value={draft.playback.repeatDelayMs / 1_000} min={0} max={MAX_SECONDS}
-            onChange={(value) => changePlayback({ repeatDelayMs: milliseconds(value) })} />
+          {!clicker && <>
+            <NumberField label="Seconds between two runs" value={draft.playback.repeatDelayMs / 1_000} min={draft.playback.runUntilStopped ? MIN_UNTIL_STOPPED_DELAY_MS / 1_000 : 0} max={MAX_SECONDS}
+              onChange={(value) => changePlayback({ repeatDelayMs: milliseconds(value) })} />
+            <label className="checkbox-field"><input type="checkbox" checked={Boolean(draft.playback.useCurrentPosition)} onChange={(event) => changePlayback({ useCurrentPosition: event.target.checked })} /> Click where my pointer is</label>
+            {conflict && <p className="field-error" role="status">{conflict}</p>}
+          </>}
         </fieldset>}
 
-        <div className="section-title"><Keyboard size={16} /> Selected step</div>
-        {!selectedStep && <div className="empty-state">Click a step to see more about it.</div>}
-        {selectedStep && (() => {
+        {!clicker && <div className="section-title"><Keyboard size={16} /> Selected step</div>}
+        {!clicker && !selectedStep && <div className="empty-state">Click a step to see more about it.</div>}
+        {!clicker && selectedStep && (() => {
           const presentation = schemaV2StepPresentation(selectedStep as SchemaV2InputStep, draft.platform);
           const macKey = (selectedStep.type === "keyDown" || selectedStep.type === "keyUp") &&
             selectedStep.key.platform === "macos" ? selectedStep.key : null;

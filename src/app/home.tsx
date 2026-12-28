@@ -43,7 +43,9 @@ export function Home() {
   const paused = Boolean(schedule?.paused && macros.some((macro) => macro.trigger.kind === "schedule"));
   const isEmpty = hydrated && !macros.length && !inactive.length;
 
-  const click = () => store.addFresh(newClicker(store.freeName("My clicker")));
+  // Only a Mac build that can play macros can click.
+  const canClick = !mac || state.candidateGate.selectedWindowPlayback;
+  const click = () => mac ? void store.createMacosClicker() : store.addFresh(newClicker(store.freeName("My clicker")));
   const record = () => void (mac ? store.createMacosMacro() : store.record(null));
   const more = <div className="r" style={isEmpty ? { justifyContent: "center" } : undefined}>
     {!mac && <button type="button" className="q" disabled={busy} onClick={() => store.addFresh(createEmptyMacro(store.freeName("New macro")))}>Build one step by step</button>}
@@ -70,10 +72,10 @@ export function Home() {
       <SkippedStarts />
       {!hydrated ? <><PageTitle>Your macros</PageTitle><p role="status">Loading your macros.</p></> : isEmpty ? <>
         <PageTitle>What should your {mac ? "Mac" : "PC"} do for you?</PageTitle>
-        <div className={`mouse${mac ? " single" : ""}`}>
-          {!mac && <button type="button" className="half lft" disabled={busy} onClick={click}><b>Click for me</b><span>Clicks one spot again and again until you stop it.</span></button>}
+        <div className={`mouse${canClick ? "" : " single"}`}>
+          {canClick && <button type="button" className="half lft" disabled={busy} onClick={click}><b>Click for me</b><span>Clicks one spot again and again until you stop it.</span></button>}
           <button type="button" className="half rgt" disabled={mac ? busy : cannotRecord} onClick={record}><b>Record what I do</b><span>Do it once. Play it back whenever you like.</span></button>
-          {!mac && <div className="wheel" aria-hidden="true" />}
+          {canClick && <div className="wheel" aria-hidden="true" />}
           <div className="palm"><div className="r" style={{ justifyContent: "center" }}>{stopKeys.split("+").map((key) => <kbd key={key}>{key}</kbd>)}</div><p>These keys together stop everything, from any app.</p></div>
         </div>
         {more}
@@ -81,7 +83,7 @@ export function Home() {
         <div className="r" style={{ justifyContent: "space-between" }}>
           <PageTitle>Your macros</PageTitle>
           <div className="r hb">
-            {!mac && <button type="button" className="go" disabled={busy} onClick={click}>Click for me</button>}
+            {canClick && <button type="button" className="go" disabled={busy} onClick={click}>Click for me</button>}
             <button type="button" className="rec" disabled={mac ? busy : cannotRecord} onClick={record}>Record what I do</button>
           </div>
         </div>

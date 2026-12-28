@@ -5,6 +5,7 @@ import { changeVariable, describeValue, enabledLoops, flowStepDetail, flowStepTi
 import { heldInputAction, type DiagnosticMacro } from "./macro-diagnostics";
 import { stepDetail, stepTitle, validateInputStep } from "./macro-utils";
 import { runConflict, runSettingsError } from "./run-settings";
+import { macRunConflict } from "./mac-clicker";
 import type { InputStep, SchemaV2InputStep, VariableValue } from "./types";
 import { parseVisualPlan, validateVisualAttachments } from "./visual-conditions";
 import type { VisualOutcome, VisualPlan, VisualRule } from "./visual-conditions";
@@ -99,6 +100,9 @@ function validatePreviewInput(macro: DiagnosticMacro, rawPlan: VisualPlan, choic
   if (!v2) {
     const error = runSettingsError(macro.playback) ?? runConflict(macro);
     if (error) throw new Error(error);
+  } else {
+    const error = macRunConflict(macro);
+    if (error) throw new Error(error);
   }
   const ids = new Set<string>();
   const allSteps: readonly Step[] = macro.steps;
@@ -138,7 +142,7 @@ function validatePreviewInput(macro: DiagnosticMacro, rawPlan: VisualPlan, choic
     const rule = rules.get(id);
     if (!rule || !hypotheticalOutcomes(rule).includes(choice)) throw new Error("Unsupported or stale hypothetical visual outcome.");
   }
-  return { plan, count: !v2 && macro.playback.runUntilStopped ? null : Math.max(1, count) };
+  return { plan, count: macro.playback.runUntilStopped ? null : Math.max(1, count) };
 }
 
 /** Potential graph reachability only: no outcomes, native readiness, or pixels are inferred. */
