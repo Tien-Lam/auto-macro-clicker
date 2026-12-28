@@ -1,0 +1,81 @@
+name: Publish Release
+
+# Publishes an installer that Windows Installer Smoke built on main and that was
+# then checked by hand. It builds nothing, so people get exactly the tested file.
+on:
+  workflow_dispatch:
+    inputs:
+      smoke_run_id:
+        description: Run ID of the Windows Installer Smoke run that built the installer
+        required: true
+        type: string
+      sha256:
+        description: SHA-256 of the installer that was tested
+        required: true
+        type: string
+      notes:
+        description: Release notes in Markdown
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: publish-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish the tested installer
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_ID: ${{ inputs.smoke_run_id }}
+      EXPECTED_SHA256: ${{ inputs.sha256 }}
+      NOTES: ${{ inputs.notes }}
+
+    steps:
+      - name: Check the build and publish it
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]] || fail "The run ID must be a number."
+          expected="${EXPECTED_SHA256,,}"
+          [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || fail "The SHA-256 must have 64 hexadecimal digits."
+          [[ -n "${NOTES//[[:space:]]/}" ]] || fail "The release notes are empty."
+
+          run="$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID")"
+          [[ "$(jq -r .path <<<"$run")" == ".github/workflows/windows-installer-smoke.yml" ]] || fail "That run is not a Windows Installer Smoke run."
+          [[ "$(jq -r .conclusion <<<"$run")" == "success" ]] || fail "That run did not pass."
+          [[ "$(jq -r .head_branch <<<"$run")" == "main" ]] || fail "That run did not build main."
+          [[ "$(jq -r .head_repository.full_name <<<"$run")" == "$GH_REPO" ]] || fail "That run belongs to another repository."
+          commit="$(jq -r .head_sha <<<"$run")"
+
+          gh run download "$RUN_ID" --name "windows-installer-smoke-$RUN_ID" --dir candidate
+          mapfile -d '' installers < <(find candidate -type f -name '*-setup.exe' -print0)
+          [[ ${#installers[@]} -eq 1 ]] || fail "Expected one installer, found ${#installers[@]}."
+          name="$(basename "${installers[0]}")"
+          [[ "$name" =~ ^Auto\ Macro\ Clicker_([0-9]+\.[0-9]+\.[0-9]+)_x64-setup\.exe$ ]] || fail "Unexpected installer name: $name"
+          version="${BASH_REMATCH[1]}"
+
+          # Windows PowerShell starts the file with a byte order mark.
+          evidence="$(sed '1s/^\xEF\xBB\xBF//' candidate/test-results/windows-installer-smoke.json)"
+          actual="$(sha256sum "${installers[0]}" | cut -d ' ' -f 1)"
+          [[ "$actual" == "$expected" ]] || fail "The installer is not the tested one. Its SHA-256 is $actual."
+          [[ "$(jq -r '.installer.sha256 | ascii_downcase' <<<"$evidence")" == "$actual" ]] || fail "The smoke test checked another installer."
+          [[ "$(jq -r .buildCommit <<<"$evidence")" == "$commit" ]] || fail "The smoke test names another commit."
+
+          tag="v$version"
+          [[ "$(gh api "repos/$GH_REPO/git/matching-refs/tags/$tag" --jq "map(select(.ref == \"refs/tags/$tag\")) | length")" == "0" ]] || fail "The tag $tag exists already."
+
+          mkdir release
+          asset="Auto.Macro.Clicker_${version}_x64-setup.exe"
+          cp "${installers[0]}" "release/$asset"
+          (cd release && sha256sum "$asset" > SHA256SUMS.txt)
+          printf '%s\n' "$NOTES" > notes.md
+          gh release create "$tag" --target "$commit" --title "Auto Macro Clicker $version" --notes-file notes.md "release/$asset" release/SHA256SUMS.txt
