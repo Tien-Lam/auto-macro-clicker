@@ -72,7 +72,7 @@ A check happens before a step and decides whether to do it, skip it, jump ahead,
 | A picture | You mark it on the screen. It is found only at the same size and rotation. |
 | A color | At one spot, or anywhere in an area. |
 | How full a bar is | For health and progress bars. |
-| Some words, or a number | Read on your PC, in English. Small text beside much larger text can be missed, and zeros with a slash, as in Consolas, can be misread. |
+| Some words, or a number | Read on your PC, in English. Small text beside much larger text can be missed, and a zero with a slash or dot is now and then misread. |
 | A remembered value | Compares what a step or another check remembered. |
 | Chance | Decides at random, with the percentage you set. |
 

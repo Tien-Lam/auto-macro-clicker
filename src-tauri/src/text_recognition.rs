@@ -7,8 +7,7 @@
 //! missing, ambiguous or visibly uncertain is an error for the caller to report,
 //! never a value to act on. That leaves about 1 wrong number in 200 accepted ones
 //! on hard test pictures, mostly in text of 13 pixels or less. Zeros with a slash
-//! or dot are cleaned first, but some are still read as 6 or 8, mostly in text of
-//! that size.
+//! or dot are cleaned first, but a few are still read as 6 or 8.
 //!
 //! An area should hold text of about one size. Small text beside much larger
 //! text is often missed, and then "the only number" may not be the only one.
@@ -1159,6 +1158,52 @@ mod tests {
         let ink: Vec<usize> = (0..clean.len()).filter(|at| clean[*at] < 200).collect();
         let marks: Vec<usize> = (550..556).chain(3050..3056).collect();
         assert!(ink == marks, "{} dark pixels", ink.len());
+    }
+
+    #[test]
+    fn the_slash_in_a_small_zero_is_erased_but_an_eight_keeps_its_bar() {
+        // Consolas at 12 pixels, as Windows draws it.
+        let zero = [
+            [0xFF, 0xDD, 0x11, 0x00, 0x06, 0xC8, 0xFF],
+            [0xF6, 0x1E, 0xA6, 0xFF, 0xDD, 0x1C, 0xE9],
+            [0xC2, 0x32, 0xF4, 0xFF, 0x9C, 0x00, 0xA6],
+            [0x9C, 0x50, 0xFF, 0x72, 0x32, 0x66, 0xA6],
+            [0x9C, 0x7A, 0x4D, 0x7E, 0xFF, 0x72, 0xA6],
+            [0xC2, 0x00, 0xA6, 0xFF, 0xFA, 0x4D, 0xA6],
+            [0xF6, 0x25, 0xC8, 0xFF, 0xC2, 0x32, 0xF4],
+            [0xFF, 0xDD, 0x11, 0x00, 0x0B, 0xE9, 0xFF],
+        ];
+        let eight = [
+            [0xFF, 0xC2, 0x00, 0x00, 0x00, 0x7E, 0xFF],
+            [0xF6, 0x2A, 0xE9, 0xFF, 0xF6, 0x2A, 0xE9],
+            [0xFA, 0x4D, 0x7E, 0xFF, 0xC2, 0x32, 0xF4],
+            [0xFF, 0xFF, 0x72, 0x00, 0x50, 0xFF, 0xFF],
+            [0xFA, 0x4D, 0x50, 0xFF, 0x72, 0x32, 0xF4],
+            [0xDD, 0x1C, 0xE9, 0xFF, 0xFA, 0x4D, 0xA6],
+            [0xDD, 0x17, 0xC8, 0xFF, 0xF6, 0x25, 0xC8],
+            [0xFF, 0x9C, 0x00, 0x00, 0x00, 0xA6, 0xFF],
+        ];
+        // The darkest pixel around the middle of a letter, `down` rows from its top.
+        let middle = |letter: [[u8; 7]; 8], down: f32, scale: u32| {
+            let mut frame = plain(47, 48, 0xFF);
+            for (y, row) in letter.iter().enumerate() {
+                for (x, level) in row.iter().enumerate() {
+                    let at = ((y + 20) * 47 + x + 20) * 4;
+                    frame.rgba[at..at + 3].fill(*level);
+                }
+            }
+            let image = Enlarged::new(&frame, 1, &[scale], &|| false).unwrap();
+            let place = |at: f32| (PADDING as f32 + (20.0 + at) * scale as f32) as usize;
+            let (x, y) = (place(3.5), place(down));
+            let near = (y - 1..=y + 1).flat_map(|y| (x - 1..=x + 1).map(move |x| (x, y)));
+            near.map(|(x, y)| image.grey[y * image.width as usize + x])
+                .min()
+                .unwrap()
+        };
+        for scale in NUMBER_SCALES {
+            assert_eq!(middle(zero, 4.0, scale), 0xFF, "scale {scale}");
+            assert!(middle(eight, 3.5, scale) < 0x40, "scale {scale}");
+        }
     }
 
     #[test]

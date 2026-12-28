@@ -5,6 +5,9 @@
 const MIN_DARKNESS: u8 = 32;
 /// Letter heights, in enlarged pixels, whose inside is worth looking at.
 const HEIGHTS: std::ops::RangeInclusive<usize> = 12..=400;
+/// The slash of a zero climbs at least 0.55 pixels per column, even in text of 12
+/// pixels. The middle bar of a small B or 8 climbs less than 0.4.
+const MIN_CLIMB: f32 = 0.45;
 
 /// Erases the mark inside every zero that has one. `grey` is dark text on white.
 /// Stops early when cancelled.
@@ -176,12 +179,16 @@ impl Shape {
         let marked = match &gaps[..] {
             // A dot or a short slash that does not touch the ring.
             [gap] => gap.pixels().any(&ink),
-            // A slash from the lower left to the upper right. In a few fonts a %
-            // passes too, which costs a refused number but gives no wrong one.
+            // A slash from the lower left to the upper right.
             [first, second] => {
                 let (a, b) = (first.middle(), second.middle());
-                let (upper, lower) = if a.1 < b.1 { (a, b) } else { (b, a) };
-                lower.0 - upper.0 > 0.12 * width as f32
+                let (upper, lower) = if a.1 < b.1 {
+                    (first, second)
+                } else {
+                    (second, first)
+                };
+                (a.0 - b.0) * (a.1 - b.1) > 0.0
+                    && climb_between(upper, lower).is_some_and(|climb| climb > MIN_CLIMB)
             }
             _ => false,
         };
@@ -197,6 +204,26 @@ impl Shape {
         }
         (x as f32 / count as f32, y as f32 / count as f32)
     }
+}
+
+/// How steeply the ink between two gaps rises to the right, in pixels per column.
+/// None when no two columns show both gaps, as in a %.
+fn climb_between(upper: &Shape, lower: &Shape) -> Option<f32> {
+    let row = |at: usize| at / upper.stride;
+    let middles: Vec<(f32, f32)> = (upper.corner % upper.stride..)
+        .take(upper.width)
+        .filter_map(|x| {
+            let above = upper.pixels().filter(|at| at % upper.stride == x).max()?;
+            let below = lower.pixels().filter(|at| at % upper.stride == x).min()?;
+            Some((x as f32, (row(above) + row(below)) as f32 / 2.0))
+        })
+        .collect();
+    let count = middles.len() as f32;
+    let x = middles.iter().map(|middle| middle.0).sum::<f32>() / count;
+    let y = middles.iter().map(|middle| middle.1).sum::<f32>() / count;
+    let spread: f32 = middles.iter().map(|middle| (middle.0 - x).powi(2)).sum();
+    let fall: f32 = middles.iter().map(|m| (m.0 - x) * (m.1 - y)).sum();
+    (middles.len() > 1).then(|| -fall / spread)
 }
 
 /// Whether the rows grow longer down to the middle and shorter after it, give or
