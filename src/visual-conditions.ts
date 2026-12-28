@@ -6,7 +6,7 @@ import type { SchemaV2TargetSpec, TargetSpec } from "./types";
 export type VisualRect = { x: number; y: number; width: number; height: number };
 export type VisualReference = { width: number; height: number; rgbaBase64: string };
 export type VisualScope = { kind: "location" | "region"; rect: VisualRect } | { kind: "window" | "screen" };
-export type VisualOutcome = { kind: "continue" | "stop" | "skip" | "exitLoop" } | { kind: "jump"; stepId: string };
+export type VisualOutcome = { kind: "continue" | "stop" | "skip" | "skipClick" | "exitLoop" } | { kind: "jump"; stepId: string };
 export type VisualRule = { id: string; beforeStepId: string; enabled: boolean; detector: Detector; onMatch: VisualOutcome; onMismatch: VisualOutcome; wait?: VisualWait; matchPosition?: MatchPosition;
   /** The variable that keeps what the check read. */
   storeAs?: string };
@@ -20,7 +20,7 @@ export function parseOutcome(value: unknown): asserts value is VisualOutcome {
   if (!value || typeof value !== "object") throw new Error("Invalid visual outcome");
   const kind = (value as Record<string, unknown>).kind;
   exact(value, kind === "jump" ? ["kind", "stepId"] : ["kind"]);
-  if (kind === "jump") id(value.stepId); else if (!["continue", "stop", "skip", "exitLoop"].includes(String(kind))) throw new Error("Unsupported visual outcome");
+  if (kind === "jump") id(value.stepId); else if (!["continue", "stop", "skip", "skipClick", "exitLoop"].includes(String(kind))) throw new Error("Unsupported visual outcome");
 }
 /** Reads version 1, as written by 1.1.0, and version 2, which puts each kind's fields under `detector`. */
 export function parseVisualPlan(value: unknown): VisualPlan {
@@ -40,22 +40,22 @@ export function parseVisualPlan(value: unknown): VisualPlan {
     if (detectorKinds[detector.kind].windowsOnly && platform !== "windows") throw new Error("Conditions that read text need Windows");
     const parsed: VisualRule = { id: rule.id, beforeStepId: rule.beforeStepId, enabled: rule.enabled, detector, onMatch: rule.onMatch, onMismatch: rule.onMismatch,
       ...("wait" in rule ? { wait: parseWait(rule.wait) } : {}), ...("matchPosition" in rule ? { matchPosition: parseMatchPosition(rule.matchPosition) } : {}), ...("storeAs" in rule ? { storeAs: rule.storeAs as string } : {}) };
-    if (version === 1 && leavesLoop(parsed)) throw new Error("Unsupported visual outcome");
+    if (version === 1 && hasVersion2Outcome(parsed)) throw new Error("Unsupported visual outcome");
     validateConditionAction(parsed, platform as VisualKey["platform"]);
     return parsed;
   });
   return { schemaVersion: 2, key: value.key, rules } as VisualPlan;
 }
 
-const leavesLoop = (rule: VisualRule) => conditionOutcomes(rule).some(({ kind }) => kind === "exitLoop");
-/** Loops and variables exist only in macros that this app plays on Windows. */
-export function usesLoopOrVariable(rule: VisualRule): boolean {
-  return rule.detector.kind === "variable" || rule.storeAs !== undefined || leavesLoop(rule);
+const hasVersion2Outcome = (rule: VisualRule) => conditionOutcomes(rule).some(({ kind }) => kind === "exitLoop" || kind === "skipClick");
+/** Loops, variables and skipping a whole click exist only in macros that this app plays on Windows. */
+export function needsWindowsPlayback(rule: VisualRule): boolean {
+  return rule.detector.kind === "variable" || rule.storeAs !== undefined || hasVersion2Outcome(rule);
 }
 
 /** The saved and exported form. Version 1 whenever it can hold the plan, so that 1.1.0 can still read it. */
 export function storedVisualPlan(plan: VisualPlan): unknown {
-  if (plan.rules.some((rule) => rule.detector.kind !== "image" || rule.wait || rule.matchPosition || usesLoopOrVariable(rule))) return plan;
+  if (plan.rules.some((rule) => rule.detector.kind !== "image" || rule.wait || rule.matchPosition || needsWindowsPlayback(rule))) return plan;
   return { schemaVersion: 1, key: plan.key, rules: plan.rules.map(({ detector, onMatch, onMismatch, ...rule }) => {
     const { kind: _, ...image } = detector;
     return { ...rule, ...image, onMatch, onMismatch };

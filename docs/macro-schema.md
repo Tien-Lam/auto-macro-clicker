@@ -120,7 +120,8 @@ press, the rest of the click uses the same place: every pointer action until tha
 is released, and a double-click's next press: the same button within 500 ms by the macro's
 timings, staying within 4 pixels of the recorded position. A place that is not on any display is
 refused. On Windows, when a rule with either field skips a button press, that same rest of the click
-is skipped too; other rules skip only the attached action. The
+is skipped too. In other rules `skip` leaves out only the attached action, as in 1.1.0, so the release
+is still sent; `skipClick` leaves out the rest of the click with any rule. The
 target window and the place are checked immediately before each action.
 
 `storeAs` needs a kind that reads something: `pixel` keeps the color as text, `text` keeps
@@ -138,8 +139,11 @@ enabled step or rule must set the variable, or the macro does not start.
 The outcome `exitLoop` goes on after the innermost loop around the attached step. On a loop
 end this makes the loop repeat until the condition matches. Skipping a loop start skips the
 whole loop, and skipping a loop end does not go back. A branch may leave loops, but may not
-lead into one from outside; the loop start itself is allowed. `storeAs`, `variable` and
-`exitLoop` are version 2 only and need the Windows platform.
+lead into one from outside; the loop start itself is allowed.
+
+The outcome `skipClick` skips a button press with the rest of its click, as described for
+`matchPosition`. On any other step it is the same as `skip`. `storeAs`, `variable`, `exitLoop` and
+`skipClick` are version 2 only and need the Windows platform. 1.3.0 and older refuse `skipClick`.
 
 An image rule contains one opaque RGBA reference (base64, at most 262,144 pixels),
 a similarity threshold from 1–100 and a search scope. Every rule has match and

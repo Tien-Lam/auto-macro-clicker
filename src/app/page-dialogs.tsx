@@ -60,7 +60,7 @@ function CheckKinds({ at }: { at: number }) {
   const step = macro.steps[at];
   const access = { target: { platform: "windows" as const, target: macro.target }, generation: state.emergency.generation };
   function add(detector: VisualRule["detector"]) {
-    const rule: VisualRule = { id: crypto.randomUUID(), beforeStepId: step.id, enabled: step.enabled, detector, ...(step.type === "loopEnd" ? { onMatch: { kind: "exitLoop" }, onMismatch: { kind: "continue" } } : { onMatch: { kind: "continue" }, onMismatch: { kind: "skip" } }) };
+    const rule: VisualRule = { id: crypto.randomUUID(), beforeStepId: step.id, enabled: step.enabled, detector, ...(step.type === "loopEnd" ? { onMatch: { kind: "exitLoop" }, onMismatch: { kind: "continue" } } : { onMatch: { kind: "continue" }, onMismatch: { kind: step.type === "mouseDown" ? "skipClick" : "skip" } }) };
     if (edit({ plan: withRule(plan, rule) }, "Check added")) select({ kind: "check", id: step.id }, { reveal: true, focus: true });
   }
   async function choose(kind: DetectorKind) {

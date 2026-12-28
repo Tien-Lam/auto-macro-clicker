@@ -1,6 +1,6 @@
 import { useId, useMemo, useState } from "react";
 import type { ReactNode } from "react";
-import { MAX_MATCH_OFFSET, MAX_WAIT_MS, MIN_WAIT_INTERVAL_MS, usesMatchedPlace, withMatchPosition, withWait } from "../condition-action";
+import { mapConditionOutcomes, MAX_MATCH_OFFSET, MAX_WAIT_MS, MIN_WAIT_INTERVAL_MS, skipsWholeClick, usesMatchedPlace, withMatchPosition, withWait } from "../condition-action";
 import { describeDetection, detectorKinds, type Detection, type Detector } from "../detectors";
 import type { BarDetector } from "../detectors/bar";
 import type { ImageDetector } from "../detectors/image";
@@ -43,11 +43,14 @@ export function captureReference(rect: VisualRect, { target, generation }: Acces
 
 /** Everything about one check, in the order in which people think of it: what, where, how patient, and then what. */
 export function CheckFields(props: CheckFieldsProps) {
-  const { rule, steps, target, generation, names, onChange } = props;
+  const { rule, steps, target, generation, names } = props;
   const { detector, wait, matchPosition } = rule;
   const windows = target.platform === "windows";
   const info = detectorKinds[detector.kind];
   const at = steps.findIndex((step) => step.id === rule.beforeStepId);
+  // Without the wait or the place, a plain skip would leave the release of the click behind.
+  const onChange: CheckFieldsProps["onChange"] = (next, field) => props.onChange(windows && steps[at]?.type === "mouseDown"
+    ? mapConditionOutcomes(next, (outcome) => skipsWholeClick(rule, outcome) && !skipsWholeClick(next, outcome) ? { kind: "skipClick" } : outcome) : next, field);
   const change = (next: Detector, field: string) => onChange({ ...rule, detector: next }, field);
   const access = { target, generation };
   const canUsePlace = windows && info.reportsPlace && wait?.until !== "noMatch" && at >= 0 && usesMatchedPlace(steps[at].type);
@@ -77,7 +80,7 @@ export function CheckFields(props: CheckFieldsProps) {
     <h3>Then</h3>
     {checkExits(rule).map(({ field, label, outcome }) => field === "onMatch" && matchPosition
       ? <p key={field} className="mut">{label}: click right there.</p>
-      : <OutcomeFields key={field} {...props} at={at} field={field} label={label} outcome={outcome} />)}
+      : <OutcomeFields key={field} {...props} onChange={onChange} at={at} field={field} label={label} outcome={outcome} />)}
     {info.usesScreen && <p className="mut">If the screen can’t be read at all, the macro stops.</p>}
 
     {(canUsePlace || matchPosition) && <Toggle label="Click exactly where it was found" on={Boolean(matchPosition)} onChange={(on) => onChange(withMatchPosition(rule, on ? { offsetX: 0, offsetY: 0 } : null), "place")}
@@ -94,7 +97,7 @@ export function CheckFields(props: CheckFieldsProps) {
   </>;
 }
 
-function OutcomeFields({ rule, steps, nameOf, at, field, label, outcome, onChange }: CheckFieldsProps & { at: number; field: OutcomeField; label: string; outcome: VisualOutcome }) {
+function OutcomeFields({ rule, steps, nameOf, target, at, field, label, outcome, onChange }: CheckFieldsProps & { at: number; field: OutcomeField; label: string; outcome: VisualOutcome }) {
   const change = (next: VisualOutcome) => onChange(field === "onTimeout" ? { ...rule, wait: { ...rule.wait!, onTimeout: next } } : { ...rule, [field]: next }, field);
   const reachable = at < 0 ? [] : jumpTargets(steps, at);
   const indexOf = (id: string) => steps.findIndex((step) => step.id === id);
@@ -103,11 +106,19 @@ function OutcomeFields({ rule, steps, nameOf, at, field, label, outcome, onChang
   const jump = outcome.kind === "jump" ? outcome.stepId : null;
   const chosen = jump === null ? -1 : indexOf(jump);
   if (chosen >= 0 && !nearby.some(({ id }) => id === jump)) nearby.push(steps[chosen]);
+  // A press is only half of a click. Skipping it alone is offered where nothing else works, and kept where a macro has it.
+  const press = steps[at]?.type === "mouseDown";
+  const pressOnly = press && (target.platform !== "windows" || (outcome.kind === "skip" && !skipsWholeClick(rule, outcome)));
+  const skips = [
+    ...(press && target.platform === "windows" ? [{ value: "skipClick" as const, label: "Skip the whole click" }] : []),
+    ...(pressOnly ? [{ value: "skip" as const, label: "Skip only the press" }] : press ? [] : [{ value: "skip" as const, label: "Skip this step" }]),
+  ];
+  const kind = outcome.kind === "skip" || outcome.kind === "skipClick" ? (press && !pressOnly ? "skipClick" : "skip") : outcome.kind;
   const inRepeat = at >= 0 && enclosingLoopEnd(steps, at) !== null;
   return <>
-    <Chips label={label} value={outcome.kind} onChange={(kind) => change(kind === "jump" ? { kind, stepId: (nearby[1] ?? nearby[0] ?? reachable[0]).id } : { kind })}
+    <Chips label={label} value={kind} help={kind === "skip" && pressOnly ? "The button is still let go later, without having been pressed." : undefined} onChange={(kind) => change(kind === "jump" ? { kind, stepId: (nearby[1] ?? nearby[0] ?? reachable[0]).id } : { kind })}
       choices={[
-        ...(rule.matchPosition ? [] : [{ value: "continue" as const, label: "Do this step" }]), { value: "skip", label: "Skip this step" },
+        ...(rule.matchPosition ? [] : [{ value: "continue" as const, label: "Do this step" }]), ...skips,
         ...(reachable.length || jump ? [{ value: "jump" as const, label: "Jump ahead" }] : []), { value: "stop", label: "Stop the macro" },
         ...(inRepeat || outcome.kind === "exitLoop" ? [{ value: "exitLoop" as const, label: "Leave the repeat" }] : []),
       ]} />

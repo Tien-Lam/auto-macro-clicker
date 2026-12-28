@@ -999,9 +999,9 @@ fn validate(raw: &str) -> Result<Bundle> {
                 .visual_conditions
                 .rules
                 .iter()
-                .any(|rule| rule.match_position.is_some() || rule.uses_loop_or_variable())
+                .any(|rule| rule.match_position.is_some() || rule.needs_windows_playback())
         {
-            bail!("only a Windows version 1 macro can use the matched place, loops or variables");
+            bail!("only a Windows version 1 macro can use the matched place, loops, variables or whole-click skips");
         }
         if let Some(profile) = version_1 {
             entry

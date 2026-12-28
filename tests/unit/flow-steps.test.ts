@@ -186,9 +186,11 @@ describe("saved forms", () => {
     expect(storedVisualPlan(plan(image))).toMatchObject({ schemaVersion: 1 });
     const leaves = { ...image, onMismatch: { kind: "exitLoop" as const } };
     expect(storedVisualPlan(plan(leaves))).toMatchObject({ schemaVersion: 2 });
+    const skips = { ...image, onMismatch: { kind: "skipClick" as const } };
+    expect(storedVisualPlan(plan(skips))).toMatchObject({ schemaVersion: 2 });
     const old = storedVisualPlan(plan(image)) as { rules: object[] };
-    expect(() => parseVisualPlan({ ...old, rules: [{ ...old.rules[0], onMismatch: { kind: "exitLoop" } }] })).toThrow();
-    for (const item of [leaves, bar("a"), rule("a", "equal", 1, { kind: "stop" })]) {
+    for (const kind of ["exitLoop", "skipClick"]) expect(() => parseVisualPlan({ ...old, rules: [{ ...old.rules[0], onMismatch: { kind } }] })).toThrow();
+    for (const item of [leaves, skips, bar("a"), rule("a", "equal", 1, { kind: "stop" })]) {
       expect(parseVisualPlan(plan(item)).rules).toEqual([item]);
       expect(() => parseVisualPlan({ ...plan(item), key: { platform: "macos", macroId: "m" } })).toThrow("Windows only");
     }

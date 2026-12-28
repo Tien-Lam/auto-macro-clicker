@@ -1,4 +1,4 @@
-import { clickEnd, conditionOutcomes, describeMatchPosition, type MatchPosition } from "./condition-action";
+import { clickEnd, conditionOutcomes, describeMatchPosition, skipsWholeClick, type MatchPosition } from "./condition-action";
 import { isCombinedStep, pressedInput, waitsInsideStepMs } from "./combined-steps";
 import { compareVariable, describeVariableCheck } from "./detectors/variable";
 import { changeVariable, describeValue, enabledLoops, flowStepDetail, flowStepTitle, isFlowStep, isInsideLoop, LOOP_PASS_PAUSE_MS, loopProblem, plannedDelayMs, type StepLoop } from "./flow-steps";
@@ -159,7 +159,7 @@ function unreachableActions(steps: readonly { step: Step; index: number }[], rul
     if (!rule) { go(); continue; }
     for (const outcome of conditionOutcomes(rule)) {
       if (outcome.kind === "continue") go();
-      if (outcome.kind === "skip") queue.push((starts.get(index)?.end ?? index) + 1);
+      if (outcome.kind === "skip" || outcome.kind === "skipClick") queue.push((starts.get(index)?.end ?? index) + 1);
       if (outcome.kind === "exitLoop") queue.push(loops.find((loop) => isInsideLoop(loop, index))!.end + 1);
       if (outcome.kind === "jump") queue.push(positions.get(outcome.stepId)!);
     }
@@ -284,10 +284,10 @@ export function simulateMacroPreview(macro: DiagnosticMacro, rawPlan: VisualPlan
         if (choice === "match" && rule.matchPosition) position = rule.matchPosition;
         if (rule.storeAs !== undefined) variables.set(rule.storeAs, null);
         const result = compared && current !== null ? `${describeVariableCheck(compared)}: ${choice}, because it is ${describeValue(current!)}` : `Hypothetical ${choice}${waited}`;
-        emit("condition", `${result}: ${outcome.kind === "exitLoop" ? "leave the loop" : outcome.kind}${outcome.kind === "jump" ? ` to step ${steps[positions.get(outcome.stepId)!].index + 1}` : ""}`, elapsed, at, rule.id);
+        emit("condition", `${result}: ${outcome.kind === "exitLoop" ? "leave the loop" : outcome.kind === "skipClick" ? "skip the whole click" : outcome.kind}${outcome.kind === "jump" ? ` to step ${steps[positions.get(outcome.stepId)!].index + 1}` : ""}`, elapsed, at, rule.id);
         if (outcome.kind === "stop") return finish("conditionStop", "Hypothetical visual outcome stops the macro before its attached action.");
-        if (outcome.kind === "skip") {
-          const end = rule.wait || rule.matchPosition ? clickEnd(enabledSteps, cursor, (id) => rules.has(id), stepTime) : undefined;
+        if (outcome.kind === "skip" || outcome.kind === "skipClick") {
+          const end = skipsWholeClick(rule, outcome) ? clickEnd(enabledSteps, cursor, (id) => rules.has(id), stepTime) : undefined;
           if (end !== undefined) click = { press: cursor, position: null, end };
           // Skipping a loop start skips its loop.
           cursor = (loopStarts.get(cursor)?.end ?? cursor) + 1; continue;

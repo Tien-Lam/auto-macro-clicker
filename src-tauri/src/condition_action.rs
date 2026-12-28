@@ -213,9 +213,11 @@ impl Rule {
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Decision, String> {
         let started = Instant::now();
-        // 1.1.0 conditions keep skipping only the attached action.
+        // A plain `skip`, as 1.1.0 saved it, keeps skipping only the attached action.
         let decided = |outcome: &Outcome| Decision {
-            skip_whole_click: self.wait.is_some() || self.match_position.is_some(),
+            skip_whole_click: self.wait.is_some()
+                || self.match_position.is_some()
+                || *outcome == Outcome::SkipClick {},
             ..outcome.clone().into()
         };
         let mut gone_once = false;

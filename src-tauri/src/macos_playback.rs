@@ -496,6 +496,9 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
                         crate::visual::Outcome::ExitLoop {} => {
                             return Err("macOS playback has no loops to leave".into())
                         }
+                        crate::visual::Outcome::SkipClick {} => {
+                            return Err("macOS playback cannot skip a whole click".into())
+                        }
                         crate::visual::Outcome::Skip {} => {
                             cursor += 1;
                             continue;
