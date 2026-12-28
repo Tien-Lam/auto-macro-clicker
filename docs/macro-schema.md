@@ -80,8 +80,8 @@ of several numbers; without it the area must show exactly one. `decimalMark` is 
 number is read at two sizes, and is unreadable, never a mismatch, when the two
 differ or when it is missing, split or doubtful. A misread that looks the same
 at both sizes is not noticed; this is most likely with text of 13 pixels or less.
-Fonts that draw a slash through the zero, such as Consolas, are often misread or
-refused at 12 to 14 pixels.
+Zeros with a slash or dot, as in Consolas, are cleaned before reading, but are
+still refused or misread more often than plain ones.
 
 An entry, condition export, bundle entry or unsaved recovery draft that uses only
 image rules is still written as version 1, so 1.1.0 can read it. Anything else is written as version 2,
