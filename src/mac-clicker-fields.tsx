@@ -39,14 +39,14 @@ export function MacClickerFields({ clicker, disabled, resetToken, onChange, onEr
     <Chips label="Mouse button" value={clicker.button} disabled={disabled} choices={[{ value: "left", label: "Left" }, { value: "right", label: "Right" }, { value: "middle", label: "Middle" }]} onChange={(button) => onChange({ button })} />
     {clicker.button === "right" && <p className="mut">If a right-click opens a menu, the run ends, because the menu covers the window.</p>}
     <Chips label="How often" value={intervalMs} disabled={disabled} choices={[{ value: 100, label: "10 times a second" }, { value: 1_000, label: "Once a second" }, { value: 5_000, label: "Every 5 seconds" }, { value: 60_000, label: "Every minute" }]} onChange={(next) => onChange({ intervalMs: next })} />
-    <SecondsField label="Or every … seconds" min={MIN_CLICK_INTERVAL_MS} value={intervalMs} disabled={disabled} onChange={(next) => onChange({ intervalMs: next })} help="Each click is checked first, so very short times run slower." />
+    <SecondsField label="Or every … seconds" min={MIN_CLICK_INTERVAL_MS} value={intervalMs} disabled={disabled} onChange={(next) => onChange({ intervalMs: next })} help="Each click is checked first, so it can’t go much faster than 20 times a second." />
     <Chips label="Where" value={choosing ? false : atPointer} disabled={disabled} choices={[{ value: true, label: "Where my pointer is" }, { value: false, label: "Always the same spot" }]}
       onChange={(pointer) => { if (pointer) { setLeft(null); onChange({ atPointer: true }); } else setLeft(PLACE_COUNTDOWN_S); }} />
     {choosing ? <div className="button-row">
       <p role="status">Point at the spot and keep the mouse there. It is taken in {left} {left === 1 ? "second" : "seconds"}.</p>
       <button type="button" className="secondary-button" onClick={() => setLeft(null)}>Cancel</button>
     </div> : atPointer
-      ? <p className="mut">After you press Run, move the pointer onto the window you chose. The clicks start once it is there, wait while the mouse moves, and end when it leaves the window.</p>
+      ? <p className="mut">After you press Run, move the pointer onto the window you chose. The clicks start once it is there, go where the pointer goes, and end when it leaves the window. They can skip a moment while the mouse moves quickly.</p>
       : <>
         <div className="button-row">
           <p>The spot is {Math.round(place.x)} across and {Math.round(place.y)} down.</p>

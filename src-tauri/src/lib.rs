@@ -165,6 +165,7 @@ pub mod native_test {
                 crate::macos_playback::PlaybackControl {
                     pause_epoch: Arc::new(AtomicU64::new(0)),
                     visual_pause: None,
+                    show_waiting: Arc::new(|_| {}),
                     expected_generation,
                     generation,
                     cancelled,

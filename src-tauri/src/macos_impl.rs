@@ -3572,6 +3572,10 @@ mod native_scaffolding {
             current_display_topology()
         }
 
+        pub(crate) fn this_app_is_active(&self) -> bool {
+            NSRunningApplication::currentApplication().isActive()
+        }
+
         pub(crate) fn current_playback_cursor(&self) -> Result<(f64, f64), String> {
             current_cursor_point()
         }
