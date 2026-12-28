@@ -13,6 +13,10 @@ export function RecoveryNotes() {
   const { recovery, store } = useApp();
   const groups = new Map<string, RecoveryEntry[]>();
   for (const entry of recovery.pending) groups.set(entry.sourceId, [...(groups.get(entry.sourceId) ?? []), entry]);
+  const throwAway = (entries: RecoveryEntry[], name: string) => {
+    entries.forEach(({ id }) => recovery.discard(id));
+    store.say(`The unsaved change to ${quoted(name)} was thrown away.`, { label: "Undo", run: () => recovery.offerAgain(entries) });
+  };
   const conflicts = [...recovery.active.values()].filter(({ conflict }) => conflict);
   return <>
     {recovery.warning && <p className="note" role="alert">{recovery.warning}</p>}
@@ -21,13 +25,13 @@ export function RecoveryNotes() {
       return <section key={sourceId} className="note ok" aria-label={`Unsaved change to ${name}`}>
         <p><b>{plural(entries.length, "change")} to {quoted(name)} {entries.length === 1 ? "was" : "were"} not saved</b> ({entries.map(({ kind }) => KINDS[kind]).join(", ")}). The app was shut down in the middle. Bringing it back does not start anything.</p>
         <button type="button" className="b" disabled={store.locked} onClick={() => void (async () => { for (const { id } of entries) await recovery.restore(id); })()}>Bring it back</button>
-        <button type="button" className="q" onClick={() => entries.forEach(({ id }) => recovery.discard(id))}>Throw it away</button>
+        <button type="button" className="q" onClick={() => throwAway(entries, name)}>Throw it away</button>
       </section>;
     })}
     {conflicts.map(({ entry, conflict }) => <section key={entry.id} className="note" role="alert">
       <p><b>A change to {quoted(entry.label)} can’t be put back.</b> {conflict} You can still save it to a file.</p>
       <button type="button" className="b" onClick={() => exportDraft(entry)}>Export it</button>
-      <button type="button" className="q" onClick={() => recovery.discard(entry.id)}>Throw it away</button>
+      <button type="button" className="q" onClick={() => throwAway([entry], entry.label)}>Throw it away</button>
     </section>)}
   </>;
 }

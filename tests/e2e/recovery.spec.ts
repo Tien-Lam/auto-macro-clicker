@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { button, download, macro, openMacro, openWith, storedChecks, storedMacro, wait } from "./helpers";
+import { button, download, macro, openMacro, openWith, storedChecks, storedMacro, toast, wait } from "./helpers";
 
 const KEY = "auto-macro-clicker-session-recovery";
 const kept = (page: Page) => page.evaluate((key) => (JSON.parse(localStorage.getItem(key) ?? '{"entries":[]}').entries as { kind: string }[]).map(({ kind }) => kind).sort(), KEY);
@@ -48,6 +48,11 @@ test("a change that was not saved can be thrown away", async ({ page }) => {
   await crashAfter(page, () => shorten(page), ["timeline"]);
   await note(page).getByRole("button", { name: "Throw it away" }).click();
   await expect(note(page)).toHaveCount(0);
+  await expect.poll(() => kept(page)).toEqual([]);
+  await toast(page).getByRole("button", { name: "Undo" }).click();
+  await expect(note(page)).toBeVisible();
+  await expect.poll(() => kept(page)).toEqual(["timeline"]);
+  await note(page).getByRole("button", { name: "Throw it away" }).click();
   await expect.poll(() => kept(page)).toEqual([]);
   await openMacro(page, "Two waits");
   await expect(page.locator("#step-one")).toContainText("Wait 1 second");

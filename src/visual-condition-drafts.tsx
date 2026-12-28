@@ -33,6 +33,9 @@ const emptyDraft = (): VisualDraft => ({
   busy: false, error: "", status: "", dirty: false, sourcePlan: null, sourceRevision: "",
 });
 
+const samePlan = (one: VisualPlan | null, other: VisualPlan | null) =>
+  one !== null && other !== null && recoverySourceRevision(one) === recoverySourceRevision(other);
+
 /** Session-owned drafts survive workspace unmounts, but never implicitly save. */
 export function VisualConditionsDraftProvider({ children }: { children: ReactNode }) {
   const recovery = useSessionRecovery();
@@ -40,12 +43,15 @@ export function VisualConditionsDraftProvider({ children }: { children: ReactNod
   const appliedEpochs = useRef(new Map<string, number>());
   const [drafts, setDrafts] = useState<ReadonlyMap<string, VisualDraft>>(() => new Map());
   const loaded = useRef(new Set<string>());
+  const captured = useRef(new Set<string>());
   const update = useCallback((key: VisualKey, change: DraftChange) => {
     const id = draftKey(key);
     setDrafts((current) => {
       const draft = current.get(id) ?? emptyDraft();
+      const changed = typeof change === "function" ? change(draft) : { ...draft, ...change };
       const next = new Map(current);
-      next.set(id, typeof change === "function" ? change(draft) : { ...draft, ...change });
+      // Adding a check and removing it again leaves nothing to save.
+      next.set(id, changed.dirty && samePlan(changed.plan, changed.sourcePlan) ? { ...changed, dirty: false } : changed);
       return next;
     });
   }, []);
@@ -78,7 +84,7 @@ export function VisualConditionsDraftProvider({ children }: { children: ReactNod
       if (platform !== "windows" && platform !== "macos") continue;
       const key = { platform, macroId } as VisualKey;
       update(key, (draft) => ({ ...draft, plan: draft.sourcePlan ? structuredClone(draft.sourcePlan) : null,
-        dirty: false, busy: false, error: "", status: "Recovered draft discarded; saved conditions unchanged.", ruleId: draft.sourcePlan?.rules[0]?.id ?? "" }));
+        dirty: false, busy: false, error: "", status: "The unsaved checks were thrown away. The saved ones are as they were.", ruleId: draft.sourcePlan?.rules[0]?.id ?? "" }));
     }
     for (const { entry, restored, conflict } of recovery.active.values()) {
       // The store of the app looks after Windows macros.
@@ -86,19 +92,25 @@ export function VisualConditionsDraftProvider({ children }: { children: ReactNod
       appliedRecovery.current.add(entry.id);
       appliedEpochs.current.set(entry.id, recovery.revision(entry.id));
       loaded.current.add(draftKey(entry.draft.plan.key));
-      update(entry.draft.plan.key, { ...entry.draft, sourcePlan: entry.sourcePlan, sourceRevision: entry.sourceRevision, dirty: true, busy: false, error: "", status: "Recovered unsaved conditions. Save explicitly to use them during playback." });
+      update(entry.draft.plan.key, { ...entry.draft, sourcePlan: entry.sourcePlan, sourceRevision: entry.sourceRevision, dirty: true, busy: false, error: "", status: "Your checks are back." });
     }
   }, [recovery.active, recovery.revision, update]);
   useEffect(() => {
     for (const draft of drafts.values()) {
       if (draft.plan) recovery.protect(`visual:${draft.plan.key.platform}:${draft.plan.key.macroId}`, draft.busy || draft.dirty);
+      if (draft.plan && !draft.dirty) {
+        const id = `visual:${draft.plan.key.platform}:${draft.plan.key.macroId}`;
+        // Only what was kept from here: a change just brought back is not in this draft yet.
+        if (captured.current.delete(id)) recovery.remove(id);
+      }
       if (!draft.dirty || !draft.plan || !draft.sourcePlan || !draft.sourceRevision) continue;
       const key = draft.plan.key;
+      captured.current.add(`visual:${key.platform}:${key.macroId}`);
       recovery.capture({ id: `visual:${key.platform}:${key.macroId}`, kind: "visual", sourceId: key.macroId, sourceRevision: draft.sourceRevision,
         label: `${key.platform} macro ${key.macroId}`, sourcePlan: draft.sourcePlan,
         draft: { plan: draft.plan, ruleId: draft.ruleId, area: draft.area } });
     }
-  }, [drafts, recovery.capture, recovery.protect]);
+  }, [drafts, recovery.capture, recovery.protect, recovery.remove]);
   const session = useMemo(() => ({ drafts, load, update, revision: recovery.revision }), [drafts, load, update, recovery.revision]);
   return <DraftContext.Provider value={session}>{children}</DraftContext.Provider>;
 }

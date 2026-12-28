@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { analyzeMacroDiagnostics, formatDiagnosticDuration } from "../../src/macro-diagnostics";
-import { MacroDiagnosticsPanel } from "../../src/macro-diagnostics-panel";
+import { macFindings, MacProblemsPanel } from "../../src/mac-review-panels";
 import { createEmptyMacro, createInputStep } from "../../src/macro-utils";
 import { schemaV2JsonSafeU64, schemaV2U16, schemaV2U32 } from "../../src/types";
 import type { InputStep, InspectedSchemaV2MacroProfile, MacroProfile } from "../../src/types";
@@ -154,16 +154,17 @@ describe("static macro diagnostics", () => {
     expect(formatDiagnosticDuration(60_001)).toBe("1 min 0.001 s");
   });
 
-  it("renders an accessible native disclosure, advisory wording, and step navigation", () => {
-    const macro = profile(key("keyUp", "up"));
-    const html = renderToStaticMarkup(createElement(MacroDiagnosticsPanel, { macro, onSelectStep: () => {} }));
-    expect(html).toContain("<details");
-    expect(html).toContain("<summary>Pre-run diagnostics (1)</summary>");
-    expect(html).toContain("do not verify permissions");
-    expect(html).toContain("type=\"button\"");
+  it("tells a Mac user in plain words what looks wrong", () => {
+    const macro = macosProfile();
+    const [down, up] = macro.steps;
+    const again = { ...down, id: "again" };
+    expect(macFindings({ ...macro, steps: [up, down, again] })).toEqual([
+      { stepId: "up", stepIndex: 0, text: "A is let go, but nothing holds it down before." },
+      { stepId: "down", stepIndex: 1, text: "A is still held down at the end." },
+    ]);
+    const html = renderToStaticMarkup(createElement(MacProblemsPanel, { macro: { ...macro, steps: [up] }, onSelectStep: () => {} }));
+    expect(html).toContain("<summary>Things to look at (1)</summary>");
     expect(html).toContain("Show step 1");
     expect(html).not.toContain("role=\"alert\"");
-    const readOnly = renderToStaticMarkup(createElement(MacroDiagnosticsPanel, { macro }));
-    expect(readOnly).not.toContain("Show step");
   });
 });

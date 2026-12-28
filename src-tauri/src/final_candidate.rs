@@ -232,7 +232,7 @@ impl FinalCandidateRuntime {
                     let _ = app.emit("playback:state", status);
                 }
                 if let Err(error) = result {
-                    let _ = app.emit("error", error);
+                    let _ = app.emit("error", crate::mac_words::run_error(error));
                 }
             })
             .map_err(|error| format!("failed to start Final Phase candidate playback: {error}"))?;
