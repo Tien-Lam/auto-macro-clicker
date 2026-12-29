@@ -25,7 +25,7 @@ export function MacRoom({ macro }: { macro: InactiveSchemaV2MacroSummary }) {
         onSaved={(previousKey, summary) => { store.macosMacroSaved(previousKey, summary); library.moveMetadata(libraryEntryKey({ kind: "inactive", storageKey: previousKey }), libraryEntryKey({ kind: "inactive", storageKey: summary.storageKey })); }}
         onDelete={async () => { await store.removeMacosMacro(macro); }}
         onRetryNativeStatus={() => void store.checkNative()} onRequestCapability={store.requestCapability} onOpenCapabilitySettings={store.openCapabilitySettings}
-        onStatus={say} onError={store.fail} />
+        onBegin={() => store.closeError()} onStatus={say} onError={store.fail} />
     </div>
   </div>;
 }

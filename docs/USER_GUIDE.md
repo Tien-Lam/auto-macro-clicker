@@ -135,7 +135,7 @@ What works:
 - Copy, paste, duplicate, undo and change waits. Set the number of runs, a start delay and a pause between runs.
 - **Things to look at** lists steps that look wrong, and **Walk through** shows what one run would do, without clicking or typing.
 - Check for a picture, a color, how full a bar is, or chance. This needs Screen Recording. Areas are typed as numbers.
-- `Control+Option+Escape` stops everything.
+- `Control+Option+Escape` stops everything. With Stage Manager on, a run moves this app aside, so these keys are the quickest way to stop.
 
 What is different:
 

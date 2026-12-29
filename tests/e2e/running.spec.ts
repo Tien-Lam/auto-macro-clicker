@@ -141,10 +141,18 @@ test("the stop keys end a run", async ({ page }) => {
   await expect(button(page, "Start Demo text click")).toBeEnabled();
 });
 
+for (const [what, query] of [["waking the computer", "1"], ["typing a password", "password"]]) test(`${what} while nothing runs shows no error`, async ({ page }) => {
+  await open(page, `?mockWakeWhileIdle=${query}`);
+  await page.waitForTimeout(700);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await button(page, "Start Demo text click").click();
+  await expect(strip(page)).toContainText("Demo text click is running");
+});
+
 test("a safety stop is explained, and nothing goes on by itself", async ({ page }) => {
   await open(page, "?mockPlatformSafetyStopDuringPlayback=1&mockRunStepMs=2000");
   await button(page, "Start Demo text click").click();
-  await expect(page.getByRole("alert")).toContainText("Everything was stopped to be safe: the active GUI session resigned");
+  await expect(page.getByRole("alert")).toContainText("Everything was stopped to be safe: another user signed in, or the screen was locked");
   await page.waitForTimeout(200);
   await expect(button(page, "Start Demo text click")).toBeEnabled();
   await button(page, "Start Demo text click").click();

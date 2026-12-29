@@ -154,7 +154,7 @@ test("an interrupted recording waits to be kept or thrown away", async ({ page }
 test("a safety stop while recording is explained, and recording can start again", async ({ page }) => {
   await open(page, "?mockPlatformSafetyStopDuringRecording=1");
   await button(page, "Record what I do").click();
-  await expect(page.getByRole("alert")).toContainText("Everything was stopped to be safe: the active GUI session resigned");
+  await expect(page.getByRole("alert")).toContainText("Everything was stopped to be safe: another user signed in, or the screen was locked");
   await expect(strip(page)).toHaveCount(0);
   await expect(button(page, "Record what I do")).toBeEnabled();
 });

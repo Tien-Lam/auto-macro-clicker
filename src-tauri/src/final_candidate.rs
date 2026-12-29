@@ -208,6 +208,7 @@ impl FinalCandidateRuntime {
         let join = std::thread::Builder::new()
             .name("amc-final-candidate-playback".into())
             .spawn(move || {
+                let (stopped, generation_now) = (cancelled.clone(), generation.clone());
                 let result = core.execute_with_visual(
                     &profile,
                     PlaybackControl {
@@ -234,7 +235,12 @@ impl FinalCandidateRuntime {
                     let _ = app.emit("playback:state", status);
                 }
                 if let Err(error) = result {
-                    let _ = app.emit("error", crate::mac_words::run_error(error));
+                    let stopped = stopped.load(Ordering::SeqCst)
+                        || generation_now.load(Ordering::SeqCst) != expected_generation;
+                    // A stop that was asked for is no error.
+                    if !(stopped && crate::mac_words::is_plain_stop(&error)) {
+                        let _ = app.emit("error", crate::mac_words::run_error(error));
+                    }
                 }
             })
             .map_err(|error| format!("failed to start Final Phase candidate playback: {error}"))?;

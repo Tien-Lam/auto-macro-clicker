@@ -66,7 +66,7 @@ export function ReadyPage({ from }: { from: Screen }) {
       const capability = item.capability;
       needed.push({
         title: permission.title, state: item.state === "ready" ? "ready" : "needs", tag: item.state === "requestPending" ? "Waiting for you" : undefined,
-        detail: item.state === "ready" ? "Allowed." : mac ? `${permission.where} This page notices by itself.` : item.detail,
+        detail: item.state === "ready" ? "Allowed." : mac ? `${permission.where} This page notices by itself. If nothing changes after you turned it on, close the app and open it again.` : item.detail,
         actions: item.state === "ready" ? [] : !mac ? [check] : item.state === "notGranted" ? [{ label: "Ask for it", run: () => void store.requestCapability(capability).catch(store.fail) }] : [{ label: "Open this setting", run: () => void store.openCapabilitySettings(capability).catch(store.fail) }],
       });
     }

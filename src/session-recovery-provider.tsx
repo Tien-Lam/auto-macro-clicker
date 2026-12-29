@@ -13,7 +13,8 @@ type RecoverySession = {
   unavailable: boolean;
   capture: (entry: RecoveryEntry) => void;
   remove: (id: string) => void;
-  restore: (id: string) => Promise<void>;
+  /** Answers whether the change is back in its macro. */
+  restore: (id: string) => Promise<boolean>;
   discard: (id: string) => void;
   /** Offers changes again that were just discarded. */
   offerAgain: (entries: readonly RecoveryEntry[]) => void;
@@ -157,20 +158,24 @@ export function SessionRecoveryProvider({ children }: { children: ReactNode }) {
   }, [persist]);
   const restore = useCallback(async (id: string) => {
     const entry = pendingRef.current.find((entry) => entry.id === id);
-    if (!entry) return;
-    if (activeRef.current.has(id) || protectedIds.current.has(id)) { setWarning("This source already has a new unsaved draft or pending operation. Export it or discard the recovery offer first; recovery will not overwrite it."); return; }
+    if (!entry) return false;
+    if (activeRef.current.has(id) || protectedIds.current.has(id)) { setWarning("This source already has a new unsaved draft or pending operation. Export it or discard the recovery offer first; recovery will not overwrite it."); return false; }
     const operation = (operations.current.get(id) ?? 0) + 1;
     operations.current.set(id, operation);
     try {
       const conflict = await sourceConflict(entry);
-      if (operations.current.get(id) !== operation || !pendingRef.current.some((item) => item.id === id)) return;
-      if (activeRef.current.has(id) || protectedIds.current.has(id)) { setWarning("A new edit arrived during recovery. It was kept; retry after exporting it."); return; }
+      if (operations.current.get(id) !== operation || !pendingRef.current.some((item) => item.id === id)) return false;
+      if (activeRef.current.has(id) || protectedIds.current.has(id)) { setWarning("A new edit arrived during recovery. It was kept; retry after exporting it."); return false; }
       draftEpochs.current.set(id, (draftEpochs.current.get(id) ?? 0) + 1);
       activeRef.current.set(id, { entry, restored: true, conflict });
       setActive(new Map(activeRef.current));
       pendingRef.current = pendingRef.current.filter((entry) => entry.id !== id);
       setPending([...pendingRef.current]); persist();
-    } catch (error) { if (operations.current.get(id) === operation) setWarning(`Recovery could not verify the source; the snapshot was kept: ${String(error)}`); }
+      return !conflict;
+    } catch (error) {
+      if (operations.current.get(id) === operation) setWarning(`Recovery could not verify the source; the snapshot was kept: ${String(error)}`);
+      return false;
+    }
   }, [persist]);
   const session = useMemo(() => ({ active, pending, warning, unavailable, capture, remove, restore, discard, offerAgain, markConflict, protect, revision }), [active, pending, warning, unavailable, capture, remove, restore, discard, offerAgain, markConflict, protect, revision]);
   return <Context.Provider value={session}>{children}</Context.Provider>;

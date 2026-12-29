@@ -18,7 +18,7 @@ import { reportedEvents } from "./app/walk";
 import { hypotheticalOutcomes, simulateMacroPreview, type HypotheticalOutcome } from "./macro-preview";
 import { runConflict, runSettingsError } from "./run-settings";
 import { parseShortcut, shortcutIdentity } from "./shortcut";
-import { createSchemaV2DisplayTopology, schemaV2FiniteNumber, schemaV2U32 } from "./types";
+import { createSchemaV2DisplayTopology, schemaV2FiniteNumber, schemaV2JsonSafeU64, schemaV2U32 } from "./types";
 import { macroBundleDigest, parseMacroBundleForMock, remapBundleEntry, validateBundleMetadata, type MacroBundle, type MacroBundleEntry, type MacroBundleImportResult, type MacroBundlePreview, type MacroBundleSelection } from "./macro-bundle";
 import type {
   CapabilityRequestKind,
@@ -275,6 +275,12 @@ const mockVersions = new Map<string, Array<{ summary: MacroVersion; steps: Input
 let mockProgress: RunProgress = {
   macroId: null, runId: 0, startsInMs: null, completedRuns: 0, events: [], stepCounts: {},
 };
+/** What a recording leaves in a Mac macro. Without the option, the steps stay the same. */
+function mockMacRecorded(profile: InspectedSchemaV2MacroProfile): InspectedSchemaV2MacroProfile {
+  const kind = new URLSearchParams(window.location.search).get("mockMacRecording");
+  if (!kind) return profile;
+  return { ...profile, steps: kind === "empty" ? [] : [{ type: "wait", id: crypto.randomUUID(), enabled: true, delayMs: schemaV2JsonSafeU64(0), durationMs: schemaV2JsonSafeU64(777) }] };
+}
 let mockFinalCandidateRecording: FinalCandidateRecordingStatus = {
   active: false,
   draftRetained: false,
@@ -641,11 +647,20 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
         steps: profile.steps,
       };
       emitMock("final-candidate:recording-state", mockFinalCandidateRecording);
+      if (mockQuery.get("mockMacRecording") === "interrupted") {
+        window.setTimeout(() => {
+          mockFinalCandidateRecording = { ...mockFinalCandidateRecording, active: false, draftRetained: true, macroProfile: mockMacRecorded(profile) };
+          emitMock("final-candidate:recording-state", mockFinalCandidateRecording);
+        }, 100);
+      }
       return mockFinalCandidateRecording as T;
     }
     case "final_candidate_finish_macos_recording":
       mockFinalCandidateRecording = {
         ...mockFinalCandidateRecording,
+        draftRetained: false,
+        macroProfile: mockFinalCandidateRecording.macroProfile && !mockFinalCandidateRecording.draftRetained
+          ? mockMacRecorded(mockFinalCandidateRecording.macroProfile) : mockFinalCandidateRecording.macroProfile,
         active: false,
         sessionId: null,
       };
@@ -681,6 +696,11 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
     case "list_macros":
       scheduleDelayedPreStopTrigger();
       schedulePostSignalTriggerDuringEmergencyStop();
+      if (mockQuery.has("mockWakeWhileIdle") && !mockPlatformSafetyStopTriggered) {
+        mockPlatformSafetyStopTriggered = true;
+        window.setTimeout(() => emitMockPlatformSafetyStop(mockQuery.get("mockWakeWhileIdle") === "password"
+          ? "Secure Event Input is active; protected input must not be observed" : "the system or session display woke and native work requires a fresh explicit start"), 300);
+      }
       return structuredClone(mockMacros) as T;
     case "export_stored_macros": {
       const supported = JSON.stringify(mockMacros, null, 2);
@@ -1117,7 +1137,7 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
         !mockPlatformSafetyStopTriggered
       ) {
         mockPlatformSafetyStopTriggered = true;
-        window.setTimeout(emitMockPlatformSafetyStop, 200);
+        window.setTimeout(() => emitMockPlatformSafetyStop(), 200);
       } else if (mockEmergencyStopDuringPlaybackRunEnabled()) {
         window.setTimeout(pressMockStopKeys, 40);
       } else if (mockShouldFailPlayback(id)) {
@@ -1892,7 +1912,7 @@ function emitMockEmergencyStop(
   mockEmergencyStopPending = false;
 }
 
-function emitMockPlatformSafetyStop(): void {
+function emitMockPlatformSafetyStop(reason = "the active GUI session resigned"): void {
   const recordingStopped = mockRecording;
   mockEmergencyStopPending = true;
   mockEmergencyGeneration += 1;
@@ -1908,7 +1928,7 @@ function emitMockPlatformSafetyStop(): void {
   mockPlatformSessionInactive = true;
   mockCapabilityRevision += 1;
   emitMock("platform-safety-stop:fired", {
-    reason: "the active GUI session resigned",
+    reason,
     generation: mockEmergencyGeneration,
     recordingStopped,
     recordingDraftRetained: false,
