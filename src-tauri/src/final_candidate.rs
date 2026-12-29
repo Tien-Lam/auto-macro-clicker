@@ -202,6 +202,7 @@ impl FinalCandidateRuntime {
         let _ = self.inner.app.emit("playback:state", status.clone());
 
         let runtime = self.clone();
+        let waits = self.clone();
         let core = self.inner.playback.clone();
         let app = self.inner.app.clone();
         let join = std::thread::Builder::new()
@@ -217,6 +218,7 @@ impl FinalCandidateRuntime {
                         paused,
                         pause_epoch,
                         visual_pause: None,
+                        show_waiting: Arc::new(move |waiting| waits.show_waiting(waiting)),
                     },
                     Some(&visual),
                 );
@@ -249,7 +251,7 @@ impl FinalCandidateRuntime {
     pub(crate) fn toggle_pause(&self) -> Result<PlaybackStatus, String> {
         let mut owner = self.inner.playback_owner.lock();
         let paused = match owner.status.state {
-            PlaybackState::Running => true,
+            PlaybackState::Running | PlaybackState::Waiting => true,
             PlaybackState::Paused => false,
             _ => return Err("Final Phase candidate playback is not running".into()),
         };
@@ -263,6 +265,17 @@ impl FinalCandidateRuntime {
         let status = owner.status.clone();
         let _ = self.inner.app.emit("playback:state", status.clone());
         Ok(status)
+    }
+
+    /// Shows whether the run waits because this app is in front.
+    fn show_waiting(&self, waiting: bool) {
+        let mut owner = self.inner.playback_owner.lock();
+        owner.status.state = match owner.status.state {
+            PlaybackState::Running if waiting => PlaybackState::Waiting,
+            PlaybackState::Waiting if !waiting => PlaybackState::Running,
+            _ => return,
+        };
+        let _ = self.inner.app.emit("playback:state", owner.status.clone());
     }
 
     pub(crate) fn stop_playback(&self) -> Result<PlaybackStatus, String> {

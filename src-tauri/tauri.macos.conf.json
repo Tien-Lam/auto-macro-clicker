@@ -1,5 +1,17 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
+  "app": {
+    "windows": [
+      {
+        "title": "Auto Macro Clicker",
+        "width": 1260,
+        "height": 820,
+        "minWidth": 1040,
+        "minHeight": 680,
+        "acceptFirstMouse": true
+      }
+    ]
+  },
   "bundle": {
     "targets": ["app", "dmg"],
     "shortDescription": "Local macro editor with staged macOS support",
