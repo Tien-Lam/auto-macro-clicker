@@ -698,7 +698,8 @@ async function mockInvoke<T>(command: string, args?: CommandArgs): Promise<T> {
       schedulePostSignalTriggerDuringEmergencyStop();
       if (mockQuery.has("mockWakeWhileIdle") && !mockPlatformSafetyStopTriggered) {
         mockPlatformSafetyStopTriggered = true;
-        window.setTimeout(() => emitMockPlatformSafetyStop("the system or session display woke and native work requires a fresh explicit start"), 300);
+        window.setTimeout(() => emitMockPlatformSafetyStop(mockQuery.get("mockWakeWhileIdle") === "password"
+          ? "Secure Event Input is active; protected input must not be observed" : "the system or session display woke and native work requires a fresh explicit start"), 300);
       }
       return structuredClone(mockMacros) as T;
     case "export_stored_macros": {

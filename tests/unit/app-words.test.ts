@@ -85,6 +85,8 @@ describe("the words of the app", () => {
     const reasons = [...native.slice(from, native.indexOf("let should_signal", from)).matchAll(/"([^"]+)"/g)].map(([, text]) => text);
     expect(reasons).toHaveLength(6);
     for (const reason of reasons) expect(sessionChange(reason), reason).not.toBeNull();
+    const protectedTyping = /"(Secure Event Input is active; protected[^"]+)"/.exec(native)?.[1];
+    expect(sessionChange(protectedTyping!)).toBe("an app is protecting what you type, such as a password");
     expect(sessionChange("macOS permission became unavailable: Accessibility")).toBeNull();
   });
 });

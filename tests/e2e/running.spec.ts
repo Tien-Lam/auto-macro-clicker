@@ -141,8 +141,8 @@ test("the stop keys end a run", async ({ page }) => {
   await expect(button(page, "Start Demo text click")).toBeEnabled();
 });
 
-test("waking the computer while nothing runs shows no error", async ({ page }) => {
-  await open(page, "?mockWakeWhileIdle=1");
+for (const [what, query] of [["waking the computer", "1"], ["typing a password", "password"]]) test(`${what} while nothing runs shows no error`, async ({ page }) => {
+  await open(page, `?mockWakeWhileIdle=${query}`);
   await page.waitForTimeout(700);
   await expect(page.getByRole("alert")).toHaveCount(0);
   await button(page, "Start Demo text click").click();
