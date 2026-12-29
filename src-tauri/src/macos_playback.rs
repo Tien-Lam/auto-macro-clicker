@@ -44,6 +44,25 @@ const POINTER_SETTLE_TIME: Duration = Duration::from_millis(300);
 const POINTER_CHECK_INTERVAL_MS: u64 = 50;
 /// How soon a press is tried again when the user moved the pointer meanwhile.
 const POINTER_RETRY_MS: u64 = 15;
+/// How long another app may be in front before a run that waits for the pointer ends.
+/// macOS takes a moment to say which app came to the front.
+const OTHER_APP_TIME: Duration = Duration::from_millis(500);
+/// How long a refused step waits to see whether this app came to the front. Nothing
+/// is held meanwhile, and macOS can take a while to say so, such as in Stage Manager.
+const THIS_APP_TIME: Duration = Duration::from_secs(1);
+const THIS_APP_CHECK_INTERVAL: Duration = Duration::from_millis(15);
+/// How long the start of a run, or going on after a pause, tries again when the
+/// chosen app is too busy to answer.
+const BUSY_APP_TIME: Duration = Duration::from_secs(2);
+const BUSY_APP_RETRY: Duration = Duration::from_millis(50);
+/// How often a run that waits for the user looks whether its window still exists.
+const TARGET_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+/// A window can be missing for a moment while macOS switches between screens.
+const TARGET_CHECK_FAILURES: u32 = 3;
+/// A run says that it waits only after this, so that the words do not flicker.
+const SHOW_WAITING_AFTER: Duration = Duration::from_millis(200);
+/// The shortest time between two clicks of a clicker.
+const CLICK_GAP: Duration = Duration::from_millis(10);
 /// Presses this close together are one double-click. macOS leaves the counting to
 /// whoever posts them.
 const DOUBLE_CLICK_TIME_MS: u64 = 500;
@@ -70,6 +89,12 @@ impl DispatchFailure {
         match self {
             Self::DefinitelyNotIssued(message) | Self::IssuedUnobserved(message) => message,
         }
+    }
+}
+
+impl From<String> for DispatchFailure {
+    fn from(message: String) -> Self {
+        Self::DefinitelyNotIssued(message)
     }
 }
 
@@ -120,6 +145,8 @@ pub(crate) struct PlaybackControl {
     pub(crate) paused: Arc<AtomicBool>,
     pub(crate) pause_epoch: Arc<AtomicU64>,
     pub(crate) visual_pause: Option<u64>,
+    /// Told when the run starts or stops waiting because this app is in front.
+    pub(crate) show_waiting: Arc<dyn Fn(bool) + Send + Sync>,
 }
 
 impl PlaybackControl {
@@ -170,6 +197,10 @@ pub(crate) trait MacosPlaybackAdapter {
         target: &SchemaV2WindowTarget,
         control: &PlaybackControl,
     ) -> Result<(), String>;
+    /// Whether the window can still be brought back to the front.
+    fn require_present(&self, target: &SchemaV2WindowTarget) -> Result<(), String>;
+    /// Whether a window of this app has the keyboard.
+    fn this_app_in_front(&self) -> bool;
     /// Cleanup deliberately has no target or ordinary permission argument.
     /// It must try to release synthetic ownership even after destination loss.
     fn commit_cleanup(&self, event: &MacosEvent) -> Result<DispatchEvidence, String>;
@@ -209,6 +240,14 @@ struct FrontWatch {
     checked: Cell<Option<Instant>>,
     failures: Cell<u32>,
     lost: Cell<bool>,
+}
+
+impl FrontWatch {
+    fn reset(&self) {
+        self.checked.set(None);
+        self.failures.set(0);
+        self.lost.set(false);
+    }
 }
 
 /// The last press of a run, to tell which presses are one double-click.
@@ -495,9 +534,17 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
 
         ensure_runnable(profile)?;
         control.require_current()?;
-        self.adapter.preflight(target, control)?;
+        // A pause from here on means that the window has to come back to the front.
+        let seen_pause = Cell::new(control.pause_epoch.load(Ordering::SeqCst));
+        ask_busy_app(control, || self.adapter.preflight(target, control))?;
         control.require_current()?;
-        self.adapter.focus(target, control)?;
+        if let Err(error) = ask_busy_app(control, || self.adapter.focus(target, control)) {
+            // After a pause the window is brought to the front again.
+            if control.pause_epoch.load(Ordering::SeqCst) == seen_pause.get() {
+                return Err(error);
+            }
+            control.require_current()?;
+        }
 
         let front = FrontWatch::default();
         let cancelled = || {
@@ -527,7 +574,14 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
                 .steps
                 .iter()
                 .any(|step| step_enabled(step) && dependent_pointer_position(step).is_some());
-        if at_pointer && !self.wait_for_pointer(target, control, &cancelled, &mut initial_clock)? {
+        if !self.wait_until_ready(
+            target,
+            control,
+            &mut initial_clock,
+            &seen_pause,
+            at_pointer,
+            at_pointer,
+        )? {
             return interrupted();
         }
         let duration_limit = profile
@@ -535,6 +589,7 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
             .duration_ms
             .map(|value| Duration::from_millis(value.get()));
         let mut clock = ActiveClock::new(control.paused.load(Ordering::SeqCst));
+        let not_paused = AtomicBool::new(false);
         let enabled_steps: Vec<_> = profile
             .steps
             .iter()
@@ -545,9 +600,14 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
         }
         let runs = (!profile.playback.run_until_stopped)
             .then_some(u64::from(profile.playback.repeat_count));
+        let paces_clicks = is_clicker(&enabled_steps, &profile.playback)
+            && !visual.is_some_and(|v| enabled_steps.iter().any(|s| v.has_condition(s.id())));
+        let mut click_due = Duration::ZERO;
         let mut run: u64 = 0;
         'repeat: loop {
             run += 1;
+            // A press that was let go early, so that its own release is left out.
+            let mut let_go: Option<HeldIdentity> = None;
             let mut counter = ClickCounter::default();
             let mut cursor = 0;
             while cursor < enabled_steps.len() {
@@ -559,18 +619,55 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
                 if playback::duration_expired(&mut clock, &control.paused, duration_limit) {
                     break 'repeat;
                 }
+                let release = release_identity(step);
+                if release.is_some() && release == let_go {
+                    let_go = None;
+                    cursor += 1;
+                    continue;
+                }
+                let step_visual = visual.filter(|v| v.has_condition(step.id()));
+                // A pause waits until a click or key press that has begun is over.
+                let finishes_press = step_visual.is_none()
+                    && release.is_some_and(|identity| self.holds_only(&identity));
                 let delay_ms = step_delay_ms(step, &profile.playback);
                 if !playback::wait_with_control_probe(
                     delay_ms,
                     &cancelled,
-                    &control.paused,
+                    if finishes_press {
+                        &not_paused
+                    } else {
+                        &control.paused
+                    },
                     &mut clock,
                     duration_limit,
                 ) {
+                    if front.lost.get() {
+                        if let Some(released) = self.set_aside_for_this_app(
+                            &enabled_steps,
+                            cursor,
+                            at_pointer,
+                            control,
+                        )? {
+                            front.reset();
+                            let_go = released;
+                            continue;
+                        }
+                    }
                     return interrupted();
                 }
                 counter.wait(delay_ms);
-                let step_visual = visual.filter(|v| v.has_condition(step.id()));
+                if self.state.lock().held.is_empty()
+                    && !self.wait_until_ready(
+                        target,
+                        control,
+                        &mut clock,
+                        &seen_pause,
+                        at_pointer,
+                        false,
+                    )?
+                {
+                    return interrupted();
+                }
                 let guarded = PlaybackControl {
                     visual_pause: step_visual.map(|_| control.pause_epoch.load(Ordering::SeqCst)),
                     ..control.clone()
@@ -640,37 +737,77 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
                         &mut clock,
                         duration_limit,
                     ) {
+                        if front.lost.get() {
+                            if let Some(released) = self.set_aside_for_this_app(
+                                &enabled_steps,
+                                cursor,
+                                at_pointer,
+                                control,
+                            )? {
+                                front.reset();
+                                let_go = released;
+                                cursor += 1;
+                                continue;
+                            }
+                        }
                         return interrupted();
                     }
                     counter.wait(duration_ms.get());
-                } else if at_pointer && dependent_pointer_position(step).is_some() {
-                    let done = self.dispatch_at_pointer(
-                        target,
-                        step,
-                        &mut counter,
-                        &guarded,
-                        &mut || {
-                            playback::wait_with_control_probe(
-                                POINTER_RETRY_MS,
-                                &cancelled,
-                                &control.paused,
-                                &mut clock,
-                                duration_limit,
-                            )
-                        },
-                    )?;
-                    if !done {
-                        return interrupted();
-                    }
-                } else {
-                    self.dispatch_step(target, step, &mut counter, &guarded)?;
+                    cursor += 1;
+                    continue;
                 }
-                cursor += 1;
+                let dispatched = if at_pointer && dependent_pointer_position(step).is_some() {
+                    self.dispatch_at_pointer(target, step, &mut counter, &guarded, &mut || {
+                        playback::wait_with_control_probe(
+                            POINTER_RETRY_MS,
+                            &cancelled,
+                            &control.paused,
+                            &mut clock,
+                            duration_limit,
+                        )
+                    })
+                } else {
+                    self.dispatch_step(target, step, &mut counter, &guarded)
+                        .map(|()| true)
+                };
+                match dispatched {
+                    Ok(true) => cursor += 1,
+                    Ok(false) => return interrupted(),
+                    Err(error) => {
+                        // The user may have gone back to this app, such as to press
+                        // Pause. Then the run waits instead of ending.
+                        let issued = matches!(error, DispatchFailure::IssuedUnobserved(_));
+                        // A press that was posted is over once it is let go. Any other
+                        // step that failed is still to come.
+                        let next = cursor + usize::from(issued && is_press(step));
+                        let Some(released) =
+                            self.set_aside_for_this_app(&enabled_steps, next, at_pointer, control)?
+                        else {
+                            return Err(error.message());
+                        };
+                        front.reset();
+                        // The release of what was let go is left out when it comes.
+                        // A release that was posted has already had its turn.
+                        let_go = released.filter(|_| !(issued && next == cursor));
+                        cursor += usize::from(issued);
+                    }
+                }
             }
             if runs.is_some_and(|runs| run >= runs) {
                 break;
             }
-            let delay_ms = profile.playback.repeat_delay_ms.get();
+            let mut delay_ms = profile.playback.repeat_delay_ms.get();
+            if paces_clicks {
+                // The checks around a click take time. The next click is due when the
+                // user asked for it, not that much later.
+                let now = clock.tick(control.paused.load(Ordering::SeqCst));
+                let interval = Duration::from_millis(delay_ms);
+                let wait = (click_due + interval)
+                    .saturating_sub(now)
+                    .max(interval.min(CLICK_GAP));
+                click_due = now + wait;
+                delay_ms = wait.as_millis() as u64;
+            }
             if !playback::wait_with_control_probe(
                 delay_ms,
                 &cancelled,
@@ -713,56 +850,199 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
         front.lost.get()
     }
 
-    /// Waits until the pointer rests over the chosen window. The window comes to the
-    /// front at the start, but the pointer is still where the user pressed Run.
-    /// Returns false when the run was cancelled.
-    fn wait_for_pointer(
+    /// Waits while a window of this app is in front, so that the user can look around
+    /// or press Pause, and brings the chosen window back after a pause. A run that
+    /// clicks where the pointer is then also waits until the pointer rests over the
+    /// window, because it is still where the user pressed the button.
+    /// This does not count as running time. Returns false when the run was cancelled.
+    fn wait_until_ready(
         &self,
         target: &SchemaV2WindowTarget,
         control: &PlaybackControl,
-        cancelled: &dyn Fn() -> bool,
         clock: &mut ActiveClock,
+        seen_pause: &Cell<u64>,
+        at_pointer: bool,
+        mut needs_pointer: bool,
     ) -> Result<bool, String> {
-        let mut there_since = None;
-        let mut failures = 0;
-        loop {
-            let there = self
-                .pointer_position()
-                .and_then(|position| self.adapter.check_pointer(target, &position, control))
-                .is_ok();
-            if there {
-                failures = 0;
-                let since = *there_since.get_or_insert_with(Instant::now);
-                if since.elapsed() >= POINTER_SETTLE_TIME {
-                    return Ok(true);
-                }
-            } else {
-                there_since = None;
-                if control.require_current().is_err() {
-                    return Ok(false);
-                }
-                // While paused, the user may look at another window.
-                if control.paused.load(Ordering::SeqCst)
-                    || self.adapter.require_in_front(target, control).is_ok()
-                {
-                    failures = 0;
-                } else {
-                    failures += 1;
-                }
-                if failures >= FRONT_CHECK_FAILURES && control.require_current().is_ok() {
-                    return Err("Another window came to the front before the pointer was over the chosen window, so nothing was clicked.".into());
-                }
-            }
-            if !playback::wait_with_control_probe(
-                POINTER_CHECK_INTERVAL_MS,
-                cancelled,
-                &control.paused,
-                clock,
-                None,
-            ) {
-                return Ok(false);
-            }
+        let pause = || control.pause_epoch.load(Ordering::SeqCst);
+        if !needs_pointer && pause() == seen_pause.get() && !self.adapter.this_app_in_front() {
+            return Ok(true);
         }
+        clock.tick(true);
+        let mut there_since: Option<Instant> = None;
+        let mut other_app_since: Option<Instant> = None;
+        // Since when the run waits for the user to come back from this app.
+        let mut away_since: Option<Instant> = None;
+        let mut target_checked = Instant::now();
+        let mut target_missing = 0;
+        let mut shown = false;
+        let ready = loop {
+            if control.require_current().is_err() {
+                break false;
+            }
+            if control.paused.load(Ordering::SeqCst) {
+                (there_since, other_app_since, away_since) = (None, None, None);
+            } else {
+                let epoch = pause();
+                if epoch != seen_pause.get() {
+                    if let Err(error) =
+                        ask_busy_app(control, || self.adapter.focus(target, control))
+                    {
+                        // Another pause meanwhile; the window comes back after that.
+                        if pause() != epoch {
+                            continue;
+                        }
+                        return Err(error);
+                    }
+                    seen_pause.set(epoch);
+                    needs_pointer = at_pointer;
+                    (there_since, other_app_since, away_since) = (None, None, None);
+                }
+                let this_app = self.adapter.this_app_in_front();
+                if this_app {
+                    away_since.get_or_insert_with(Instant::now);
+                    needs_pointer = at_pointer;
+                }
+                let there = !this_app
+                    && if needs_pointer {
+                        self.pointer_position()
+                            .and_then(|position| {
+                                self.adapter.check_pointer(target, &position, control)
+                            })
+                            .is_ok()
+                    } else {
+                        self.adapter.require_in_front(target, control).is_ok()
+                    };
+                if there {
+                    other_app_since = None;
+                    if there_since.get_or_insert_with(Instant::now).elapsed() >= POINTER_SETTLE_TIME
+                    {
+                        break true;
+                    }
+                } else {
+                    there_since = None;
+                    let front = self.adapter.require_in_front(target, control);
+                    // An app that does not answer can still be in front.
+                    let in_front = front.is_ok();
+                    let busy = front.err().filter(|error| is_busy(error));
+                    let limit = if busy.is_some() {
+                        BUSY_APP_TIME
+                    } else {
+                        OTHER_APP_TIME
+                    };
+                    if !this_app && in_front {
+                        (other_app_since, away_since) = (None, None);
+                    } else if this_app || away_since.is_some() {
+                        // From this app the user may go through others on the way back.
+                        other_app_since = None;
+                    } else if other_app_since.get_or_insert_with(Instant::now).elapsed() >= limit
+                        && control.require_current().is_ok()
+                    {
+                        if let Some(error) = busy {
+                            return Err(error);
+                        }
+                        return Err(if at_pointer {
+                            "Another window came to the front before the pointer was over the chosen window, so nothing was clicked."
+                        } else {
+                            "The chosen window was no longer in front, so the run ended."
+                        }
+                        .into());
+                    }
+                }
+                if away_since.is_none() {
+                    target_missing = 0;
+                } else if target_checked.elapsed() >= TARGET_CHECK_INTERVAL {
+                    target_checked = Instant::now();
+                    match self.adapter.require_present(target) {
+                        Ok(()) => target_missing = 0,
+                        Err(error) if is_busy(&error) => {}
+                        Err(error) => {
+                            target_missing += 1;
+                            if target_missing >= TARGET_CHECK_FAILURES
+                                && control.require_current().is_ok()
+                            {
+                                return Err(error);
+                            }
+                        }
+                    }
+                }
+                let waits = away_since.is_some_and(|since| since.elapsed() >= SHOW_WAITING_AFTER);
+                if waits != shown {
+                    (control.show_waiting)(waits);
+                    shown = waits;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(POINTER_CHECK_INTERVAL_MS));
+        };
+        clock.tick(control.paused.load(Ordering::SeqCst));
+        if shown && ready {
+            (control.show_waiting)(false);
+        }
+        Ok(ready)
+    }
+
+    fn holds_only(&self, identity: &HeldIdentity) -> bool {
+        matches!(self.state.lock().held.as_slice(), [held] if held.identity == *identity)
+    }
+
+    /// Whether this app came to the front. A window can cover the chosen one a moment
+    /// before macOS says that its app is in front.
+    fn this_app_came_forward(&self, control: &PlaybackControl) -> bool {
+        let started = Instant::now();
+        while control.require_current().is_ok() {
+            if self.adapter.this_app_in_front() {
+                return true;
+            }
+            if started.elapsed() >= THIS_APP_TIME {
+                break;
+            }
+            std::thread::sleep(THIS_APP_CHECK_INTERVAL);
+        }
+        false
+    }
+
+    /// Lets go of a click or key press that was interrupted because the user went to
+    /// this app, so that the run can wait there. `next` is the first step that is still
+    /// to come. Returns what was let go, or None when the run has to end: another app
+    /// came forward, or the macro does more while it holds the input, such as a drag.
+    fn set_aside_for_this_app(
+        &self,
+        steps: &[&SchemaV2InputStep],
+        next: usize,
+        at_pointer: bool,
+        control: &PlaybackControl,
+    ) -> Result<Option<Option<HeldIdentity>>, String> {
+        // A stop lets go of everything itself.
+        if control.require_current().is_err() || self.stop_is_pending() {
+            return Ok(None);
+        }
+        let held = self.state.lock().held.clone();
+        let identity = match held.as_slice() {
+            [] => None,
+            [held] => {
+                let is_wait =
+                    |step: &&&SchemaV2InputStep| matches!(step, SchemaV2InputStep::Wait { .. });
+                let release = steps[next..].iter().find(|step| !is_wait(step));
+                let press = steps[..next].iter().rfind(|step| !is_wait(step));
+                let (Some(press), Some(release)) = (press, release) else {
+                    return Ok(None);
+                };
+                if release_identity(release).as_ref() != Some(&held.identity)
+                    || !is_press(press)
+                    || (!at_pointer
+                        && dependent_pointer_position(press) != dependent_pointer_position(release))
+                {
+                    return Ok(None);
+                }
+                Some(held.identity.clone())
+            }
+            _ => return Ok(None),
+        };
+        if identity.is_some() {
+            let _cleanup = self.cleanup_gate.lock();
+            self.release_all()?;
+        }
+        Ok(self.this_app_came_forward(control).then_some(identity))
     }
 
     fn pointer_position(&self) -> Result<SchemaV2PointerPosition, String> {
@@ -779,7 +1059,7 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
         counter: &mut ClickCounter,
         control: &PlaybackControl,
         wait: &mut dyn FnMut() -> bool,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, DispatchFailure> {
         let (template, down_identity, up_identity) = construct_event(step)?;
         let mut failures = 0;
         loop {
@@ -796,7 +1076,7 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
                 // The release belongs to the press, wherever the pointer is by now.
                 // It must not wait for the pointer to rest.
                 event.destination = None;
-                self.commit_event(target, event, None, control)?;
+                self.try_commit_event(target, event, None, control)?;
                 remove_held(&mut self.state.lock().held, identity);
                 return Ok(true);
             }
@@ -807,7 +1087,7 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
                     counter.posted(&kind);
                     return Ok(true);
                 }
-                Err(error @ DispatchFailure::IssuedUnobserved(_)) => return Err(error.message()),
+                Err(error @ DispatchFailure::IssuedUnobserved(_)) => return Err(error),
                 Err(DispatchFailure::DefinitelyNotIssued(error)) => error,
             };
             control.require_current()?;
@@ -819,11 +1099,13 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
             ) {
                 failures += 1;
                 if failures >= POINTER_FAILURES {
-                    return Err(if error.contains("macOS pointer destination") {
-                        "The pointer left the chosen window, or something covers the window there, so the run ended.".into()
-                    } else {
-                        error
-                    });
+                    return Err(DispatchFailure::DefinitelyNotIssued(
+                        if error.contains("macOS pointer destination") {
+                            "The pointer left the chosen window, or something covers the window there, so the run ended.".into()
+                        } else {
+                            error
+                        },
+                    ));
                 }
             } else {
                 failures = 0;
@@ -840,7 +1122,7 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
         step: &SchemaV2InputStep,
         counter: &mut ClickCounter,
         control: &PlaybackControl,
-    ) -> Result<(), String> {
+    ) -> Result<(), DispatchFailure> {
         // Classify support and native identity before any pointer move or sink.
         // Unsupported button/key/scroll data cannot cause a partial action.
         let (mut event, down_identity, up_identity) = construct_event(step)?;
@@ -861,17 +1143,21 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
                 },
                 destination: Some(position.clone()),
             };
-            self.commit_event(target, move_event, None, control)?;
+            // Even if it was issued, the action itself was not.
+            self.try_commit_event(target, move_event, None, control)
+                .map_err(DispatchFailure::message)?;
             let observed = self.adapter.current_cursor()?;
             if !points_match(observed, (position.x.get(), position.y.get())) {
-                return Err("macOS cursor readback did not match the requested destination".into());
+                return Err(DispatchFailure::DefinitelyNotIssued(
+                    "macOS cursor readback did not match the requested destination".into(),
+                ));
             }
             control.require_current()?;
         }
 
         counter.count(&mut event);
         let kind = event.kind.clone();
-        self.commit_event(target, event, down_identity, control)?;
+        self.try_commit_event(target, event, down_identity, control)?;
         counter.posted(&kind);
         if let Some(identity) = up_identity {
             remove_held(&mut self.state.lock().held, &identity);
@@ -893,17 +1179,6 @@ impl<A: MacosPlaybackAdapter> MacosPlaybackCore<A> {
                 Err("macOS pointer position maps to overlapping displays".into())
             }
         }
-    }
-
-    fn commit_event(
-        &self,
-        target: &SchemaV2WindowTarget,
-        event: MacosEvent,
-        down_identity: Option<HeldIdentity>,
-        control: &PlaybackControl,
-    ) -> Result<(), String> {
-        self.try_commit_event(target, event, down_identity, control)
-            .map_err(DispatchFailure::message)
     }
 
     fn try_commit_event(
@@ -1045,8 +1320,18 @@ mod tests {
         cleanups: Arc<Mutex<VecDeque<Result<DispatchEvidence, String>>>>,
         /// Set once the window is no longer in front.
         window_lost: Arc<AtomicBool>,
+        window_closed: Arc<AtomicBool>,
+        focus_errors: Arc<Mutex<VecDeque<String>>>,
+        /// Set while this app is in front, which also covers the window.
+        this_app: Arc<AtomicBool>,
         /// Places that the user moves the pointer to just before the next posts.
         moves: Arc<Mutex<VecDeque<(f64, f64)>>>,
+        /// The post, counted from 1, at which this app comes to the front, and
+        /// whether that post still reached the window.
+        this_app_at: Arc<Mutex<Option<(usize, bool)>>>,
+        came_forward: Arc<AtomicBool>,
+        /// How long the checks of a step take.
+        commit_time: Duration,
         /// The window covers what is left of this.
         window_right: f64,
         cancel_during_focus: Option<Arc<AtomicBool>>,
@@ -1064,7 +1349,13 @@ mod tests {
                 commits: Arc::new(Mutex::new(VecDeque::new())),
                 cleanups: Arc::new(Mutex::new(VecDeque::new())),
                 window_lost: Arc::new(AtomicBool::new(false)),
+                window_closed: Arc::new(AtomicBool::new(false)),
+                focus_errors: Arc::new(Mutex::new(VecDeque::new())),
+                this_app: Arc::new(AtomicBool::new(false)),
                 moves: Arc::new(Mutex::new(VecDeque::new())),
+                this_app_at: Arc::new(Mutex::new(None)),
+                came_forward: Arc::new(AtomicBool::new(false)),
+                commit_time: Duration::ZERO,
                 window_right: 700.0,
                 cancel_during_focus: None,
                 cancel_at_commit: None,
@@ -1121,6 +1412,10 @@ mod tests {
             control: &PlaybackControl,
         ) -> Result<(), String> {
             self.log.lock().push("focus".into());
+            if let Some(error) = self.focus_errors.lock().pop_front() {
+                return Err(error);
+            }
+            self.this_app.store(false, Ordering::SeqCst);
             if let Some(cancel) = &self.cancel_during_focus {
                 cancel.store(true, Ordering::SeqCst);
             }
@@ -1143,7 +1438,7 @@ mod tests {
             position: &SchemaV2PointerPosition,
             _control: &PlaybackControl,
         ) -> Result<(), String> {
-            if position.x.get() < self.window_right {
+            if position.x.get() < self.window_right && !self.this_app.load(Ordering::SeqCst) {
                 Ok(())
             } else {
                 Err("macOS pointer destination is covered".into())
@@ -1160,6 +1455,22 @@ mod tests {
             if let Some(barrier) = self.commit_pause.lock().take() {
                 barrier.wait();
                 barrier.wait();
+            }
+            std::thread::sleep(self.commit_time);
+            if let Some((left, issued)) = self.this_app_at.lock().as_mut() {
+                *left = left.saturating_sub(1);
+                if *left == 0 && !self.came_forward.swap(true, Ordering::SeqCst) {
+                    self.this_app.store(true, Ordering::SeqCst);
+                    if *issued {
+                        self.log.lock().push(Self::describe("post", event));
+                        return Err(DispatchFailure::IssuedUnobserved("not observed".into()));
+                    }
+                }
+            }
+            if self.this_app.load(Ordering::SeqCst) {
+                return Err(DispatchFailure::DefinitelyNotIssued(
+                    "macOS pointer destination is covered".into(),
+                ));
             }
             if let Some(cancel) = &self.cancel_at_commit {
                 cancel.store(true, Ordering::SeqCst);
@@ -1200,11 +1511,23 @@ mod tests {
             _target: &SchemaV2WindowTarget,
             _control: &PlaybackControl,
         ) -> Result<(), String> {
-            if self.window_lost.load(Ordering::SeqCst) {
+            if self.window_lost.load(Ordering::SeqCst) || self.this_app.load(Ordering::SeqCst) {
                 Err("another window is in front".into())
             } else {
                 Ok(())
             }
+        }
+
+        fn require_present(&self, _target: &SchemaV2WindowTarget) -> Result<(), String> {
+            if self.window_closed.load(Ordering::SeqCst) {
+                Err("the window was closed".into())
+            } else {
+                Ok(())
+            }
+        }
+
+        fn this_app_in_front(&self) -> bool {
+            self.this_app.load(Ordering::SeqCst)
         }
 
         fn commit_cleanup(&self, event: &MacosEvent) -> Result<DispatchEvidence, String> {
@@ -1315,6 +1638,7 @@ mod tests {
             paused: Arc::new(AtomicBool::new(false)),
             pause_epoch: Arc::new(AtomicU64::new(0)),
             visual_pause: None,
+            show_waiting: Arc::new(|_| {}),
         }
     }
     struct ScriptedVisual {
@@ -1593,6 +1917,7 @@ mod tests {
                 paused: Arc::new(AtomicBool::new(false)),
                 pause_epoch: Arc::new(AtomicU64::new(0)),
                 visual_pause: None,
+                show_waiting: Arc::new(|_| {}),
             },
         );
         assert!(result.unwrap_err().contains("cancelled"));
@@ -1964,6 +2289,336 @@ mod tests {
         let (result, events, _) = run(vec![wait(150)]);
         result.unwrap();
         assert!(!events.iter().any(|event| event.starts_with("cleanup")));
+    }
+
+    type Worker = std::thread::JoinHandle<Result<(), String>>;
+
+    fn start(
+        adapter: &ObserverAdapter,
+        profile: SchemaV2MacroProfile,
+        control: &PlaybackControl,
+    ) -> (Arc<MacosPlaybackCore<ObserverAdapter>>, Worker) {
+        let core = Arc::new(MacosPlaybackCore::new(adapter.clone()));
+        let (worker_core, control) = (core.clone(), control.clone());
+        let worker = std::thread::spawn(move || worker_core.execute(&profile, control));
+        (core, worker)
+    }
+
+    fn wait_for_posts(adapter: &ObserverAdapter, count: usize) {
+        let started = Instant::now();
+        while posts(adapter).len() < count {
+            assert!(started.elapsed() < Duration::from_secs(5), "no new input");
+            std::thread::yield_now();
+        }
+    }
+
+    fn endless_clicker(at_pointer: bool) -> SchemaV2MacroProfile {
+        let mut endless = clicker(&topology(1), 1);
+        endless.playback.use_current_position = at_pointer;
+        endless.playback.run_until_stopped = true;
+        endless.playback.repeat_delay_ms = crate::schema_v2::JsonSafeU64::new(10).unwrap();
+        endless
+    }
+
+    fn set_paused(control: &PlaybackControl, paused: bool) {
+        control.paused.store(paused, Ordering::SeqCst);
+        control.pause_epoch.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn balanced(events: &[String]) -> bool {
+        let count = |end: &str| events.iter().filter(|event| event.ends_with(end)).count();
+        count(":down") == count(":up")
+    }
+
+    #[test]
+    fn a_paused_run_goes_on_in_its_window() {
+        for at_pointer in [false, true] {
+            let adapter = ObserverAdapter::new(topology(1));
+            let control = fresh_control();
+            let (core, worker) = start(&adapter, endless_clicker(at_pointer), &control);
+            wait_for_posts(&adapter, 6);
+            // Pressing Pause brings this app to the front first.
+            adapter.this_app.store(true, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(100));
+            set_paused(&control, true);
+            std::thread::sleep(Duration::from_millis(400));
+            let before = posts(&adapter);
+            assert!(balanced(&before), "{before:?}");
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(posts(&adapter).len(), before.len());
+            assert!(!worker.is_finished());
+
+            set_paused(&control, false);
+            wait_for_posts(&adapter, before.len() + 6);
+            let focused = adapter.events().iter().filter(|e| *e == "focus").count();
+            assert_eq!(focused, 2);
+            core.cancel_and_wait().unwrap();
+            let _ = worker.join().unwrap();
+            assert_eq!(core.cleanup_state(), CleanupState::Verified);
+        }
+    }
+
+    #[test]
+    fn a_busy_app_gets_time_to_come_to_the_front() {
+        let busy = "AXWindows failed with AX error -25204".to_string();
+        let adapter = ObserverAdapter::new(topology(1));
+        let errors = || std::iter::repeat_n(busy.clone(), 3);
+        adapter.focus_errors.lock().extend(errors());
+        let control = fresh_control();
+        let (core, worker) = start(&adapter, endless_clicker(false), &control);
+        wait_for_posts(&adapter, 4);
+        set_paused(&control, true);
+        std::thread::sleep(Duration::from_millis(100));
+        adapter.focus_errors.lock().extend(errors());
+        let before = posts(&adapter).len();
+        set_paused(&control, false);
+        wait_for_posts(&adapter, before + 4);
+        core.cancel_and_wait().unwrap();
+        let _ = worker.join().unwrap();
+
+        // It gives up in the end, and at once for any other reason.
+        let run = |error: &str, count: usize| {
+            let adapter = ObserverAdapter::new(topology(1));
+            let errors = std::iter::repeat_n(error.to_string(), count);
+            adapter.focus_errors.lock().extend(errors);
+            let started = Instant::now();
+            let result = MacosPlaybackCore::new(adapter.clone())
+                .execute(&endless_clicker(false), fresh_control());
+            assert_eq!(result.unwrap_err(), error);
+            assert!(posts(&adapter).is_empty());
+            started.elapsed()
+        };
+        let took = run(&busy, 1_000);
+        assert!(
+            took >= BUSY_APP_TIME && took < BUSY_APP_TIME * 2,
+            "{took:?}"
+        );
+        assert!(run("the window was closed", 1) < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn a_run_waits_while_this_app_is_in_front() {
+        let adapter = ObserverAdapter::new(topology(1));
+        let shown = Arc::new(Mutex::new(Vec::new()));
+        let seen = shown.clone();
+        let mut control = fresh_control();
+        control.show_waiting = Arc::new(move |waiting| seen.lock().push(waiting));
+        let (core, worker) = start(&adapter, endless_clicker(false), &control);
+        wait_for_posts(&adapter, 6);
+        adapter.this_app.store(true, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(500));
+        let before = posts(&adapter);
+        assert!(balanced(&before), "{before:?}");
+        assert_eq!(*shown.lock(), [true]);
+        // On the way back the user passes through another app.
+        adapter.window_lost.store(true, Ordering::SeqCst);
+        adapter.this_app.store(false, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(700));
+        assert_eq!(posts(&adapter).len(), before.len());
+        adapter.window_lost.store(false, Ordering::SeqCst);
+        wait_for_posts(&adapter, before.len() + 4);
+        assert_eq!(*shown.lock(), [true, false]);
+        core.cancel_and_wait().unwrap();
+        let _ = worker.join().unwrap();
+    }
+
+    #[test]
+    fn a_run_that_waits_for_the_pointer_can_be_paused() {
+        let adapter = ObserverAdapter::new(topology(1));
+        *adapter.cursor.lock() = (790.0, 30.0);
+        let control = fresh_control();
+        let (_core, worker) = start(&adapter, clicker(&topology(1), 1), &control);
+        std::thread::sleep(Duration::from_millis(100));
+        adapter.this_app.store(true, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(700));
+        set_paused(&control, true);
+        std::thread::sleep(Duration::from_millis(100));
+        set_paused(&control, false);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(posts(&adapter).is_empty());
+        *adapter.cursor.lock() = (100.0, 30.0);
+        worker.join().unwrap().unwrap();
+        assert_eq!(posts(&adapter).len(), 2);
+    }
+
+    #[test]
+    fn a_held_key_is_let_go_when_the_user_goes_to_this_app() {
+        let held = |steps: Vec<Value>| {
+            let adapter = ObserverAdapter::new(topology(1));
+            let control = fresh_control();
+            let downs = steps
+                .iter()
+                .take_while(|step| step["type"] == "keyDown")
+                .count();
+            let (_core, worker) = start(&adapter, profile(window_target(), steps), &control);
+            wait_for_posts(&adapter, downs);
+            adapter.this_app.store(true, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(500));
+            adapter.this_app.store(false, Ordering::SeqCst);
+            (worker.join().unwrap(), posts(&adapter))
+        };
+        let wait = json!({
+            "type": "wait", "id": "wait", "enabled": true, "delayMs": 0, "durationMs": 20_000
+        });
+        let (result, events) = held(vec![
+            key_step("keyDown", "a-down", 0, "A"),
+            wait.clone(),
+            key_step("keyUp", "a-up", 0, "A"),
+            key_step("keyDown", "b-down", 11, "B"),
+            key_step("keyUp", "b-up", 11, "B"),
+        ]);
+        result.unwrap();
+        assert_eq!(
+            events,
+            [
+                "post:key:0:down",
+                "cleanup:key:0:up",
+                "post:key:11:down",
+                "post:key:11:up"
+            ]
+        );
+
+        // Going on without the first key would do something else.
+        let (result, events) = held(vec![
+            key_step("keyDown", "a-down", 0, "A"),
+            key_step("keyDown", "b-down", 11, "B"),
+            wait,
+            key_step("keyUp", "b-up", 11, "B"),
+            key_step("keyUp", "a-up", 0, "A"),
+        ]);
+        assert!(result.unwrap_err().contains("no longer in front"));
+        assert!(balanced(&events), "{events:?}");
+    }
+
+    /// Runs the steps, with this app coming to the front at the given post.
+    fn interrupted_at(
+        steps: Vec<Value>,
+        post: usize,
+        issued: bool,
+    ) -> (Result<(), String>, Vec<String>) {
+        let adapter = ObserverAdapter::new(topology(1));
+        *adapter.this_app_at.lock() = Some((post, issued));
+        let (_core, worker) = start(&adapter, profile(window_target(), steps), &fresh_control());
+        while !adapter.this_app.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+        std::thread::sleep(Duration::from_millis(400));
+        adapter.this_app.store(false, Ordering::SeqCst);
+        (worker.join().unwrap(), posts(&adapter))
+    }
+
+    #[test]
+    fn only_a_plain_click_or_key_press_survives_an_interruption() {
+        let screens = topology(1);
+        let button = |kind: &str| button_step(kind, kind, "left", &screens);
+        let place = |x: f64| {
+            let mut place = position(&screens);
+            place["x"] = json!(x);
+            place
+        };
+        let after = || key_step("keyDown", "after-down", 11, "B");
+        let after_up = || key_step("keyUp", "after-up", 11, "B");
+        let ends = |steps: Vec<Value>, post: usize| {
+            for issued in [false, true] {
+                let (result, events) = interrupted_at(steps.clone(), post, issued);
+                assert!(result.is_err(), "{events:?}");
+                assert!(balanced(&events), "{events:?}");
+                assert!(
+                    !events.iter().any(|event| event.contains("key:11")),
+                    "{events:?}"
+                );
+            }
+        };
+        // A scroll with a key held, refused at the scroll.
+        ends(
+            vec![
+                key_step("keyDown", "a-down", 0, "A"),
+                json!({
+                    "type": "pointerMove", "id": "move", "enabled": true, "delayMs": 0,
+                    "position": place(300.0)
+                }),
+                key_step("keyUp", "a-up", 0, "A"),
+                after(),
+                after_up(),
+            ],
+            2,
+        );
+        // A drag whose end is refused.
+        let mut end = button("buttonUp");
+        end["position"] = place(300.0);
+        ends(vec![button("buttonDown"), end, after(), after_up()], 3);
+
+        // A click at one place: the pointer moves there, then the button goes down.
+        for (post, issued) in [(2, false), (2, true), (4, false), (4, true)] {
+            let (result, events) = interrupted_at(
+                vec![
+                    button("buttonDown"),
+                    button("buttonUp"),
+                    after(),
+                    after_up(),
+                ],
+                post,
+                issued,
+            );
+            result.unwrap();
+            let events: Vec<_> = events
+                .iter()
+                .filter(|event| !event.contains("move"))
+                .collect();
+            let downs = events.iter().filter(|e| e.contains("Left:down")).count();
+            assert_eq!(downs, 1, "{events:?}");
+            assert_eq!(events.last().unwrap().as_str(), "post:key:11:up");
+        }
+    }
+
+    #[test]
+    fn an_unseen_release_does_not_leave_out_a_later_one() {
+        let screens = topology(1);
+        let steps = [
+            ("buttonDown", "1"),
+            ("buttonUp", "2"),
+            ("buttonDown", "3"),
+            ("buttonUp", "4"),
+        ]
+        .map(|(kind, id)| button_step(kind, id, "left", &screens));
+        let (result, events) = interrupted_at(steps.to_vec(), 4, true);
+        result.unwrap();
+        // As the second click of a double-click.
+        assert_eq!(events.last().unwrap(), "post:button:Left:up:2");
+    }
+
+    #[test]
+    fn a_run_does_not_wait_for_a_window_that_was_closed() {
+        let adapter = ObserverAdapter::new(topology(1));
+        let (_core, worker) = start(&adapter, endless_clicker(false), &fresh_control());
+        wait_for_posts(&adapter, 4);
+        adapter.this_app.store(true, Ordering::SeqCst);
+        adapter.window_closed.store(true, Ordering::SeqCst);
+        let started = Instant::now();
+        while !worker.is_finished() {
+            assert!(started.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(worker.join().unwrap().unwrap_err(), "the window was closed");
+    }
+
+    #[test]
+    fn a_clicker_keeps_its_speed_when_the_checks_take_time() {
+        let mut adapter = ObserverAdapter::new(topology(1));
+        adapter.commit_time = Duration::from_millis(20);
+        let mut clicks = clicker(&topology(1), 1);
+        clicks.playback.repeat_count = 11;
+        clicks.playback.repeat_delay_ms = crate::schema_v2::JsonSafeU64::new(100).unwrap();
+        let control = fresh_control();
+        let started = Instant::now();
+        MacosPlaybackCore::new(adapter.clone())
+            .execute(&clicks, control)
+            .unwrap();
+        // 10 intervals, the last click and the time to see the pointer. Adding the
+        // checks to every interval would take 1.4 s.
+        let took = started.elapsed() - POINTER_SETTLE_TIME;
+        assert!(took >= Duration::from_millis(990), "{took:?}");
+        assert!(took < Duration::from_millis(1_250), "{took:?}");
     }
 
     #[test]
@@ -2403,6 +3058,37 @@ mod tests {
     }
 }
 
+/// Whether the chosen app only took too long to answer.
+fn is_busy(error: &str) -> bool {
+    [
+        "AX error -25204",
+        "macOS exact-window focus operation exceeded",
+        "main-thread operation timed out",
+    ]
+    .iter()
+    .any(|text| error.contains(text))
+}
+
+/// Tries again for a moment while the chosen app is too busy to answer. Only for
+/// questions that are asked while nothing is held.
+fn ask_busy_app(
+    control: &PlaybackControl,
+    ask: impl Fn() -> Result<(), String>,
+) -> Result<(), String> {
+    let started = Instant::now();
+    loop {
+        let result = ask();
+        let retry = result.as_ref().is_err_and(|error| is_busy(error))
+            && started.elapsed() < BUSY_APP_TIME
+            && control.require_current().is_ok()
+            && !control.paused.load(Ordering::SeqCst);
+        if !retry {
+            return result;
+        }
+        std::thread::sleep(BUSY_APP_RETRY);
+    }
+}
+
 /// Checks the run settings against the steps, as Windows does in `run_settings.rs`.
 fn ensure_runnable(profile: &SchemaV2MacroProfile) -> Result<(), String> {
     let mut enabled = profile.steps.iter().filter(|step| step_enabled(step));
@@ -2448,6 +3134,37 @@ fn step_delay_ms(
         | SchemaV2InputStep::Scroll { delay_ms, .. }
         | SchemaV2InputStep::Wait { delay_ms, .. } => delay_ms.get(),
     }
+}
+
+fn is_press(step: &SchemaV2InputStep) -> bool {
+    matches!(
+        step,
+        SchemaV2InputStep::KeyDown { .. } | SchemaV2InputStep::ButtonDown { .. }
+    )
+}
+
+/// What this step lets go of.
+fn release_identity(step: &SchemaV2InputStep) -> Option<HeldIdentity> {
+    match step {
+        SchemaV2InputStep::KeyUp { .. } | SchemaV2InputStep::ButtonUp { .. } => {
+            construct_event(step).ok()?.2
+        }
+        _ => None,
+    }
+}
+
+/// Whether the macro only clicks, with no time of its own. Its delay between runs is
+/// then how often it clicks.
+fn is_clicker(
+    steps: &[&SchemaV2InputStep],
+    playback: &crate::schema_v2::SchemaV2PlaybackConfig,
+) -> bool {
+    steps.iter().all(|step| {
+        matches!(
+            step,
+            SchemaV2InputStep::ButtonDown { .. } | SchemaV2InputStep::ButtonUp { .. }
+        ) && step_delay_ms(step, playback) == 0
+    })
 }
 
 fn dependent_pointer_position(step: &SchemaV2InputStep) -> Option<&SchemaV2PointerPosition> {
@@ -2758,7 +3475,7 @@ mod native {
             if snapshot.user_session.state != UserSessionState::Active {
                 return Err("the active macOS GUI session is unavailable".into());
             }
-            self.environment.revalidate_target(target.clone())
+            self.environment.revalidate_target_patiently(target.clone())
         }
 
         fn focus(
@@ -2852,6 +3569,14 @@ mod native {
         ) -> Result<(), String> {
             self.environment
                 .observe_exact_playback_focus(target.clone(), Self::cancellation_probe(control))
+        }
+
+        fn require_present(&self, target: &SchemaV2WindowTarget) -> Result<(), String> {
+            self.environment.revalidate_target(target.clone())
+        }
+
+        fn this_app_in_front(&self) -> bool {
+            self.environment.this_app_is_active()
         }
 
         fn commit_cleanup(&self, event: &MacosEvent) -> Result<DispatchEvidence, String> {
@@ -3047,6 +3772,7 @@ mod native {
                 paused: Arc::new(AtomicBool::new(false)),
                 pause_epoch: epoch.clone(),
                 visual_pause: Some(0),
+                show_waiting: Arc::new(|_| {}),
             };
             let probe = NativePlaybackAdapter::cancellation_probe(&control);
             assert!(!probe());
@@ -3054,6 +3780,7 @@ mod native {
             assert!(probe());
             let ordinary = PlaybackControl {
                 visual_pause: None,
+                show_waiting: Arc::new(|_| {}),
                 ..control.clone()
             };
             assert!(!NativePlaybackAdapter::cancellation_probe(&ordinary)());

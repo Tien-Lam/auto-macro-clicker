@@ -2078,7 +2078,7 @@ impl ActiveClock {
         self.last_tick.checked_add(remaining)
     }
 
-    fn tick(&mut self, paused: bool) -> Duration {
+    pub(crate) fn tick(&mut self, paused: bool) -> Duration {
         self.tick_at(Instant::now(), paused)
     }
 
